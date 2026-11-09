@@ -53,6 +53,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import time
 from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -821,11 +822,43 @@ class GitHub:
     def set_secret(self, name: str, value: bytes) -> None:
         self._run(['secret', 'set', name], value)
 
-    def release_exists(self, tag: str) -> bool:
+    def find_release(self, tag: str) -> dict | None:
+        """The release (draft or published) with this tag, or None.
+
+        `gh release view` does not reliably see untagged drafts, so list through the API:
+        {'draft': bool, 'target': str, 'assets': {name: {'digest': 'sha256:...' | None, 'state': str}}}.
+        """
         if self.executable is None:
             raise ProvisionError('the GitHub CLI `gh` is not on PATH')
-        return subprocess.run([self.executable, 'release', 'view', tag, '--repo', self.repo, '--json', 'tagName'],
-                              capture_output=True).returncode == 0
+        result = subprocess.run([self.executable, 'api', f'repos/{self.repo}/releases?per_page=100', '--paginate'],
+                                capture_output=True, text=True)
+        if result.returncode != 0:
+            raise ProvisionError(f'gh api releases failed: {result.stderr.strip()}')
+        decoder, text, position, found = json.JSONDecoder(), result.stdout, 0, []
+        while True:  # --paginate prints one JSON array per page
+            while position < len(text) and text[position].isspace():
+                position += 1
+            if position >= len(text):
+                break
+            page, position = decoder.raw_decode(text, position)
+            found += [item for item in page if item.get('tag_name') == tag]
+        if not found:
+            return None
+        if len(found) > 1:
+            raise ProvisionError(f'{len(found)} releases tagged {tag} on {self.repo}; delete the extra drafts first')
+        item = found[0]
+        return {'draft': bool(item.get('draft')), 'target': item.get('target_commitish') or '',
+                'assets': {a['name']: {'digest': a.get('digest'), 'state': a.get('state', 'uploaded')}
+                           for a in item.get('assets') or []}}
+
+    def create_draft(self, tag: str, target: str, title: str, notes: str) -> None:
+        self._run(['release', 'create', tag, '--draft', '--target', target, '--title', title, '--notes', notes])
+
+    def upload(self, tag: str, path: Path, clobber: bool = False) -> None:
+        self._run(['release', 'upload', tag, str(path), *(['--clobber'] if clobber else [])])
+
+    def publish_draft(self, tag: str) -> None:
+        self._run(['release', 'edit', tag, '--draft=false', *(['--prerelease'] if '-' in tag else ['--latest'])])
 
     def commit_exists(self, sha: str) -> bool:
         if self.executable is None:
@@ -1264,13 +1297,16 @@ def build_and_publish(args, store: Store, signer: dict, public_keys: list[str], 
                                              check=True, capture_output=True, text=True).stdout.strip()
     if not rt_version_ok(version):
         raise ProvisionError(f'the computed version {version!r} is invalid')
+    assets = out / version
+    resume = False
     if args.publish:
         # Checked before building: a refused publish leaves nothing behind.
         if not github.commit_exists(commit):
             raise ProvisionError(f'{commit[:12]} is not on GitHub {args.server_repo}; push shorebird-server first')
-        if github.release_exists(version):
-            raise ProvisionError(f'release {version} already exists on {args.server_repo}; releases are immutable')
-    if (out / version).exists():
+        existing = github.find_release(version)
+        if existing is not None:
+            resume = check_resumable(args.server_repo, version, commit, existing, assets)
+    if (out / version).exists() and not resume:
         raise ProvisionError(f'{out / version} exists; remove it (or pick another --version) first')
     installer = tree / 'deploy' / 'linux' / 'install.sh'
     check = subprocess.run([sys.executable, str(tree / 'deploy' / 'linux' / 'build_installer.py'), '--check'],
@@ -1280,47 +1316,20 @@ def build_and_publish(args, store: Store, signer: dict, public_keys: list[str], 
     if store.production and any(key not in installer.read_text(encoding='utf-8') for key in public_keys):
         raise ProvisionError(f'install.sh at {commit[:12]} does not pin the server-update keys')
 
-    build = out / f'{version}-build'
-    command = [sys.executable, str(builder), '--out', str(build), '--version', version]
-    if store.production:
-        command += ['--production', '--key', str(store.dir / signer['file']), '--trusted-keys', ','.join(public_keys)]
+    if not resume:
+        build_assets(args, store, signer, public_keys, tree, builder, version, commit, installer, out, assets)
     else:
-        command += ['--development']
-    for target in SERVER_TARGETS:
-        command += ['--target', target]
-    print(f'building shorebird-server {version} at {commit[:12]} for {len(SERVER_TARGETS)} platforms '
-          f'({"production" if store.production else "DEVELOPMENT-ONLY"} signing, key {signer["key_id"]})')
-    environment = {k: v for k, v in os.environ.items() if k not in ('GOOS', 'GOARCH', 'SHOREBIRD_SERVER_UPDATE_PUBLIC_KEYS')}
-    subprocess.run(command, cwd=tree, env=environment, check=True)
-
-    assets = out / version
-    assets.mkdir(mode=0o755)
-    release = build / version / 'release'
-    for name in server_asset_names(version):
-        source = installer if name == 'install.sh' else (
-            build / version / name if name.endswith('.zip') else release / name)
-        if not source.is_file():
-            raise ProvisionError(f'the build produced no {name}')
-        shutil.copy2(source, assets / name)
-        if name != 'VERSION':
-            (assets / f'{name}.sha256').write_text(f'{sha256_file(assets / name)}  {name}\n', encoding='utf-8')
-    if (assets / 'VERSION').read_text(encoding='ascii').strip() != version:
-        raise ProvisionError('VERSION differs from the requested version')
-    verify_linux_assets(store, tree, assets, version)
-    shutil.rmtree(build)
-
+        print(f'resuming the draft release {version} at {commit[:12]} from {assets}')
+        verify_linux_assets(store, tree, assets, version)
     names = sorted(p.name for p in assets.iterdir())
-    tag_args = ['--prerelease'] if '-' in version else ['--latest']
-    create = ['release', 'create', version, *[str(assets / n) for n in names], '--target', commit,
-              '--title', f'shorebird-server {version}',
-              '--notes', f'Signed self-update build of shorebird-server {commit} (server-release from an operator '
-                         'machine). Install: see deploy/linux/README.md.', *tag_args]
     print(f'assets: {assets} ({len(names)} files)')
     if not args.publish:
-        print(f'dry run: would run gh {" ".join(create[:3])} ... --repo {args.server_repo} --target {commit} '
-              f'{" ".join(tag_args)} (pass --publish)')
+        tag_args = ['--prerelease'] if '-' in version else ['--latest']
+        print(f'dry run: would create a draft gh release create {version} ... --repo {args.server_repo} --target '
+              f'{commit} --draft, upload, verify digests, then gh release edit --draft=false {" ".join(tag_args)} '
+              '(pass --publish)')
     else:
-        github._run(create)
+        publish_release(github, version, commit, assets, names, resume)
         print(f'published {args.server_repo} release {version}')
     base = f'https://github.com/{args.server_repo}/releases'
     where = f'{base}/latest/download' if '-' not in version else f'{base}/download/{version}'
@@ -1335,6 +1344,115 @@ def build_and_publish(args, store: Store, signer: dict, public_keys: list[str], 
         ]
         status = github_sync(store, args, {}, {}, plan)
     return status
+
+
+UPLOAD_ATTEMPTS = 3
+UPLOAD_BACKOFF = 5.0  # seconds; doubled after every failed attempt
+
+
+def check_resumable(repo: str, version: str, commit: str, release: dict, assets: Path) -> bool:
+    """True when an interrupted draft of this very build can be completed; refuses everything else."""
+    if not release['draft']:
+        raise ProvisionError(f'release {version} already exists on {repo}; releases are immutable')
+    if release['target'] != commit:
+        raise ProvisionError(f'the draft release {version} on {repo} targets {release["target"][:12] or "?"}, not '
+                             f'{commit[:12]}; if that is intended, delete the draft '
+                             f'(gh release delete {version} --repo {repo}) and rerun')
+    version_file = assets / 'VERSION'
+    if not version_file.is_file() or version_file.read_text(encoding='ascii').strip() != version:
+        raise ProvisionError(f'the draft release {version} exists on {repo} but {assets} has no matching VERSION; '
+                             f'delete the draft (gh release delete {version} --repo {repo}) and rerun to rebuild')
+    missing = [n for n in server_asset_names(version) if not (assets / n).is_file()]
+    if missing:
+        raise ProvisionError(f'{assets} is incomplete ({", ".join(missing[:3])}...); delete it and the draft '
+                             f'(gh release delete {version} --repo {repo}) and rerun to rebuild')
+    return True
+
+
+def remote_digest_problems(release: dict, assets: Path, names: list[str]) -> tuple[list[str], list[str]]:
+    """(names still to upload, problems that must never be overwritten)."""
+    missing, problems = [], []
+    for name in names:
+        remote = release['assets'].get(name)
+        if remote is None or remote['state'] != 'uploaded':
+            missing.append(name)
+        elif (remote['digest'] or '') != f'sha256:{sha256_file(assets / name)}':
+            problems.append(f'{name}: remote digest {remote["digest"] or "(none)"} differs from the local file')
+    problems += [f'{name}: not part of this release' for name in release['assets'] if name not in names]
+    return missing, problems
+
+
+def upload_with_retry(github: 'GitHub', version: str, path: Path, clobber: bool) -> None:
+    delay = UPLOAD_BACKOFF
+    for attempt in range(1, UPLOAD_ATTEMPTS + 1):
+        try:
+            github.upload(version, path, clobber)
+            return
+        except ProvisionError as error:
+            if attempt == UPLOAD_ATTEMPTS:
+                raise ProvisionError(f'uploading {path.name} failed {UPLOAD_ATTEMPTS} times ({error}); the draft '
+                                     'release is kept: rerun the same command to resume') from None
+            print(f'upload of {path.name} failed (attempt {attempt}/{UPLOAD_ATTEMPTS}); retrying in {delay:g}s')
+            time.sleep(delay)
+            delay *= 2
+
+
+def publish_release(github: 'GitHub', version: str, commit: str, assets: Path, names: list[str],
+                    resume: bool) -> None:
+    """Draft -> upload what is missing -> verify every remote digest -> publish. Never clobbers a mismatch."""
+    if not resume:
+        github.create_draft(version, commit, f'shorebird-server {version}',
+                            f'Signed self-update build of shorebird-server {commit} (server-release from an operator '
+                            'machine). Install: see deploy/linux/README.md.')
+    release = github.find_release(version)
+    if release is None or not release['draft'] or release['target'] != commit:
+        raise ProvisionError(f'the draft release {version} is not as expected on {github.repo}; nothing published')
+    missing, problems = remote_digest_problems(release, assets, names)
+    if problems:
+        raise ProvisionError(f'draft release {version} has assets that differ from {assets}; refusing to overwrite '
+                             f'them ({"; ".join(problems)}); delete the draft (gh release delete {version} '
+                             f'--repo {github.repo}) and rerun to rebuild')
+    for index, name in enumerate(missing, 1):
+        print(f'uploading {name} ({index}/{len(missing)})')
+        upload_with_retry(github, version, assets / name, clobber=name in release['assets'])
+    release = github.find_release(version)
+    missing, problems = remote_digest_problems(release, assets, names) if release else (names, ['release vanished'])
+    if missing or problems:
+        raise ProvisionError(f'verification of draft release {version} failed (missing: {", ".join(missing) or "-"}; '
+                             f'{"; ".join(problems) or "no digest problems"}); not published, rerun to resume')
+    print(f'verified {len(names)} remote asset digests')
+    github.publish_draft(version)
+
+
+def build_assets(args, store: Store, signer: dict, public_keys: list[str], tree: Path, builder: Path, version: str,
+                 commit: str, installer: Path, out: Path, assets: Path) -> None:
+    build = out / f'{version}-build'
+    command = [sys.executable, str(builder), '--out', str(build), '--version', version]
+    if store.production:
+        command += ['--production', '--key', str(store.dir / signer['file']), '--trusted-keys', ','.join(public_keys)]
+    else:
+        command += ['--development']
+    for target in SERVER_TARGETS:
+        command += ['--target', target]
+    print(f'building shorebird-server {version} at {commit[:12]} for {len(SERVER_TARGETS)} platforms '
+          f'({"production" if store.production else "DEVELOPMENT-ONLY"} signing, key {signer["key_id"]})')
+    environment = {k: v for k, v in os.environ.items() if k not in ('GOOS', 'GOARCH', 'SHOREBIRD_SERVER_UPDATE_PUBLIC_KEYS')}
+    subprocess.run(command, cwd=tree, env=environment, check=True)
+
+    assets.mkdir(mode=0o755)
+    release = build / version / 'release'
+    for name in server_asset_names(version):
+        source = installer if name == 'install.sh' else (
+            build / version / name if name.endswith('.zip') else release / name)
+        if not source.is_file():
+            raise ProvisionError(f'the build produced no {name}')
+        shutil.copy2(source, assets / name)
+        if name != 'VERSION':
+            (assets / f'{name}.sha256').write_text(f'{sha256_file(assets / name)}  {name}\n', encoding='utf-8')
+    if (assets / 'VERSION').read_text(encoding='ascii').strip() != version:
+        raise ProvisionError('VERSION differs from the requested version')
+    verify_linux_assets(store, tree, assets, version)
+    shutil.rmtree(build)
 
 
 def verify_linux_assets(store: Store, tree: Path, assets: Path, version: str) -> None:

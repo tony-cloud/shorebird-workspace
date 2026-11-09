@@ -40,6 +40,13 @@ FAKE_GH = textwrap.dedent('''\
     if args[:1] == ['api']:
         with open(log_path, 'a') as log:
             log.write(json.dumps({'argv': args, 'stdin_sha256': None}) + '\\n')
+        if args[1].split('?')[0].endswith('/releases'):
+            repo = args[1].split('/')[1] + '/' + args[1].split('/')[2]
+            releases = (json.load(open(state_path)) if os.path.exists(state_path) else {}).get(repo, {}).get('releases', {})
+            print(json.dumps([{'tag_name': t, 'draft': r['draft'], 'target_commitish': r['target'],
+                               'assets': [{'name': n, **a} for n, a in r['assets'].items()]}
+                              for t, r in releases.items()]))
+            sys.exit(0)
         sha = args[1].rsplit('/', 1)[-1]
         if sha not in os.environ.get('FAKE_GH_PUSHED', '').split():
             sys.exit('fake gh: HTTP 422 No commit found')
@@ -64,11 +71,25 @@ FAKE_GH = textwrap.dedent('''\
         repo_state['variables'][rest[2]] = stdin.decode()
     elif rest[:2] == ['secret', 'set'] and len(rest) == 3:
         repo_state['secrets'][rest[2]] = stdin.decode()
-    elif rest[:2] == ['release', 'view']:
-        if rest[2] not in repo_state.setdefault('releases', {}):
-            sys.exit('fake gh: release not found')
     elif rest[:2] == ['release', 'create']:
-        repo_state.setdefault('releases', {})[rest[2]] = rest[3:]
+        assert '--draft' in rest, rest
+        repo_state.setdefault('releases', {})[rest[2]] = {
+            'args': rest[3:], 'draft': True, 'target': rest[rest.index('--target') + 1], 'assets': {}, 'flags': []}
+    elif rest[:2] == ['release', 'upload']:
+        release = repo_state['releases'][rest[2]]
+        name = os.path.basename(rest[3])
+        limit = os.environ.get('FAKE_GH_UPLOAD_LIMIT')
+        if limit is not None and len(release['assets']) >= int(limit):
+            sys.exit('fake gh: simulated interrupted upload')
+        if name in release['assets'] and '--clobber' not in rest:
+            sys.exit('fake gh: asset already exists')
+        corrupt = name in os.environ.get('FAKE_GH_CORRUPT', '').split()
+        release['assets'][name] = {'digest': 'sha256:' + hashlib.sha256(
+            open(rest[3], 'rb').read() + (b'x' if corrupt else b'')).hexdigest(), 'state': 'uploaded'}
+    elif rest[:2] == ['release', 'edit']:
+        release = repo_state['releases'][rest[2]]
+        release['flags'] = [a for a in rest[3:] if a != '--draft=false']
+        release['draft'] = '--draft=false' not in rest
     else:
         sys.exit(f'fake gh: unsupported {rest}')
     json.dump(state, open(state_path, 'w'))
@@ -547,7 +568,7 @@ class ServerReleaseTest(ProvisionTestCase):
         keys_before = {k: v for k, v in self.key_files().items() if k.startswith('keys/')}
 
         output = self.release('--commit-pins')
-        self.assertIn('dry run: would run gh release create v0.4.1-dev.20261110000000.gabcdefabcdef', output)
+        self.assertIn('dry run: would create a draft gh release create v0.4.1-dev.20261110000000.gabcdefabcdef', output)
         self.assertEqual({k: v for k, v in self.key_files().items() if k.startswith('keys/')}, keys_before,
                          'the key is created once')
         self.assertEqual(self.git('status', '--porcelain', '--untracked-files=no'), '')
@@ -583,24 +604,162 @@ class ServerReleaseTest(ProvisionTestCase):
             output = self.release('--publish', '--version', 'v1.2.3', '--apply-github')
         self.assertIn('published test/server release v1.2.3', output)
         self.assertIn('https://github.com/test/server/releases/latest/download/install.sh', output)
-        arguments = self.releases()['v1.2.3']
-        files = sorted(Path(a).name for a in arguments if a.startswith('/'))
+        release = self.releases()['v1.2.3']
+        files = sorted(release['assets'])
         expected = prk.server_asset_names('v1.2.3')
         self.assertEqual(files, sorted(expected + [f'{n}.sha256' for n in expected if n != 'VERSION']))
         self.assertIn('install.sh', files)
         self.assertIn('install.sh.sha256', files)
-        self.assertEqual(arguments[arguments.index('--target') + 1], head)
-        self.assertIn('--latest', arguments)
-        self.assertNotIn('--prerelease', arguments)
+        self.assertEqual(release['target'], head)
+        self.assertFalse(release['draft'])
+        self.assertEqual(release['flags'], ['--latest'])
         # The CI variable/secret pair (fork repo here), variable first.
         self.assertEqual(self.gh_sets(), [('variable', prk.VAR_SERVER_KEYS), ('secret', prk.SECRET_SERVER)])
         # Releases are immutable: the same version is refused.
         with unittest.mock.patch.dict(os.environ, {'FAKE_GH_PUSHED': head}):
+            before = len(self.gh_calls())
             self.assertIn('already exists', self.release('--publish', '--version', 'v1.2.3', expect=1))
+            self.assertEqual(self.release_calls(before), [['list']], 'a published release is only looked at')
             shutil.rmtree(self.private / 'server-releases' / 'v0.4.1-dev.20261110000000.gabcdefabcdef')
             output = self.release('--publish')
-        self.assertIn('--prerelease', self.releases()['v0.4.1-dev.20261110000000.gabcdefabcdef'])
+        self.assertEqual(self.releases()['v0.4.1-dev.20261110000000.gabcdefabcdef']['flags'], ['--prerelease'])
         self.assertIn('/releases/download/v0.4.1-dev.20261110000000.gabcdefabcdef/install.sh', output)
+
+    def release_calls(self, start: int = 0) -> list[list[str]]:
+        """`gh release ...` and release-listing api calls since the log index `start`, as (verb, rest)."""
+        calls = []
+        for call in self.gh_calls()[start:]:
+            argv = call['argv']
+            if argv[0] == 'release':
+                calls.append([argv[1], *argv[2:argv.index('--repo')]])
+            elif argv[0] == 'api' and argv[1].split('?')[0].endswith('/releases'):
+                calls.append(['list'])
+        return calls
+
+    def prepared(self) -> str:
+        """Key created and pinned and committed; returns the HEAD that must count as pushed."""
+        self.release(expect=1)
+        self.release('--commit-pins')
+        patcher = unittest.mock.patch.dict(os.environ, {'FAKE_GH_PUSHED': self.git('rev-parse', 'HEAD')})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        backoff = unittest.mock.patch.object(prk, 'UPLOAD_BACKOFF', 0)
+        backoff.start()
+        self.addCleanup(backoff.stop)
+        return self.git('rev-parse', 'HEAD')
+
+    def test_fresh_publish_is_draft_upload_verify_then_publish(self):
+        self.prepared()
+        before = len(self.gh_calls())
+        builds = self.build_log.read_text().count('\n')
+        output = self.release('--publish', '--version', 'v1.2.3')
+        verbs = [call[0] for call in self.release_calls(before)]
+        uploads = verbs.count('upload')
+        self.assertEqual(uploads, len(self.releases()['v1.2.3']['assets']))
+        self.assertEqual(verbs, ['list', 'create'] + ['list'] + ['upload'] * uploads + ['list', 'edit'],
+                         'existence check, explicit draft, upload, digest verification, then publish')
+        create = self.release_calls(before)[1]
+        self.assertIn('--draft', create)
+        self.assertNotIn('--latest', create)
+        self.assertEqual(self.release_calls(before)[-1], ['edit', 'v1.2.3', '--draft=false', '--latest'])
+        self.assertIn('verified', output)
+        self.assertEqual(self.build_log.read_text().count('\n'), builds + 1)
+
+    def test_prerelease_versions_are_published_as_prerelease(self):
+        self.prepared()
+        self.release('--publish', '--version', 'v1.2.3-rc.1')
+        self.assertEqual(self.release_calls()[-1], ['edit', 'v1.2.3-rc.1', '--draft=false', '--prerelease'])
+        self.assertEqual(self.releases()['v1.2.3-rc.1']['flags'], ['--prerelease'])
+
+    def test_interrupted_upload_resumes_without_rebuild_or_reupload(self):
+        self.prepared()
+        with unittest.mock.patch.dict(os.environ, {'FAKE_GH_UPLOAD_LIMIT': '5'}):
+            output = self.release('--publish', '--version', 'v1.2.3', expect=1)
+        self.assertIn('rerun the same command to resume', output)
+        release = self.releases()['v1.2.3']
+        self.assertTrue(release['draft'], 'an interrupted release is never published')
+        done = set(release['assets'])
+        self.assertEqual(len(done), 5)
+        self.assertNotIn('edit', [c[0] for c in self.release_calls()])
+
+        before, builds = len(self.gh_calls()), self.build_log.read_text().count('\n')
+        output = self.release('--publish', '--version', 'v1.2.3')
+        self.assertIn('resuming the draft release v1.2.3', output)
+        self.assertEqual(self.build_log.read_text().count('\n'), builds, 'no rebuild')
+        calls = self.release_calls(before)
+        self.assertNotIn('create', [c[0] for c in calls])
+        uploaded = [Path(c[2]).name for c in calls if c[0] == 'upload']
+        expected = prk.server_asset_names('v1.2.3')
+        every = set(expected + [f'{n}.sha256' for n in expected if n != 'VERSION'])
+        self.assertEqual(sorted(uploaded), sorted(every - done), 'only the missing assets are uploaded')
+        self.assertTrue(all('--clobber' not in c for c in calls))
+        self.assertEqual([c[0] for c in calls][-2:], ['list', 'edit'])
+        release = self.releases()['v1.2.3']
+        self.assertFalse(release['draft'])
+        self.assertEqual(set(release['assets']), every)
+
+    def test_upload_is_retried_before_giving_up(self):
+        self.prepared()
+        with unittest.mock.patch.dict(os.environ, {'FAKE_GH_UPLOAD_LIMIT': '0'}):
+            output = self.release('--publish', '--version', 'v1.2.3', expect=1)
+        uploads = [c for c in self.release_calls() if c[0] == 'upload']
+        self.assertEqual(len(uploads), prk.UPLOAD_ATTEMPTS)
+        self.assertEqual(len({c[2] for c in uploads}), 1, 'the same asset, three attempts')
+        self.assertIn('failed 3 times', output)
+
+    def test_digest_mismatch_on_resume_is_refused_and_never_clobbered(self):
+        self.prepared()
+        with unittest.mock.patch.dict(os.environ, {'FAKE_GH_UPLOAD_LIMIT': '5'}):
+            self.release('--publish', '--version', 'v1.2.3', expect=1)
+        state = json.loads(self.gh_state.read_text())
+        assets = state['test/server']['releases']['v1.2.3']['assets']
+        victim = sorted(assets)[0]
+        assets[victim]['digest'] = 'sha256:' + '0' * 64
+        self.gh_state.write_text(json.dumps(state))
+        before = len(self.gh_calls())
+        output = self.release('--publish', '--version', 'v1.2.3', expect=1)
+        self.assertIn(victim, output)
+        self.assertIn('refusing to overwrite', output)
+        self.assertEqual([c[0] for c in self.release_calls(before)], ['list', 'list'], 'nothing uploaded or edited')
+        self.assertTrue(self.releases()['v1.2.3']['draft'])
+
+    def test_remote_digest_mismatch_after_upload_is_not_published(self):
+        self.prepared()
+        with unittest.mock.patch.dict(os.environ, {'FAKE_GH_CORRUPT': 'install.sh'}):
+            output = self.release('--publish', '--version', 'v1.2.3', expect=1)
+        self.assertIn('install.sh', output)
+        self.assertIn('not published', output)
+        self.assertNotIn('edit', [c[0] for c in self.release_calls()])
+        self.assertTrue(self.releases()['v1.2.3']['draft'])
+
+    def test_draft_for_another_commit_is_refused_with_guidance(self):
+        self.prepared()
+        with unittest.mock.patch.dict(os.environ, {'FAKE_GH_UPLOAD_LIMIT': '2'}):
+            self.release('--publish', '--version', 'v1.2.3', expect=1)
+        state = json.loads(self.gh_state.read_text())
+        state['test/server']['releases']['v1.2.3']['target'] = 'f' * 40
+        self.gh_state.write_text(json.dumps(state))
+        before = len(self.gh_calls())
+        output = self.release('--publish', '--version', 'v1.2.3', expect=1)
+        self.assertIn('gh release delete v1.2.3 --repo test/server', output)
+        self.assertEqual([c[0] for c in self.release_calls(before)], ['list'])
+
+    def test_draft_without_matching_local_assets_is_refused(self):
+        self.prepared()
+        with unittest.mock.patch.dict(os.environ, {'FAKE_GH_UPLOAD_LIMIT': '2'}):
+            self.release('--publish', '--version', 'v1.2.3', expect=1)
+        (self.private / 'server-releases' / 'v1.2.3' / 'VERSION').write_text('v9.9.9\n')
+        output = self.release('--publish', '--version', 'v1.2.3', expect=1)
+        self.assertIn('no matching VERSION', output)
+        shutil.rmtree(self.private / 'server-releases' / 'v1.2.3')
+        output = self.release('--publish', '--version', 'v1.2.3', expect=1)
+        self.assertIn('no matching VERSION', output)
+        self.assertTrue(self.releases()['v1.2.3']['draft'])
+
+    def test_dry_run_with_an_existing_assets_directory_still_refuses(self):
+        self.prepared()
+        self.release('--version', 'v1.2.3')
+        self.assertIn('exists; remove it', self.release('--version', 'v1.2.3', expect=1))
 
     def test_other_changes_are_refused_in_production(self):
         self.release(expect=1)

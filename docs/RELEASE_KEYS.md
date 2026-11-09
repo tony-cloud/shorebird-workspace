@@ -194,9 +194,13 @@ ZIPs with the installer's own verifier, and writes the assets (binaries,
 manifests, signatures, update ZIPs, `.sha256` files, `VERSION`, `install.sh`,
 `install.sh.sha256`) to `DIR/server-releases/<version>`. Without `--publish`
 nothing leaves the machine; with it, after checking that `HEAD` is pushed and
-the tag is new, `gh release create` publishes them on
-`tony-cloud/shorebird-server` (prerelease for dev versions, latest for
-stable ones). The installer is then at
+the tag is new, it creates a draft release on
+`tony-cloud/shorebird-server`, uploads the assets, verifies every remote
+asset digest against the local files and only then publishes (prerelease for
+dev versions, latest for stable ones). If the upload is interrupted the draft
+stays; rerunning the same command resumes it (same commit, same
+`DIR/server-releases/<version>`, no rebuild), uploads only the missing assets and
+refuses any remote asset whose digest differs. The installer is then at
 `https://github.com/tony-cloud/shorebird-server/releases/latest/download/install.sh`.
 `--apply-github` also sets `SHOREBIRD_SERVER_UPDATE_PUBLIC_KEYS` and
 `SHOREBIRD_SERVER_UPDATE_SIGNING_KEY` here for CI. `--development` builds
