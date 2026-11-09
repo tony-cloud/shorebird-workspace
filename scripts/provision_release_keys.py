@@ -25,6 +25,11 @@ Subcommands:
   status     report private directory, repository pins and GitHub (exit 0)
   verify     the same checks, exit 1 on any disagreement
   env        print build-machine environment lines (paths and key IDs only)
+  server-release
+             build (and with --publish, release) signed shorebird-server updates for
+             every platform from this machine: creates the server-update key when
+             missing, pins it in the server installer, builds from a clean worktree
+             of the committed shorebird-server HEAD, attaches install.sh
 
 The private directory must be outside every git work tree, owned by you and
 not accessible to group or others (mode 0700). Production and
@@ -816,6 +821,19 @@ class GitHub:
     def set_secret(self, name: str, value: bytes) -> None:
         self._run(['secret', 'set', name], value)
 
+    def release_exists(self, tag: str) -> bool:
+        if self.executable is None:
+            raise ProvisionError('the GitHub CLI `gh` is not on PATH')
+        return subprocess.run([self.executable, 'release', 'view', tag, '--repo', self.repo, '--json', 'tagName'],
+                              capture_output=True).returncode == 0
+
+    def commit_exists(self, sha: str) -> bool:
+        if self.executable is None:
+            raise ProvisionError('the GitHub CLI `gh` is not on PATH')
+        result = subprocess.run([self.executable, 'api', f'repos/{self.repo}/commits/{sha}', '--jq', '.sha'],
+                                capture_output=True, text=True)
+        return result.returncode == 0 and result.stdout.strip() == sha
+
 
 def same_variable(name: str, left: str | None, right: str) -> bool:
     if left is None:
@@ -846,7 +864,8 @@ def github_plan(store: Store, pins: dict, bundle: dict, token_file: Path | None)
     return plan
 
 
-def github_sync(store: Store, args: argparse.Namespace, pins: dict, bundle: dict) -> int:
+def github_sync(store: Store, args: argparse.Namespace, pins: dict, bundle: dict,
+                plan: list[dict] | None = None) -> int:
     repo = args.repo
     if args.skip_github:
         return 0
@@ -869,7 +888,9 @@ def github_sync(store: Store, args: argparse.Namespace, pins: dict, bundle: dict
     print(f'github {repo} ({verb}):')
     failed = False
     done: dict[str, bool] = {}
-    for step, action in enumerate(github_plan(store, pins, bundle, token_file), 1):
+    if plan is None:
+        plan = github_plan(store, pins, bundle, token_file)
+    for step, action in enumerate(plan, 1):
         name = action['name']
         label = f'  {step}. {action["kind"]:8} {name}'
         if any(not done.get(dependency, False) for dependency in action.get('after', [])):
@@ -1120,6 +1141,223 @@ def print_next_steps(store: Store, pins: dict) -> None:
     print(f'build machines: eval "$(scripts/provision_release_keys.sh env --private-dir {store.dir})"')
 
 
+
+# ---------------------------------------------------------------------------
+# server-release: signed shorebird-server releases built on this machine
+
+SERVER_REPO = 'tony-cloud/shorebird-server'
+SERVER_TARGETS = ('linux-amd64', 'linux-arm64', 'darwin-amd64', 'darwin-arm64', 'windows-amd64')
+SERVER_PIN_FILES = ('signing/server-update.trusted-keys', 'deploy/linux/install.sh')
+
+
+def git_out(directory: Path, *args: str) -> str:
+    result = subprocess.run(['git', '-C', str(directory), *args], capture_output=True, text=True)
+    if result.returncode != 0:
+        raise ProvisionError(f'git {" ".join(args[:2])} failed in {directory}: {result.stderr.strip()}')
+    return result.stdout.rstrip('\n')
+
+
+def server_asset_names(version: str) -> list[str]:
+    names = []
+    for target in SERVER_TARGETS:
+        goos, goarch = target.split('-')
+        asset = f'shorebird-server-{target}' + ('.exe' if goos == 'windows' else '')
+        names += [asset, f'{asset}.manifest.json', f'{asset}.sig',
+                  f'shorebird-server-update-{goos}-{goarch}-{version}.zip']
+    return names + ['VERSION', 'install.sh']
+
+
+def sha256_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open('rb') as stream:
+        for block in iter(lambda: stream.read(1 << 20), b''):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def server_signer(store: Store) -> dict:
+    """The server-update signing key, created when the directory has none."""
+    if store.key(SERVER_ROLE) is None:
+        store.create_key(SERVER_ROLE)
+    if store.state['server_update_signer'] is None:
+        store.state['server_update_signer'] = store.key(SERVER_ROLE)['key_id']
+        store.save()
+    signer = store.key_by_id(store.state['server_update_signer'])
+    if signer['file'] is None:
+        raise ProvisionError(f'{signer["name"]} is held by an external signer; server-release signs locally '
+                             '(publish through CI with that signer instead)')
+    store.seed(signer)
+    return signer
+
+
+def command_server_release(args: argparse.Namespace) -> int:
+    mode = 'development' if args.development else 'production'
+    store = Store.open(args.private_dir, create=True, mode=mode)
+    signer = server_signer(store)
+    public_keys = server_public_keys(store)
+    files = RepoFiles(args.workspace)
+    server = files.server
+    if not (server / 'scripts' / 'build_update_zip.py').is_file():
+        raise ProvisionError(f'{server} is not a shorebird-server checkout')
+    if args.publish and not store.production and args.server_repo == SERVER_REPO:
+        raise ProvisionError(f'DEVELOPMENT-ONLY builds are never published to {SERVER_REPO}; pass --server-repo '
+                             'for a fork')
+    if args.version is not None and not rt_version_ok(args.version):
+        raise ProvisionError(f'invalid --version {args.version!r} (vMAJOR.MINOR.PATCH[-pre])')
+
+    # 1. The installer pins the key (production only, like --write-repo-pins).
+    if store.production:
+        wanted = server_keys_text({'server_update_public_keys': public_keys}).encode('ascii')
+        if not files.server_keys.is_file() or files.server_keys.read_bytes() != wanted:
+            atomic_write(files.server_keys, wanted, 0o644)
+            print(f'pins: wrote {files.server_keys}')
+        if not rebuild_installer(files, check=True):
+            rebuild_installer(files, check=False)
+            print(f'pins: rebuilt {files.installer_builder.parent / "install.sh"}')
+
+    # 2. The release is built from the committed HEAD, so the pins must be in it.
+    dirty = [line[3:] for line in git_out(server, 'status', '--porcelain', '--untracked-files=no').splitlines()]
+    if dirty and store.production:
+        if args.commit_pins and set(dirty) <= set(SERVER_PIN_FILES):
+            subprocess.run(['git', '-C', str(server), 'add', '--', *dirty], check=True)
+            subprocess.run(['git', '-C', str(server), 'commit', '-q', '-m',
+                            'Pin the shorebird-server update signing key in the installer', '--', *dirty], check=True)
+            print(f'pins: committed {", ".join(dirty)} in {server}; push it before --publish')
+        else:
+            hint = ('commit them (or pass --commit-pins, which commits only the two pin files)'
+                    if set(dirty) <= set(SERVER_PIN_FILES) else 'commit or stash them')
+            raise ProvisionError(f'{server} has uncommitted changes ({", ".join(dirty)}); releases are built from '
+                                 f'the committed HEAD, so {hint}, then rerun')
+    elif dirty:
+        print(f'note: uncommitted changes in {server} are not part of the build (it uses HEAD)')
+    commit = git_out(server, 'rev-parse', 'HEAD').strip()
+    if store.production:
+        pinned = git_out(server, 'show', f'{commit}:signing/server-update.trusted-keys')
+        if [line for line in pinned.splitlines() if line and not line.startswith('#')] != public_keys:
+            raise ProvisionError(f'HEAD {commit[:12]} does not pin the server-update keys of {store.dir}')
+
+    out = (args.out or store.dir / 'server-releases').expanduser().absolute()
+    if out == server or server in out.parents:
+        raise ProvisionError('--out must be outside the shorebird-server tree')
+    out.mkdir(mode=0o700, parents=True, exist_ok=True)
+    github = GitHub(args.server_repo)
+    with tempfile.TemporaryDirectory(prefix='server-release-', dir=out) as temporary:
+        tree = Path(temporary) / 'source'
+        subprocess.run(['git', '-C', str(server), 'worktree', 'add', '--quiet', '--detach', str(tree), commit],
+                       check=True)
+        try:
+            return build_and_publish(args, store, signer, public_keys, tree, commit, out, github)
+        finally:
+            subprocess.run(['git', '-C', str(server), 'worktree', 'remove', '--force', str(tree)],
+                           capture_output=True)
+
+
+def rt_version_ok(version: str) -> bool:
+    import re
+    return re.fullmatch(r'v\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?', version) is not None
+
+
+def build_and_publish(args, store: Store, signer: dict, public_keys: list[str], tree: Path, commit: str,
+                      out: Path, github: 'GitHub') -> int:
+    builder = tree / 'scripts' / 'build_update_zip.py'
+    version = args.version or subprocess.run([sys.executable, str(builder), '--print-version'], cwd=tree,
+                                             check=True, capture_output=True, text=True).stdout.strip()
+    if not rt_version_ok(version):
+        raise ProvisionError(f'the computed version {version!r} is invalid')
+    if args.publish:
+        # Checked before building: a refused publish leaves nothing behind.
+        if not github.commit_exists(commit):
+            raise ProvisionError(f'{commit[:12]} is not on GitHub {args.server_repo}; push shorebird-server first')
+        if github.release_exists(version):
+            raise ProvisionError(f'release {version} already exists on {args.server_repo}; releases are immutable')
+    if (out / version).exists():
+        raise ProvisionError(f'{out / version} exists; remove it (or pick another --version) first')
+    installer = tree / 'deploy' / 'linux' / 'install.sh'
+    check = subprocess.run([sys.executable, str(tree / 'deploy' / 'linux' / 'build_installer.py'), '--check'],
+                           capture_output=True, text=True)
+    if check.returncode != 0 or not installer.is_file():
+        raise ProvisionError(f'install.sh at {commit[:12]} is stale; run build_installer.py and commit it')
+    if store.production and any(key not in installer.read_text(encoding='utf-8') for key in public_keys):
+        raise ProvisionError(f'install.sh at {commit[:12]} does not pin the server-update keys')
+
+    build = out / f'{version}-build'
+    command = [sys.executable, str(builder), '--out', str(build), '--version', version]
+    if store.production:
+        command += ['--production', '--key', str(store.dir / signer['file']), '--trusted-keys', ','.join(public_keys)]
+    else:
+        command += ['--development']
+    for target in SERVER_TARGETS:
+        command += ['--target', target]
+    print(f'building shorebird-server {version} at {commit[:12]} for {len(SERVER_TARGETS)} platforms '
+          f'({"production" if store.production else "DEVELOPMENT-ONLY"} signing, key {signer["key_id"]})')
+    environment = {k: v for k, v in os.environ.items() if k not in ('GOOS', 'GOARCH', 'SHOREBIRD_SERVER_UPDATE_PUBLIC_KEYS')}
+    subprocess.run(command, cwd=tree, env=environment, check=True)
+
+    assets = out / version
+    assets.mkdir(mode=0o755)
+    release = build / version / 'release'
+    for name in server_asset_names(version):
+        source = installer if name == 'install.sh' else (
+            build / version / name if name.endswith('.zip') else release / name)
+        if not source.is_file():
+            raise ProvisionError(f'the build produced no {name}')
+        shutil.copy2(source, assets / name)
+        if name != 'VERSION':
+            (assets / f'{name}.sha256').write_text(f'{sha256_file(assets / name)}  {name}\n', encoding='utf-8')
+    if (assets / 'VERSION').read_text(encoding='ascii').strip() != version:
+        raise ProvisionError('VERSION differs from the requested version')
+    verify_linux_assets(store, tree, assets, version)
+    shutil.rmtree(build)
+
+    names = sorted(p.name for p in assets.iterdir())
+    tag_args = ['--prerelease'] if '-' in version else ['--latest']
+    create = ['release', 'create', version, *[str(assets / n) for n in names], '--target', commit,
+              '--title', f'shorebird-server {version}',
+              '--notes', f'Signed self-update build of shorebird-server {commit} (server-release from an operator '
+                         'machine). Install: see deploy/linux/README.md.', *tag_args]
+    print(f'assets: {assets} ({len(names)} files)')
+    if not args.publish:
+        print(f'dry run: would run gh {" ".join(create[:3])} ... --repo {args.server_repo} --target {commit} '
+              f'{" ".join(tag_args)} (pass --publish)')
+    else:
+        github._run(create)
+        print(f'published {args.server_repo} release {version}')
+    base = f'https://github.com/{args.server_repo}/releases'
+    where = f'{base}/latest/download' if '-' not in version else f'{base}/download/{version}'
+    print('install on a server (Linux x86_64/arm64 with systemd):')
+    print(f'  curl -fsSLO {where}/install.sh && curl -fsSLO {where}/install.sh.sha256 && '
+          'sha256sum -c install.sh.sha256 && sudo bash install.sh --domain patch.example.com')
+    status = 0
+    if not args.skip_github and (store.production or args.repo != DEFAULT_REPO):
+        plan = [
+            {'kind': 'variable', 'name': VAR_SERVER_KEYS, 'value': ','.join(public_keys)},
+            {'kind': 'secret', 'name': SECRET_SERVER, 'record': signer, 'after': [VAR_SERVER_KEYS]},
+        ]
+        status = github_sync(store, args, {}, {}, plan)
+    return status
+
+
+def verify_linux_assets(store: Store, tree: Path, assets: Path, version: str) -> None:
+    """The Linux ZIPs verify exactly as the released installer will verify them."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location('released_install_lib', tree / 'deploy' / 'linux' / 'install_lib.py')
+    install_lib = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(install_lib)
+    with tempfile.TemporaryDirectory() as temporary:
+        keys = Path(temporary) / 'keys'
+        keys.write_text('\n'.join(server_public_keys(store)) + '\n' if store.production else '# development\n',
+                        encoding='ascii')
+        trusted = install_lib.load_trusted_keys(keys, not store.production)
+        for platform in ('linux-amd64', 'linux-arm64'):
+            goos, goarch = platform.split('-')
+            try:
+                manifest = install_lib.verify_zip(assets / f'shorebird-server-update-{goos}-{goarch}-{version}.zip',
+                                                  platform, trusted, Path(temporary) / platform)
+            except install_lib.InstallError as error:
+                raise ProvisionError(f'{platform}: {error}') from None
+            if manifest['version'] != version:
+                raise ProvisionError(f'{platform}: the signed version is {manifest["version"]}')
+
 # ---------------------------------------------------------------------------
 # CLI
 
@@ -1179,6 +1417,21 @@ def main(argv: list[str] | None = None) -> int:
         command = sub.add_parser(name, parents=[common], help='check private dir, repository pins and GitHub')
         command.add_argument('--skip-repo', action='store_true', help='do not check the repository pins')
     sub.add_parser('env', parents=[common], help='print build-machine environment lines')
+    release = sub.add_parser('server-release', parents=[common],
+                             help='build signed server updates for every platform; --publish releases them')
+    release.add_argument('--development', action='store_true',
+                         help='DEVELOPMENT-ONLY key and build (never published to tony-cloud/shorebird-server)')
+    release.add_argument('--version', default=None, help='release version (default: the next dev version)')
+    release.add_argument('--out', type=Path, default=None, help='output directory (default: PRIVATE_DIR/server-releases)')
+    release.add_argument('--publish', action='store_true',
+                         help='create the GitHub release with your gh login (default: dry run)')
+    release.add_argument('--commit-pins', action='store_true',
+                         help='commit the updated pin files in shorebird-server (push them before --publish)')
+    release.add_argument('--server-repo', default=SERVER_REPO, help=f'release repository (default {SERVER_REPO})')
+    release.add_argument('--apply-github', action='store_true',
+                         help=f'also set {VAR_SERVER_KEYS} and {SECRET_SERVER} for CI (default: dry run)')
+    release.add_argument('--force-github', action='store_true', help=argparse.SUPPRESS)
+    release.set_defaults(server_release_token_file=None)
 
     args = parser.parse_args(argv)
     args.workspace = args.workspace.resolve()
@@ -1193,7 +1446,12 @@ def main(argv: list[str] | None = None) -> int:
             return command_sync(args)
         if args.command == 'env':
             return command_env(args)
+        if args.command == 'server-release':
+            return command_server_release(args)
         return command_status(args, strict=args.command == 'verify')
+    except subprocess.CalledProcessError as error:
+        print(f'error: {" ".join(map(str, error.cmd[:3]))} ... failed (exit {error.returncode})', file=sys.stderr)
+        return 1
     except (ProvisionError, rt.TrustError, ac.CatalogError, OSError) as error:
         print(f'error: {error}', file=sys.stderr)
         return 1

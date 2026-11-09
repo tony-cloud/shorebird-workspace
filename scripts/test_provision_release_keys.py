@@ -37,6 +37,14 @@ FAKE_GH = textwrap.dedent('''\
     import hashlib, json, os, sys
     state_path, log_path = os.environ['FAKE_GH_STATE'], os.environ['FAKE_GH_LOG']
     args = sys.argv[1:]
+    if args[:1] == ['api']:
+        with open(log_path, 'a') as log:
+            log.write(json.dumps({'argv': args, 'stdin_sha256': None}) + '\\n')
+        sha = args[1].rsplit('/', 1)[-1]
+        if sha not in os.environ.get('FAKE_GH_PUSHED', '').split():
+            sys.exit('fake gh: HTTP 422 No commit found')
+        print(sha)
+        sys.exit(0)
     if '--repo' not in args:
         sys.exit('fake gh: --repo is required')
     repo = args[args.index('--repo') + 1]
@@ -56,6 +64,11 @@ FAKE_GH = textwrap.dedent('''\
         repo_state['variables'][rest[2]] = stdin.decode()
     elif rest[:2] == ['secret', 'set'] and len(rest) == 3:
         repo_state['secrets'][rest[2]] = stdin.decode()
+    elif rest[:2] == ['release', 'view']:
+        if rest[2] not in repo_state.setdefault('releases', {}):
+            sys.exit('fake gh: release not found')
+    elif rest[:2] == ['release', 'create']:
+        repo_state.setdefault('releases', {})[rest[2]] = rest[3:]
     else:
         sys.exit(f'fake gh: unsupported {rest}')
     json.dump(state, open(state_path, 'w'))
@@ -77,7 +90,8 @@ class ProvisionTestCase(unittest.TestCase):
         self.trust_store = trust
         # The server installer pieces --write-repo-pins rebuilds.
         for relative in ('deploy/linux/build_installer.py', 'deploy/linux/install_body.sh',
-                         'deploy/linux/install_lib.py', 'deploy/linux/server.env.example',
+                         'deploy/linux/install_lib.py', 'deploy/linux/install_dependencies.sh',
+                         'deploy/linux/server.env.example',
                          'deploy/linux/server-update.json', 'deploy/linux/install.sh',
                          'deploy/systemd/shorebird-server.service', 'signing/server-update.trusted-keys'):
             target = self.workspace / 'shorebird-server' / relative
@@ -448,6 +462,163 @@ class RotationTest(ProvisionTestCase):
         self.run_tool('init', '--production', '--skip-github', '--write-repo-pins', private=production)
         output = self.run_tool('init', '--development', '--skip-github', '--write-repo-pins', expect=1)
         self.assertIn('DEVELOPMENT-ONLY pins never replace them', output)
+
+
+FAKE_BUILD = textwrap.dedent('''\
+    #!/usr/bin/env python3
+    """Fake scripts/build_update_zip.py: records argv and writes a signed release layout
+    with the test signer of deploy/linux/test_install.py (no Go needed)."""
+    import argparse, json, os, sys, zipfile
+    from pathlib import Path
+    here = Path(__file__).resolve().parents[1]
+    sys.path.insert(0, str(here / 'deploy' / 'linux'))
+    import test_install as t
+    parser = argparse.ArgumentParser()
+    parser.add_argument('--out', type=Path)
+    parser.add_argument('--version')
+    parser.add_argument('--production', action='store_true')
+    parser.add_argument('--development', action='store_true')
+    parser.add_argument('--key')
+    parser.add_argument('--trusted-keys')
+    parser.add_argument('--target', action='append')
+    parser.add_argument('--print-version', action='store_true')
+    args = parser.parse_args()
+    with open(os.environ['FAKE_BUILD_LOG'], 'a') as log:
+        log.write(json.dumps({'argv': sys.argv[1:], 'cwd': os.getcwd()}) + '\\n')
+    if args.print_version:
+        print('v0.4.1-dev.20261110000000.gabcdefabcdef')
+        sys.exit(0)
+    seed = t.pem_seed(args.key) if args.production else t.DEV_SEED
+    release = args.out / args.version / 'release'
+    release.mkdir(parents=True)
+    (release / 'VERSION').write_text(args.version + '\\n')
+    for target in args.target:
+        goos, goarch = target.split('-')
+        asset = f'shorebird-server-{target}' + ('.exe' if goos == 'windows' else '')
+        data = t.fake_binary(args.version)
+        (release / asset).write_bytes(data)
+        manifest = t.manifest_bytes(data, args.version, platform=target, asset=asset)
+        (release / f'{asset}.manifest.json').write_bytes(manifest)
+        (release / f'{asset}.sig').write_bytes(t.signature_bytes(manifest, seed))
+        with zipfile.ZipFile(args.out / args.version / f'shorebird-server-update-{goos}-{goarch}-{args.version}.zip', 'w') as z:
+            for name in (asset, f'{asset}.manifest.json', f'{asset}.sig', 'VERSION'):
+                z.write(release / name, name)
+''')
+
+
+class ServerReleaseTest(ProvisionTestCase):
+    """server-release: key, pins, clean-worktree build, assets and `gh release create` (fake gh)."""
+
+    def setUp(self):
+        super().setUp()
+        self.server = self.workspace / 'shorebird-server'
+        shutil.copy(SERVER / 'deploy' / 'linux' / 'test_install.py', self.server / 'deploy' / 'linux')
+        shutil.copy(SERVER / 'signing' / 'server-update.DEVELOPMENT-ONLY.pem', self.server / 'signing')
+        (self.server / 'scripts').mkdir()
+        (self.server / 'scripts' / 'build_update_zip.py').write_text(FAKE_BUILD)
+        (self.server / 'README.md').write_text('server\n')
+        self.build_log = self.temp / 'build.jsonl'
+        patcher = unittest.mock.patch.dict(os.environ, {'FAKE_BUILD_LOG': str(self.build_log)})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.git('init', '-q', '-b', 'main')
+        self.git('add', '-A')
+        self.git('commit', '-q', '-m', 'server')
+
+    def git(self, *args) -> str:
+        return subprocess.run(['git', '-C', str(self.server), '-c', 'user.name=t', '-c', 'user.email=t@e', *args],
+                              check=True, capture_output=True, text=True).stdout.strip()
+
+    def release(self, *args, expect=0):
+        return self.run_tool('server-release', '--server-repo', 'test/server', *args, expect=expect)
+
+    def releases(self) -> dict:
+        state = json.loads(self.gh_state.read_text()) if self.gh_state.exists() else {}
+        return state.get('test/server', {}).get('releases', {})
+
+    def test_dry_run_creates_and_pins_the_key_and_publishes_nothing(self):
+        # The new pins make the tree dirty: production refuses to build from it.
+        output = self.release(expect=1)
+        self.assertIn('uncommitted changes', output)
+        public = [k['public_key'] for k in self.state()['keys'] if k['role'] == prk.SERVER_ROLE]
+        self.assertEqual(len(public), 1)
+        self.assertIn(public[0], (self.server / 'signing' / 'server-update.trusted-keys').read_text())
+        self.assertIn(public[0], (self.server / 'deploy' / 'linux' / 'install.sh').read_text())
+        keys_before = {k: v for k, v in self.key_files().items() if k.startswith('keys/')}
+
+        output = self.release('--commit-pins')
+        self.assertIn('dry run: would run gh release create v0.4.1-dev.20261110000000.gabcdefabcdef', output)
+        self.assertEqual({k: v for k, v in self.key_files().items() if k.startswith('keys/')}, keys_before,
+                         'the key is created once')
+        self.assertEqual(self.git('status', '--porcelain', '--untracked-files=no'), '')
+        self.assertIn(public[0], self.git('show', 'HEAD:signing/server-update.trusted-keys'))
+        build = [json.loads(line) for line in self.build_log.read_text().splitlines()][-1]
+        self.assertNotEqual(Path(build['cwd']).resolve(), self.server.resolve(), 'built from a separate worktree')
+        self.assertIn('--production', build['argv'])
+        self.assertEqual(build['argv'][build['argv'].index('--trusted-keys') + 1], public[0])
+        self.assertEqual([build['argv'][i + 1] for i, a in enumerate(build['argv']) if a == '--target'],
+                         list(prk.SERVER_TARGETS))
+        version = 'v0.4.1-dev.20261110000000.gabcdefabcdef'
+        assets = self.private / 'server-releases' / version
+        expected = prk.server_asset_names(version)
+        self.assertEqual(sorted(p.name for p in assets.iterdir()),
+                         sorted(expected + [f'{n}.sha256' for n in expected if n != 'VERSION']))
+        self.assertEqual((assets / 'install.sh').read_bytes(),
+                         (self.server / 'deploy' / 'linux' / 'install.sh').read_bytes())
+        line = (assets / 'install.sh.sha256').read_text()
+        self.assertEqual(line, f'{prk.sha256_file(assets / "install.sh")}  install.sh\n')
+        self.assertFalse([c for c in self.gh_calls() if c['argv'][:1] in (['release'], ['api'])])
+        self.assertNotIn('test/server', json.loads(self.gh_state.read_text()) if self.gh_state.exists() else {})
+        self.assertEqual(self.git('worktree', 'list').count('\n'), 0, 'the build worktree is removed')
+
+    def test_publish_attaches_every_asset_in_the_installer_layout(self):
+        self.release(expect=1)
+        self.release('--commit-pins')
+        head = self.git('rev-parse', 'HEAD')
+        # Not pushed yet: refused before anything is created.
+        output = self.release('--publish', '--version', 'v1.2.3', expect=1)
+        self.assertIn('push shorebird-server first', output)
+        self.assertEqual(self.releases(), {})
+        with unittest.mock.patch.dict(os.environ, {'FAKE_GH_PUSHED': head}):
+            output = self.release('--publish', '--version', 'v1.2.3', '--apply-github')
+        self.assertIn('published test/server release v1.2.3', output)
+        self.assertIn('https://github.com/test/server/releases/latest/download/install.sh', output)
+        arguments = self.releases()['v1.2.3']
+        files = sorted(Path(a).name for a in arguments if a.startswith('/'))
+        expected = prk.server_asset_names('v1.2.3')
+        self.assertEqual(files, sorted(expected + [f'{n}.sha256' for n in expected if n != 'VERSION']))
+        self.assertIn('install.sh', files)
+        self.assertIn('install.sh.sha256', files)
+        self.assertEqual(arguments[arguments.index('--target') + 1], head)
+        self.assertIn('--latest', arguments)
+        self.assertNotIn('--prerelease', arguments)
+        # The CI variable/secret pair (fork repo here), variable first.
+        self.assertEqual(self.gh_sets(), [('variable', prk.VAR_SERVER_KEYS), ('secret', prk.SECRET_SERVER)])
+        # Releases are immutable: the same version is refused.
+        with unittest.mock.patch.dict(os.environ, {'FAKE_GH_PUSHED': head}):
+            self.assertIn('already exists', self.release('--publish', '--version', 'v1.2.3', expect=1))
+            shutil.rmtree(self.private / 'server-releases' / 'v0.4.1-dev.20261110000000.gabcdefabcdef')
+            output = self.release('--publish')
+        self.assertIn('--prerelease', self.releases()['v0.4.1-dev.20261110000000.gabcdefabcdef'])
+        self.assertIn('/releases/download/v0.4.1-dev.20261110000000.gabcdefabcdef/install.sh', output)
+
+    def test_other_changes_are_refused_in_production(self):
+        self.release(expect=1)
+        self.release('--commit-pins')
+        (self.server / 'README.md').write_text('changed\n')
+        output = self.release('--commit-pins', expect=1)
+        self.assertIn('README.md', output)
+        self.assertIn('commit or stash', output)
+        self.assertFalse(self.build_log.read_text().count('\n') > 2)
+
+    def test_development_is_never_published_to_the_real_repository(self):
+        output = self.run_tool('server-release', '--development', '--publish', expect=1)
+        self.assertIn('never published to tony-cloud/shorebird-server', output)
+        output = self.release('--development')
+        self.assertIn('DEVELOPMENT-ONLY signing', output)
+        self.assertIn('--development', json.loads(self.build_log.read_text().splitlines()[-1])['argv'])
+        self.assertNotIn('PRODUCTION', (self.server / 'signing' / 'server-update.trusted-keys').read_text())
+        self.assertEqual(self.git('status', '--porcelain', '--untracked-files=no'), '', 'no pins in development')
 
 
 class WrapperTest(unittest.TestCase):

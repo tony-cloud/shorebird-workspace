@@ -907,6 +907,11 @@ jobs:
           cp server-release-input/*/shorebird-server-* "$assets/"
           cp "$(ls server-release-input/*/VERSION | head -n 1)" "$assets/VERSION"
           (cd "$assets" && sha256sum -c ./*.sha256)
+          # The one-shot installer, pinned to the same keys (deploy/linux/README.md):
+          # releases/latest/download/install.sh always matches the newest stable release.
+          python3 shorebird-server/deploy/linux/build_installer.py --check
+          cp shorebird-server/deploy/linux/install.sh "$assets/install.sh"
+          (cd "$assets" && sha256sum install.sh > install.sh.sha256)
           prerelease=()
           if [[ "$version" == *-* ]]; then
             prerelease=(--prerelease)

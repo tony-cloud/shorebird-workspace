@@ -170,13 +170,47 @@ a development directory refuses production use.
 
 ## Server releases
 
-With the two server variables/secrets set, dispatch the CI workflow with
-`publish_server_release: true` (SELF_UPDATE.md, "CI"). The installer
-(`shorebird-server/deploy/linux/README.md`) then downloads the newest signed
-release, verifies it against the key pinned in step 5, installs it into
+**Setting up a server:** follow `shorebird-server/deploy/linux/README.md`
+("Set up your server"), which covers the VPS, DNS, firewall, PostgreSQL,
+HTTPS, backups, upgrades, rollback and connecting the CLI, for both routes.
+
+From this machine, one command (no CI token, your own `gh` login):
+
+```sh
+scripts/provision_release_keys.sh server-release --private-dir DIR [--version vX.Y.Z] \
+    [--commit-pins] [--publish] [--apply-github | --skip-github]
+```
+
+It creates the `server-update` key in `DIR` when missing (never overwritten;
+the same directory serves `init`/`rotate`), writes its public key to
+`shorebird-server/signing/server-update.trusted-keys` and rebuilds
+`deploy/linux/install.sh`. Releases are built from the committed
+shorebird-server `HEAD` in a separate clean worktree, so the pin files must
+be committed first: a production run stops while they are uncommitted
+(`--commit-pins` commits just those two files) and refuses any other change.
+It then runs `scripts/build_update_zip.py --production` for all five
+platforms (host-built signing tool, cross-compiled server), verifies the Linux
+ZIPs with the installer's own verifier, and writes the assets (binaries,
+manifests, signatures, update ZIPs, `.sha256` files, `VERSION`, `install.sh`,
+`install.sh.sha256`) to `DIR/server-releases/<version>`. Without `--publish`
+nothing leaves the machine; with it, after checking that `HEAD` is pushed and
+the tag is new, `gh release create` publishes them on
+`tony-cloud/shorebird-server` (prerelease for dev versions, latest for
+stable ones). The installer is then at
+`https://github.com/tony-cloud/shorebird-server/releases/latest/download/install.sh`.
+`--apply-github` also sets `SHOREBIRD_SERVER_UPDATE_PUBLIC_KEYS` and
+`SHOREBIRD_SERVER_UPDATE_SIGNING_KEY` here for CI. `--development` builds
+with the DEVELOPMENT-ONLY key and is never published to the real repository.
+
+Through CI instead: with the two server variables/secrets set, dispatch the
+workflow with `publish_server_release: true` (SELF_UPDATE.md, "CI"); the
+release also carries `install.sh`. The installer downloads the newest signed
+release, verifies it against the pinned key, installs it into
 `/var/lib/shorebird-server/bin` with a root-owned
-`/usr/local/bin/shorebird-server` symlink and the systemd unit, and creates
-missing runtime secrets. Later upgrades use the server's signed self-update.
+`/usr/local/bin/shorebird-server` symlink, PostgreSQL and the systemd unit,
+and creates missing runtime secrets. Later upgrades use the server's signed
+self-update. A host without any release can build from source
+(`install.sh --build-from-source`, host-only key; see the guide).
 
 ## Tests
 
