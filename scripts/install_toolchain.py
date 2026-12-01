@@ -84,7 +84,7 @@ REQUIRED_SOURCE = {
     'flutter/bin/internal/shorebird_bootstrap.sh', 'flutter/bin/internal/shorebird_bootstrap.ps1',
     'flutter/bin/internal/shorebird_flutter_bootstrap.ps1', 'flutter/bin/internal/shorebird_sdk_members.pl',
     'flutter/packages/flutter_tools/bin/flutter_tools.dart',
-    'flutter/packages/flutter_tools/gradle/build.gradle.kts',
+    'flutter/packages/flutter_tools/gradle/build.gradle.kts', 'flutter/pubspec.lock',
 }
 REQUIRED_DEPS = {*CONFIGS.values(), 'flutter/packages/flutter_tools/pubspec.lock'}
 EXECUTABLES = {'bin/shorebird', 'flutter/bin/flutter', 'flutter/bin/dart'}

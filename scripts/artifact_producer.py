@@ -553,7 +553,7 @@ def _check_tooling_closure(entries: dict[str, dict], indexes: dict[str, dict],
     source, packages = (entries[route]['tooling_proof'] for route in (BOOTSTRAP_SOURCES, BOOTSTRAP_PACKAGES))
     source_files, package_files = (indexes[route] for route in (BOOTSTRAP_SOURCES, BOOTSTRAP_PACKAGES))
     for files, expected in (
-        (source_files, {'pubspec.lock': source['cli_lock_sha256']}),
+        (source_files, {'pubspec.lock': source['cli_lock_sha256'], 'flutter/pubspec.lock': None}),
         (package_files, {'flutter/packages/flutter_tools/pubspec.lock': packages['flutter_lock_sha256'],
                          '.dart_tool/package_config.json': None,
                          'flutter/packages/flutter_tools/.dart_tool/package_config.json': None}),

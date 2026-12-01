@@ -47,7 +47,7 @@ CLI_ROOTS = (
 )
 FLUTTER_ROOTS = (
     'AUTHORS', 'DEPS', 'LICENSE', 'PATENT_GRANT', 'README.md', 'analysis_options.yaml',
-    'bin', 'flutter_console.bat', 'packages', 'pubspec.yaml',
+    'bin', 'flutter_console.bat', 'packages', 'pubspec.lock', 'pubspec.yaml',
 )
 CLI_REQUIRED = (
     'bin/shorebird', 'bin/shorebird.bat', 'bin/shorebird.ps1',
@@ -63,7 +63,7 @@ FLUTTER_REQUIRED = (
     'packages/flutter/lib/widgets.dart', 'packages/flutter_tools/bin/flutter_tools.dart',
     'packages/flutter_tools/bin/podhelper.rb', 'packages/flutter_tools/bin/xcode_backend.sh',
     'packages/flutter_tools/gradle/build.gradle.kts', 'packages/flutter_tools/pubspec.yaml',
-    'packages/flutter_tools/templates/app/pubspec.yaml.tmpl',
+    'packages/flutter_tools/templates/app/pubspec.yaml.tmpl', 'pubspec.lock',
 )
 OVERLAY = {
     'toolchain_security.json', 'shorebird_dart_sdk.pins', 'shorebird_artifact_trust.json',

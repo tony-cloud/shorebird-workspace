@@ -15,6 +15,7 @@ import tarfile
 import tempfile
 import unittest
 from unittest.mock import patch
+import zipfile
 import zlib
 
 import artifact_members as am
@@ -266,6 +267,32 @@ class BundlesTest(unittest.TestCase):
         bundles._write_zip(second, source, reversed(list(bundles._files(source))))
         self.assertEqual(first.read_bytes(), second.read_bytes())
         self.assertTrue(members['bin/fixture'].executable)
+
+    def test_flutter_source_archive_uses_the_pinned_workspace_lock(self):
+        origin, _ = self.origin()
+        pinned_lock = b'# Pinned Flutter workspace lock\npackages: {}\n'
+        workspace_lock = origin / 'pubspec.lock'
+        workspace_lock.write_bytes(pinned_lock)
+        self.write(origin, 'packages/flutter_tools/pubspec.lock', 'packages: {}\n')
+        self.git(origin, 'add', '.')
+        self.git(origin, 'commit', '-m', 'Pin the Flutter locks')
+        revision = self.git(origin, 'rev-parse', 'HEAD')
+        workspace_lock.write_bytes(b'changed workspace lock\n')
+        self.git(origin, 'commit', '-am', 'Advance the workspace lock')
+
+        repository = bundles.VerifiedRepository(self.root / 'frozen.git', origin.as_uri(), self.env)
+        repository.fetch(revision)
+        nested = self.root / 'submodules'
+        nested.mkdir()
+        source = self.root / 'source'
+        repository.export(revision, source / 'flutter', nested,
+                          include=lambda path: bundles._source_path(path, bundles.FLUTTER_ROOTS, flutter=True))
+        archive_path = self.root / 'bootstrap-sources.zip'
+        members = bundles._write_zip(archive_path, source, bundles._files(source))
+        self.assertEqual(members['flutter/pubspec.lock'].sha256, hashlib.sha256(pinned_lock).hexdigest())
+        with zipfile.ZipFile(archive_path) as archive:
+            self.assertEqual(archive.read('flutter/pubspec.lock'), pinned_lock)
+            self.assertNotIn('flutter/packages/flutter_tools/pubspec.lock', archive.namelist())
 
     def test_ambiguous_yaml_and_mismatched_independent_digest_are_rejected(self):
         yaml = self.write(self.root, 'lock.yaml', 'packages: {}\npackages: {}\nsdks: {}\n')

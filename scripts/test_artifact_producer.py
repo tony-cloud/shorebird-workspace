@@ -96,6 +96,20 @@ class CatalogV4Fixtures(unittest.TestCase):
                                      {'arm64_v8a_release', 'armeabi_v7a_release', 'x86_64_release'})
         self.assertTrue(all(len(values) == 2 for values in distinct.values()), distinct)
 
+    def test_source_closure_rejects_missing_flutter_workspace_lock(self):
+        _, store, _, _, _ = self.fixture()
+        source = members.measure_zip(store / BOOTSTRAP_SOURCES)
+        packages = members.measure_zip(store / BOOTSTRAP_PACKAGES)
+        entries = {
+            BOOTSTRAP_SOURCES: {'tooling_proof': {'cli_lock_sha256': source['pubspec.lock'].sha256}},
+            BOOTSTRAP_PACKAGES: {'tooling_proof': {
+                'flutter_lock_sha256': packages['flutter/packages/flutter_tools/pubspec.lock'].sha256}},
+        }
+        source.pop('flutter/pubspec.lock')
+        with self.assertRaisesRegex(producer.ProducerError, r'required file or lock digest for flutter/pubspec\.lock'):
+            producer._check_tooling_closure(entries, {BOOTSTRAP_SOURCES: source, BOOTSTRAP_PACKAGES: packages},
+                                            fixtures.FIXTURE_LOCK, None, fixture=True)
+
     def test_mixed_pair_wrong_identity_profile_lineage_and_pins(self):
         _, diversified, _, _, _ = self.fixture('hardened-diversified')
         for kwargs, error in (

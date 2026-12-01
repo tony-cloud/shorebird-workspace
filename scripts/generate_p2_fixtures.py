@@ -252,6 +252,7 @@ def _fixture_build_args(route: str, target: str, description: dict, selection: d
 
 def _source_fixture(profile: str, *, managed: bool) -> dict[str, tuple[int, bytes]]:
     files = {'pubspec.lock': _file(MANAGED_FIXTURE_LOCK if managed else FIXTURE_LOCK),
+             'flutter/pubspec.lock': _file(b'# Flutter workspace lock fixture.\npackages: {}\n'),
              'bin/shorebird': _script(f'{profile} CLI fixture'),
              'flutter/bin/flutter': _script(f'{profile} Flutter fixture'),
              'flutter/bin/internal/engine.version': _file((ENGINE + '\n').encode()),

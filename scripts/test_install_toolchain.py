@@ -142,6 +142,7 @@ class InstallerTest(unittest.TestCase):
             root / 'flutter/bin/cache/dart-sdk/bin/snapshots/dart2bytecode.dart.snapshot',
             root / 'packages/shorebird_cli/bin/shorebird.dart',
             root / 'flutter/packages/flutter_tools/gradle/build.gradle.kts',
+            root / 'flutter/pubspec.lock',
             root / '.dart_tool/package_config.json',
         ):
             with self.subTest(path=path):
@@ -159,6 +160,15 @@ class InstallerTest(unittest.TestCase):
         result = self.run_command([str(flutter), '--version'], status=2,
                                   extra_env={**env, 'SHOREBIRD_TOOLCHAIN_ID': ''})
         self.assertIn('disagrees with the installed distribution', result.stderr)
+
+    def test_source_closure_rejects_missing_flutter_workspace_lock(self):
+        store = ARGS.fixtures / 'store' / 'shorebird/toolchains' / self.identity
+        source = artifact_members.measure_zip(store / SOURCES)
+        deps = artifact_members.measure_zip(store / PACKAGES)
+        installer._paths(source, deps)
+        source.pop('flutter/pubspec.lock')
+        with self.assertRaisesRegex(installer.InstallError, r'missing installed tool input: flutter/pubspec\.lock'):
+            installer._paths(source, deps)
 
     def test_corrupt_or_missing_inputs_never_publish(self):
         toolchain = Path('shorebird/toolchains') / self.identity
