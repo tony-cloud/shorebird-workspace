@@ -2,7 +2,7 @@
 """Validate hardening contract documents (docs/HARDENING_CONTRACTS.md).
 
 Kinds: security-policy (v1, v2, v3), build-identity (v1, v3),
-artifact-catalog (v1, v3), build-manifest (v1, v2, v3), the contract v2
+artifact-catalog (v1, v3, v4), build-manifest (v1, v2, v3), the contract v2
 release-trust documents (release-root, release-delegations, release-trust,
 release-record v2/v3), and the contract v3 diversification documents
 (diversification-profile, diversification-seed). Each document is
@@ -38,6 +38,7 @@ from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from inventory_release_binaries import REQUIRES_CUSTOM_ROUTE  # noqa: E402
+from artifact_routes import safe_https_base, validate_route  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 SCHEMA_DIR = ROOT / 'docs' / 'schemas'
@@ -48,7 +49,8 @@ SCHEMAS = {
     'security-policy': {1: 'security-policy.v1.schema.json', 2: 'security-policy.v2.schema.json',
                         3: 'security-policy.v3.schema.json'},
     'build-identity': {1: 'build-identity.v1.schema.json', 3: 'build-identity.v3.schema.json'},
-    'artifact-catalog': {1: 'artifact-catalog.v1.schema.json', 3: 'artifact-catalog.v3.schema.json'},
+    'artifact-catalog': {1: 'artifact-catalog.v1.schema.json', 3: 'artifact-catalog.v3.schema.json',
+                         4: 'artifact-catalog.v4.schema.json'},
     'build-manifest': {1: 'build-manifest.v1.schema.json', 2: 'build-manifest.v2.schema.json',
                        3: 'build-manifest.v3.schema.json'},
     'release-root': {2: 'release-root.v2.schema.json'},
@@ -299,12 +301,33 @@ def validate_artifact_catalog(catalog: dict, identity: dict | None = None) -> li
     if errors:
         return errors
     origins = catalog['origins']
+    is_v4 = catalog['contract_version'] == 4
+    if is_v4:
+        for name, entry in origins.items():
+            if not safe_https_base(entry['base_url']):
+                errors.append(f'$.origins.{name}.base_url: expected a safe HTTPS base URL')
+        for field in ('engine_revision', 'upstream_engine_revision'):
+            if not re.fullmatch('[0-9a-f]{40}', catalog[field]):
+                errors.append(f'$.{field}: must be a full lowercase revision')
+        for field in ('toolchain_id', 'diversification_profile_id'):
+            if catalog[field] is not None and not re.fullmatch('sha256:[0-9a-f]{64}', catalog[field]):
+                errors.append(f'$.{field}: must be a full lowercase identifier')
     paths = set()
     for index, artifact in enumerate(catalog['artifacts']):
         where = f'$.artifacts[{index}]'
         if artifact['path'] in paths:
             errors.append(f'{where}.path: duplicate route {artifact["path"]}')
         paths.add(artifact['path'])
+        if is_v4:
+            route_error = validate_route(artifact)
+            if route_error:
+                errors.append(f'{where}: {route_error}')
+            for metadata in (artifact, artifact['members']):
+                if metadata is not None:
+                    if not re.fullmatch('[0-9a-f]{64}', metadata['sha256']):
+                        errors.append(f'{where}: expected a full lowercase SHA-256 digest')
+                    if metadata['size'] >= 1 << 63:
+                        errors.append(f'{where}: artifact or index size is out of range')
         origin = origins.get(artifact['origin'])
         if origin is None:
             errors.append(f'{where}.origin: unknown origin {artifact["origin"]}')
@@ -314,7 +337,7 @@ def validate_artifact_catalog(catalog: dict, identity: dict | None = None) -> li
                 errors.append(f'{where}: official-unchanged artifacts must use an official origin')
             if artifact['revision'] != catalog['upstream_engine_revision']:
                 errors.append(f'{where}.revision: official-unchanged artifacts use upstream_engine_revision')
-            if requires_custom(artifact['path']):
+            if not is_v4 and requires_custom(artifact['path']):
                 errors.append(f'{where}: {artifact["path"]} is a custom runtime/SDK route; '
                               'an official artifact must never satisfy it')
         else:

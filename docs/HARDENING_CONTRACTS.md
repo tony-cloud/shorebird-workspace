@@ -1,4 +1,4 @@
-# Hardening contracts, versions 1, 2 and 3
+# Hardening contracts
 
 Status: **v1, frozen by stage P0** of
 [the hardening plan](HARDENING_AND_UPSTREAM_DEPENDENCY_PLAN.md) on 2026-11-09.
@@ -38,7 +38,8 @@ Machine-checkable parts:
 | Build manifest v3 (P5) | `docs/schemas/build-manifest.v3.schema.json` | `docs/schemas/examples/build-manifest.v3.ios-arm64.json` |
 | Windows Authenticode identity (P6) | optional `package_identity.windows_signing_cert_sha256` in the v2 and v3 build-manifest schemas | `scripts/test_hardening_contracts.py` (§12.4) |
 | Release record v3 (P5) | `docs/schemas/release-record.v3.schema.json` | `docs/schemas/examples/release-record.v3.json` |
-| Build identity, artifact catalog v3 (P5) | `docs/schemas/build-identity.v3.schema.json`, `docs/schemas/artifact-catalog.v3.schema.json` | v1 examples with the v3 fields (tests) |
+| Build identity v3 and historical artifact catalog v3 (P5) | `docs/schemas/build-identity.v3.schema.json`, `docs/schemas/artifact-catalog.v3.schema.json` | v1 examples with the v3 fields (tests) |
+| Artifact catalog v4 (P2) | `docs/schemas/artifact-catalog.v4.schema.json` | Two signed same-engine distributions from `scripts/generate_p2_fixtures.py` |
 | Diversification profile (P5) | `docs/schemas/diversification-profile.v3.schema.json` | `scripts/testdata/diversification/profile.DEVELOPMENT-ONLY.json` |
 | Diversification seed record (P5) | `docs/schemas/diversification-seed.v3.schema.json` | `scripts/testdata/diversification/seed.DEVELOPMENT-ONLY.json` (public test seed) |
 
@@ -61,7 +62,7 @@ hardened policy's trust-root key ID are placeholders, not deployments.
 ## 1. Common rules
 
 - **Versioning.** Every document carries `schema` (a fixed string) and
-  `contract_version: 1`. Consumers reject unknown versions and unknown fields.
+  an integer `contract_version`. Consumers reject unknown versions and unknown fields.
   A field may be added only in a new contract version. This matches plan §4.3:
   never append fields and assume older clients accept them.
 - **Canonical JSON.** Digests and IDs hash the UTF-8 bytes of
@@ -165,50 +166,46 @@ In the baseline, the upstream values come from source inspection:
 
 ## 4. Artifact catalog
 
-The catalog maps every Flutter-tool artifact route of one toolchain to:
+Hardened distributions use the canonical `artifact-catalog.v4.json` for
+both `hardened` and `hardened-diversified`. Its `toolchain_id`,
+`engine_revision`, `upstream_engine_revision`, `security_profile` and
+`diversification_profile_id` match the independently installed distribution
+pins. The lineage ID is null for `hardened`. The detached signature covers
+the exact catalog digest in the pins. The build identity formula in §3 is
+unchanged.
 
-- `origin`, a key into `origins`, each with a `class` and an HTTPS `base_url`;
-- `class`, either `official-unchanged` or `custom-toolchain`;
-- `revision`;
-- `platform`;
-- `sha256` and `size`;
-- `required`.
+Each route has `path`, `origin`, `class`, `revision`, `platform`, `host`,
+`sha256`, `size`, `required` and `members`. The target is `platform`. A host
+is `any` or one of `darwin`, `linux` or `windows` paired with `arm64` or
+`x64` as `os-arch`. `members` pins the index digest and size for extracted
+custom ZIPs and is null for raw objects. Parse and validate the complete
+catalog before resolving a route. Duplicate routes, duplicate or unknown
+fields, inconsistent classes and a requested host or target mismatch fail.
 
-Paths use the artifact-proxy convention with `$engine`. A client downloads
-`<origins[origin].base_url>/<path with $engine replaced by revision>`.
+| Origin | Route and revision |
+| --- | --- |
+| `flutter-official` | Signed official entries or the source-defined list of known compatible routes use the official base and upstream engine revision. Compatible Android Maven debug/profile modules use `1.0.0-<upstream-engine>`. |
+| `project-artifacts` | Custom entries resolve under `<custom-base>/shorebird/toolchains/<toolchain-hex>/`, where the two catalog files are direct children. Engine paths keep `flutter_infra_release/flutter/$engine/...` with the signed revision. |
 
-Origin classes allowed in a catalog are `official` and `custom-project`. The
-evidence inventory also uses `third-party-canonical` and
-`implicit-shorebird-hosted`, but those may not appear in a catalog. Rules:
+Custom patch tooling uses `tools/patch-<host>.zip`. Darwin analyzers use
+`tools/analyze-snapshot-macos-<target>-<darwin-host>` for host-specific bytes.
+The unsuffixed analyzer path with `host: any` requires two verified macOS
+Mach-O slices and a Darwin host. Android release modules use the path
+`download.flutter.io/io/flutter/<module>/1.0.0-sb.$toolchain/<module>-1.0.0-sb.$toolchain.<extension>`.
+Substitute the bare full ID only at the designated positions. The POM and
+JAR graph for `flutter_embedding_release`, `armeabi_v7a_release`,
+`arm64_v8a_release` and `x86_64_release` is part of the signed closure.
+`tools/bootstrap-sources.zip` and `tools/bootstrap-packages.zip` are required
+indexed custom routes for any host and target. They have disjoint installation
+paths. The package archive binds the locked dependency graph to the same
+source and SDK selection.
 
-- `official-unchanged` requires an `official` origin, and `revision` must equal
-  `upstream_engine_revision`.
-- `custom-toolchain` requires a `custom-project` origin, and `revision` must equal
-  `engine_revision`.
-- **An official artifact never satisfies a custom route.** A path matching the
-  artifact proxy's `_requiresCustomSdkArtifact` rule cannot be
-  `official-unchanged`. That rule covers Dart SDK zips, `font-subset.zip`,
-  `flutter_patched_sdk_product.zip`, every `*-release/` engine route, Windows
-  engine zips and `io/flutter/*_release` Maven coordinates.
-  `inventory_release_binaries.REQUIRES_CUSTOM_ROUTE` mirrors the rule, and a
-  unit test pins it to the Dart source.
-- Routes are unique.
-- When a build identity is supplied, the catalog's `toolchain_id`,
-  `engine_revision`, `upstream_engine_revision`, `security_profile` and
-  `diversification_profile_id` must equal it.
-- `catalog_sha256`, the digest of the canonical JSON, is what a signature
-  covers. The signature envelope and signer are P2/P4 decisions (plan §10:
-  signing backend). A hardened toolchain must not consume an unsigned catalog
-  once P2 lands. Until then the catalog is not an authority.
-
-Relationship to today's `artifacts_manifest.yaml`: a catalog published for a
-toolchain must be complete. Its `custom-toolchain` routes must equal the proxy
-manifest's `artifact_overrides` for the same engine revision, and its
-`upstream_engine_revision` must equal that manifest's `flutter_engine_revision`.
-P2 adds this completeness check because it needs the generated proxy manifest.
-The P0 baseline catalog example is an excerpt that demonstrates the rules. The
-proxy remains the compatibility path until P2 proves direct resolution on every
-build path.
+Catalog v1 and v3 remain historical development formats. The v1 proxy
+catalog maps its `artifact_overrides` using `artifacts_manifest.yaml` and
+its `flutter_engine_revision`. The P0 catalog is an excerpt from that
+layout. See [the P2 artifact implementation](HARDENING_P2_IMPLEMENTATION.md)
+for the custom route closure and [the producer procedure](HARDENING_ARTIFACT_PRODUCER.md)
+for staging and publication.
 
 ## 5. Compatibility rules for existing releases
 
@@ -473,189 +470,132 @@ Deferred:
 
 ## 8. P2 decisions (official-source resolution and signed toolchain supply)
 
-P2 implements the plan §7.1–7.3 defaults: official Pub and compatible Flutter
-artifacts are fetched directly, the custom artifact store stays, and the
-all-in-one artifact proxy remains available as an explicit compatibility mode.
+The distribution pins the intended toolchain and catalog before Dart starts.
+Artifact stores serve content. Verification binds that content to the selected
+distribution, release root and current catalog delegate.
 
-### 8.1 Artifact catalog signer and trust
+### 8.1 Catalog signature and provenance
 
-- **Envelope.** A detached signature document
-  `artifact-catalog.v1.json.sig`
-  (`docs/schemas/artifact-catalog-signature.v1.schema.json`): `algorithm`
-  `ed25519`, `key_id` = `sha256:` over the raw 32-byte public key,
-  `catalog_sha256`, and a base64 RFC 8032 signature over
-  `open-shorebird.artifact-catalog-signature.v1:<catalog_sha256 hex>`. The
-  catalog file must be byte-equal to its canonical JSON (§1), so duplicate keys
-  and reformatting are rejected before the digest is compared.
-- **Signer.** An Ed25519 key held as the CI secret
-  `OPEN_SHOREBIRD_ARTIFACT_CATALOG_SIGNING_KEY` (PKCS#8 PEM; generate with
-  `openssl genpkey -algorithm ed25519`). `scripts/publish_artifact_catalog.sh`
-  signs with OpenSSL in the `artifact-mirror` job, then verifies against the
-  trust store before the mirror is packaged. A production-signed catalog is
-  generated for the `hardened` profile.
-- **Trust store.** `flutter/bin/internal/shorebird_artifact_trust.json`
-  (`docs/schemas/artifact-catalog-trust.v1.schema.json`) ships in the Flutter
-  checkout, so git authenticates it. Each key has `usage` `production` or
-  `development`. To enable production signing,
-  `scripts/provision_release_keys.sh` (§10.10) adds the public key with
-  `--write-repo-pins` and sets the secret with `--apply-github`; by hand, use
-  `python3 scripts/artifact_catalog.py trust-entry <pem> --usage production
-  --description ...` and set the secret.
-- **Development key.** `scripts/testdata/artifact-catalog-signing-key.DEVELOPMENT-ONLY.pem`
-  is public and non-production (key ID
-  `sha256:86d46e09d92b413100bb65c1f098235ed23ddb84e081b574c20be11d15fd6584`).
-  It is the only key shipped today. `artifact_catalog.py check-trust`, run by
-  the source-checks verifiers, fails if it is ever given `production` usage.
-  Without the secret, CI signs with this key, emits a
-  `::warning::` annotation, and generates a `legacy` catalog. CI stays green.
-- **Client policy** (`verifyShorebirdArtifactCatalog`, mirrored by
-  `artifact_catalog.py verify`). The profile comes from
-  `SHOREBIRD_SECURITY_PROFILE`.
+The catalog v4 signature uses `artifact-catalog.v4.json.sig` with the existing
+[detached v1 envelope](schemas/artifact-catalog-signature.v1.schema.json). Its
+`algorithm` is `ed25519`. The `key_id` is SHA-256 of the raw public key with
+the `sha256:` prefix. The base64 Ed25519 signature covers the ASCII message
+`open-shorebird.artifact-catalog-signature.v1:<catalog_sha256 hex>`. Accept
+only canonical catalog bytes matching the independent digest.
 
-  | Catalog | `legacy` toolchain | `hardened` toolchain |
-  | --- | --- | --- |
-  | Production-signed, hardened catalog | accept | accept |
-  | Production-signed, legacy catalog | accept | reject (needs a hardened catalog) |
-  | Development-signed | accept with a loud warning | reject |
-  | Unsigned | reject; accept with a warning only when `SHOREBIRD_ALLOW_UNSIGNED_ARTIFACT_CATALOG=1` | reject |
-  | Untrusted key, digest or signature mismatch, non-canonical, wrong engine | reject | reject |
+Require the `production` key in `bin/internal/shorebird_artifact_trust.json`
+and its current release-root `artifact-catalog` delegation. Verify the
+delegation floor, expiry and key window. The known development root and
+public development catalog key are inadmissible under production policy.
+The legacy development mirror uses its v1 catalog and the development key
+from `scripts/testdata/artifact-catalog-signing-key.DEVELOPMENT-ONLY.pem`.
 
-  Verification happens before an archive is unpacked or executed.
+The producer verifies independently authenticated records from the selected
+allowlisted jobs before signing. It measures the actual bytes and member
+indices, validates the tool and Maven closure, and stages the complete
+distribution atomically. The operator publishes objects at immutable names
+and exposes the verified catalog pair last. [Producer procedure](HARDENING_ARTIFACT_PRODUCER.md)
 
-### 8.2 One origin precedence model
+### 8.2 Origin selection and offline resolution
 
-There is one model, implemented in four places:
-
-- `flutter/bin/internal/shorebird_dart_sdk.{sh,ps1}`, the Dart SDK bootstrap
-  for direct Flutter, CLI-vended Flutter, and SDK refresh;
-- `flutter_tools` `shorebird_artifact_origins.dart`, for engine artifacts and
-  Gradle;
-- the CLI's `ShorebirdEnv.artifactOrigins`, which hands Flutter
-  `SHOREBIRD_ORIGIN_MODE`;
-- the launchers, which no longer rewrite any origin.
-
-| Setting | Scope | Notes |
-| --- | --- | --- |
-| `PUB_HOSTED_URL` | Pub only | Never read by the artifact resolvers. |
-| `FLUTTER_STORAGE_BASE_URL` | Official-compatible artifacts only (default `https://storage.googleapis.com`) | Never serves a custom route or the custom Dart SDK. When it equals the open proxy `http://localhost:8080/download.flutter.io`, it is the legacy alias below. |
-| `SHOREBIRD_ARTIFACT_BASE_URL` | Custom (patched) artifacts: `<store>/shorebird/<route>`, catalog `<store>/shorebird/<engine>/artifact-catalog.v1.json` (default `http://localhost:8080/artifacts`) | Every custom route needs a catalog entry and digest. A missing entry, or a 404, is the precise error "Missing custom artifact ...". |
-| `SHOREBIRD_ARTIFACT_CATALOG` | Local catalog file (offline or air-gapped) | Its `.sig` must sit next to it. Otherwise the last verified catalog cached in `bin/cache/shorebird/artifact-catalog/<engine>/` is reused, but only after a network error. |
-| `SHOREBIRD_DART_SDK_RELEASE_BASE_URL` | Custom Dart SDK, flat release layout | Takes precedence over the store and the pins `base_url`. A mutable `/releases/latest` URL is refused. |
-| `SHOREBIRD_DART_SDK_SHA256` | Digest for an SDK not in the pins file | Explicit pin. |
-| `SHOREBIRD_ORIGIN_MODE` | `split` (default) or `legacy-mirror` | `legacy-mirror` sends every artifact through one all-in-one proxy, as before P2. |
-| `SHOREBIRD_DOWNLOAD_URL`, `SHOREBIRD_FLUTTER_STORAGE_BASE_URL` | Legacy aliases | Select `legacy-mirror` with that URL. In the CLI, `SHOREBIRD_MAVEN_BASE_URL` takes precedence over `SHOREBIRD_DOWNLOAD_URL` for Maven. |
-| `SHOREBIRD_MAVEN_BASE_URL` | Gradle/Maven | Gradle keeps the proxy compatibility route (below). |
-
-These combinations are configuration errors. The bootstrap exits with code 2;
-flutter_tools and the CLI raise a tool exit or usage error.
-
-- Two different legacy aliases.
-- `SHOREBIRD_ORIGIN_MODE=split` together with an alias.
-- `legacy-mirror` together with a different `FLUTTER_STORAGE_BASE_URL`.
-- An unknown mode.
-
-A hardened `shorebird release` or `shorebird patch` refuses `legacy-mirror`
-(`hardenedLegacyMirrorRefusal`). An official origin never satisfies a custom
-coordinate, and there is no silent fallback to stock binaries. The proxy is
-optional: split mode needs only the custom store.
-
-**Gradle** keeps the compatibility route. In split mode, flutter_tools gives
-Gradle `FLUTTER_STORAGE_BASE_URL` = `SHOREBIRD_MAVEN_BASE_URL`, or else the
-open proxy (`shorebirdGradleEnvironment`). The reason is that the Flutter
-Gradle plugin resolves engine Maven coordinates from a single repository.
-
-### 8.3 Dart SDK bootstrap
-
-`flutter/bin/internal/shorebird_dart_sdk.pins` is in the Flutter checkout, so
-git authenticates it. It records:
-
-- `engine_revision` and `dart_sdk_revision`, which must equal `engine.version`
-  and DEPS (`scripts/dart_sdk_lock.py check`, also run by
-  `verify_open_infrastructure_defaults.sh` and `verify_ci_workflow.rb`);
-- optionally an immutable https `base_url` and one
-  `asset <zip> <sha256> <size>` line per host archive.
-
-**Publishing.** The `publish-sdk-release` job creates the immutable tag
-`dart-sdk-<engine12>-r<run_id>-<attempt>`. It never clobbers assets and never
-marks the release latest. It verifies every download at that URL against the
-tested digest and uploads the `shorebird_dart_sdk.pins` it generated with
-`dart_sdk_lock.py write-published`. Committing those pins is the publication
-step.
-
-Until then the pins are **unpublished** (identity only). A split-mode
-bootstrap then needs one of the following, and otherwise fails with a precise
-error, never a fetch:
-
-- a digest from `SHOREBIRD_DART_SDK_SHA256`;
-- a pre-seeded verified archive;
-- legacy-mirror mode, which installs an SDK labelled **UNVERIFIED** with a
-  warning, exactly the pre-P2 behavior.
-
-**Caching.**
-
-- Archives are content-addressed: `bin/cache/<sha256>-<zip>`.
-- The installed identity is recorded in `bin/cache/engine-dart-sdk.identity`
-  as `<engine> <dart> <zip> <sha256|unverified>`.
-- A current, verified install is reused offline without a request.
-- A pin change replaces an unverified install.
-- A locally provisioned SDK (a stamp with no identity file) is kept.
-- `shared.bat` now re-runs the PowerShell identity check whenever it rebuilds
-  the tool, as `shared.sh` does.
-
-### 8.4 CLI downloads and hosts
-
-- **`--dev` hosts.** No Shorebird host is compiled in. `--dev` requires
-  `SHOREBIRD_DEV_HOSTED_URL`; `SHOREBIRD_DEV_AUTH_SERVICE_URL` and
-  `SHOREBIRD_DEV_CONSOLE_URL` are optional and default to `<hosted>/auth` and
-  `<hosted>`.
-- **bundletool** is downloaded on demand (`Cache.ensure`) when an Android
-  command needs it, not by `updateAll`. A Linux desktop release never fetches
-  it.
-- **Retries.** Every cache download makes up to 5 attempts with a 1 s doubling
-  delay, about 15 s in total. Only retryable failures are retried: network
-  errors, 5xx, 408 and 429. A definitive 4xx fails at once. This addresses the
-  bundletool 504 in `HARDENING_P0_EVIDENCE.md`.
-
-### 8.5 Negative-test matrix
-
-| Case | Tests |
+| Setting | Scope |
 | --- | --- |
-| Unsigned catalog under hardened; development-signed under hardened | `test_artifact_catalog.py` `VerifyTest`; flutter_tools `shorebird_artifact_catalog_test.dart` group `verifyShorebirdArtifactCatalog` |
-| Catalog digest/signature mismatch, tampering, non-canonical, duplicate key, untrusted key, wrong engine | Same two suites |
-| Archive digest or size mismatch before unzip | `test_dart_sdk_bootstrap.sh` cases 4, 5, 7 and the PowerShell matrix; flutter_tools `ArtifactUpdater with the resolver` |
-| Custom coordinate classified or requested as official | `test_custom_route_classified_official_is_rejected`, `test_official_entry_never_satisfies_a_custom_route`; flutter_tools resolver tests; bootstrap case 8 (`FLUTTER_STORAGE_BASE_URL` never consulted) |
-| Conflicting overrides | Bootstrap case 13 (sh and ps1); flutter_tools `ShorebirdArtifactOrigins`; CLI `shorebird_env_test.dart` `artifactOrigins`, runner `artifact origins` |
-| Missing custom artifact | `test_missing_custom_artifact_is_a_precise_error`; `PublishScriptTest`; flutter_tools resolver (absent from the catalog, and 404) |
-| Mutable `latest` URL | Bootstrap case 12 (sh and ps1); `dart_sdk_lock.py` rejections; `verify_ci_workflow.rb`, `verify_open_infrastructure_defaults.sh`, `verify_powershell_open_defaults.sh` |
-| Offline cache reuse | Bootstrap cases 2 and 6 (sh) and the PowerShell matrix; flutter_tools cached catalog after a network error |
-| Hardened release or patch through the legacy mirror | `release_command_test.dart` and `patch_command_test.dart` "refuses the legacy all-in-one artifact mirror" |
-| Implicit `--dev` host; bundletool on non-Android; retry bounds | CLI runner `--dev` tests; `cache_test.dart` |
-| Development key promoted to production | `test_check_trust_refuses_production_trust_for_the_development_key` |
+| `PUB_HOSTED_URL` | Pub packages only. |
+| `FLUTTER_STORAGE_BASE_URL` | Official-compatible routes, including its `download.flutter.io` subtree. It defaults to `https://storage.googleapis.com`. |
+| `SHOREBIRD_ARTIFACT_BASE_URL` | Custom store root for the full-ID toolchain path in §4. |
+| `SHOREBIRD_MAVEN_BASE_URL` | Optional custom Maven repository root. The resolver still verifies the full-ID coordinate and exact bytes before Gradle receives the local repository. |
+| `SHOREBIRD_ARTIFACT_CATALOG` | Explicit local canonical catalog and its adjacent signature. An invalid explicit pair fails. |
+| `SHOREBIRD_ARTIFACT_OFFLINE` | Uses verified local inputs and performs no artifact network requests. |
+| `SHOREBIRD_DART_SDK_RELEASE_BASE_URL` | Flat immutable HTTPS release assets, with archive and member index bytes verified against distribution pins. |
+| `SHOREBIRD_DART_SDK_SHA256` | Optional assertion of the pinned host SDK archive digest. |
 
-### 8.6 Deferred
+New hardened tools require split mode. Explicit development and legacy
+fixtures retain the legacy alias and conflict checks. Hardened network
+origins require HTTPS aside from the explicit loopback fixture transport.
+Catalog selection checks an explicit pair, then an installed or cached pair,
+then the custom store. An invalid pair or a definitive failure is an error.
+The cache at `bin/cache/shorebird/catalog/<toolchain-hex>/<catalog-hex>/`
+installs the catalog and signature together and rechecks pins, delegation
+and time before using a warm pair.
 
-- **CI secret (operator).** Generate the production key, set
-  `OPEN_SHOREBIRD_ARTIFACT_CATALOG_SIGNING_KEY`, and pin its public key in the
-  trust store. Optionally set the repository variable
-  `OPEN_SHOREBIRD_ARTIFACT_STORE_URL`, the catalog's declared custom
-  `base_url`. Clients resolve against their configured store and authenticate
-  by digest, so that value is descriptive. If the secret is set before its key
-  is pinned, the `artifact-mirror` job fails by design.
-- **Pins publication.** After the first default-branch run of
-  `publish-sdk-release`, commit its `shorebird_dart_sdk.pins` to the Flutter
-  fork.
-- **P6.** Catalog v1 paths cannot express the CLI patch tools
-  (`shorebird/<engine>/patch-*.zip`). They keep their pinned-checksum path in
-  the CLI cache, and catalog v2 should cover them. Other P6 items:
-  - toolchain-scoped catalog routes for hardened versus legacy builds, which
-    share `engine.version`;
-  - re-verifying cached artifacts when the profile changes, because artifacts
-    precached under `legacy` are reused by a later hardened build;
-  - the remaining resolver hooks: `doesRemoteExist`/`checkForArtifacts`, the
-    doctor `http_host_validator` host, and the podspec URLs in
-    `build_ios_framework`/`build_macos_framework`, all of which still name the
-    configured storage base;
-  - end-to-end clean-install and offline lifecycle runs.
+Flutter download and availability requests, doctor and framework packaging
+use the same classification. Remote custom podspecs bind the immutable ZIP
+URL and its SHA-256 and use a `-sb.<toolchain-hex>` version suffix. Gradle
+resolves custom release modules exclusively from the verified local Maven
+repository. Compatible modules use the signed upstream version and official
+origin. The local repo admits the approved POMs and JARs for the selected
+full-ID version. Unknown or missing custom routes fail.
+
+### 8.3 Dart SDK bootstrap and installed bytes
+
+`bin/internal/toolchain_security.json` and `bin/internal/shorebird_dart_sdk.pins`
+are authenticated distribution inputs. The text lock has the following
+shape. The immutable flat HTTPS `base_url` is optional.
+
+```text
+schema open-shorebird.dart-sdk-lock
+contract_version 2
+engine_revision <40 hex>
+dart_sdk_revision <40 hex>
+toolchain_id sha256:<64 hex>
+security_profile <hardened or hardened-diversified>
+diversification_profile_id <none or sha256:64 hex>
+upstream_engine_revision <40 hex>
+catalog_sha256 <64 hex>
+base_url <immutable HTTPS release prefix>
+asset <zip> <archive-sha256> <archive-size> <members-sha256> <members-size>
+```
+
+The producer emits a row for each of six hosts after verifying the staged
+catalog. The engine and Dart revisions must agree with the selected Flutter
+sources. The authenticated installer resolves the identity and catalog using
+separately provisioned pins, then installs both tool archives, the selected
+SDK and the checked overlays. Given the installed root
+`<managed-install-root>/<toolchain-hex>/<host>/`, the CLI runs from `bin/`
+and direct Flutter and Dart run from `flutter/bin/`. Environment identity
+values assert equality with the installed description.
+
+The bootstrap verifies both the archive and `members/<member-index-sha256>.tsv`
+using host facilities before Dart starts. The same check covers warm launchers.
+Each index record is UTF-8, tab-separated `kind`, `size`, `sha256` and `path`,
+terminated by LF and sorted by UTF-8 path bytes. `F` hashes the regular file
+and `L` hashes exact relative link text. Use portable ASCII paths. Reject
+unsafe components, aliases, duplicate nodes, special files and escaping or
+cyclic links. Windows SDK archives use regular files. A framework link must
+stay within the owned installation tree.
+
+Per-destination installation locks and private stages protect verified
+bytes while an SDK or tool is materialized. Check the installed members
+before dispatch, including executables, kernel tools and shared Flutter
+output directories. The installer protects the launchers, SDK, source,
+dependency graph and their directory entries from the cache writer. It
+exposes only designated working destinations for writes. Hardened launchers
+dispatch source with the verified SDK and the installed relocatable Dart
+package configurations. The checked-in development SDK lock has no
+production archive pins.
+
+### 8.4 CLI tool and Maven resolution
+
+The hidden `shorebird-resolve-artifacts` command in the pinned Flutter
+installation handles `--tool <name> --host <host> [--target <target>]` and
+`--android-maven`, with optional `--offline`. It verifies the same catalog
+and installed bytes as Flutter. Tool responses bind the identity, catalog,
+host and actual path, size and digest. Maven responses bind the identity
+and catalog to the local repository path, custom version, upstream engine
+revision and official URL. The CLI executes verified custom tool paths.
+Bundletool retains its separately pinned, on-demand download policy.
+
+### 8.5 Checks and production inputs
+
+`test_artifact_catalog.py` covers signature and trust behavior.
+`test_artifact_producer.py` covers the v4 catalog, six-host v2 SDK locks,
+the same-engine fixture pair, member safety, the Maven graph, producer
+provenance and immutable retry. Bootstrap, resolver, CLI and Gradle gates
+are defined in [the P2 artifact implementation](HARDENING_P2_IMPLEMENTATION.md).
+The fixture signing keys and byte vectors are for local checks. Production
+needs authenticated engine, SDK and helper outputs for the selected identity,
+a repo-pinned operator key and current delegation, real dependency and
+archive pins, and a distribution installer and immutable store.
 
 ## 9. P3 decisions (updater self-integrity)
 
@@ -1093,22 +1033,18 @@ security-policy --production` refuse it outright.
 
 ### 10.6 Artifact catalog under the release root
 
-The P2 catalog format and domain are unchanged. Under hardened, the catalog
-signer must also be the current `artifact-catalog` delegate of the release
-root:
+The release root must authorize the pinned catalog signer for the
+`artifact-catalog` role. Hardened v4 uses the installed release root and
+minimum delegations version, plus the independent digest and identity pins
+in the SDK lock. The release trust bundle can come from the distribution or
+an explicit override verified against that root. The signature domain and
+trust-store schema remain v1 (§8.1).
 
-- flutter_tools `verifyShorebirdArtifactCatalog(releaseTrust:)` checks it.
-  `ShorebirdArtifactOrigins` loads the trust from `SHOREBIRD_RELEASE_TRUST`
-  and `SHOREBIRD_RELEASE_ROOT`.
-- `artifact_catalog.py verify --release-trust --root-pin
-  [--min-delegations-version]` checks it in Python.
-- `publish_artifact_catalog.sh` requires `OPEN_SHOREBIRD_RELEASE_TRUST`
-  (a path or inline JSON) and `OPEN_SHOREBIRD_RELEASE_ROOT` for a hardened
-  catalog.
-
-Legacy catalogs and the P2 trust store are unchanged. The P2 store still
-pins the key, and the release root now additionally authorizes it for this
-role.
+`verifyShorebirdArtifactCatalog` applies this rule in Flutter.
+`artifact_catalog.py verify` applies it with `--release-trust`, `--root-pin`,
+`--min-delegations-version` and the expected catalog and identity pins.
+`artifact_producer.py stage` verifies the same delegation and signer after
+validating the authenticated records and staged artifact closure.
 
 ### 10.7 Release record and security policy v2
 
@@ -1381,11 +1317,10 @@ it with the engine's compiled profile as before.
   merged for one release must agree on it.
 - **`security-policy.v3`**: v2 with `diversification_profile_id` a
   `sha256:` ID, required exactly for `hardened-diversified`, and `null`
-  otherwise. `build-identity` and `artifact-catalog` accept contract v3 only
-  for `hardened-diversified` with a non-null ID; the toolchain ID formula of
-  §3 already includes the profile ID, so caches keyed by toolchain ID are
-  profile-scoped. Hardened catalogs and diversified catalogs follow the same
-  signer rule (§10.6).
+  otherwise. `build-identity` uses contract v3 for `hardened-diversified`
+  with a non-null ID. The toolchain ID formula in §3 includes the profile ID,
+  so caches keyed by toolchain ID are profile scoped. Current hardened and
+  diversified catalogs use v4 and the same signer rule (§10.6).
 
 ### 11.8 Native layout and BoringSSL
 
@@ -1468,8 +1403,8 @@ Updater, engine and flutter_tools:
 | Compiled profile name across C API and engine; engine and updater compiled differently | `hardened-diversified`; engine refuses `Init` | `compiled_security_profile_names_each_contract_profile`; engine `UpdaterSecurityProfile.*` (incl. `LinkedRustUpdaterMatchesTheEngineProfile`) |
 | flutter_tools YAML: v3 declarations; ID required exactly for diversified; ID is a reserved checked-in key in every profile | accept / reject | `hardened-diversified writes the contract v3 declarations`, `the diversification profile ID is required exactly for hardened-diversified`, `source yaml cannot contain the reserved declaration keys in any profile` |
 | flutter_tools manifest and record | v3 token and `release-record.v3`; hardened record stays v2 | `hardened-diversified writes the v3 manifest and a release-record.v3`, `a hardened release record stays release-record.v2` |
-| Catalog: v3 for own profile | accept | `hardened-diversified: a contract v3 catalog naming its own profile` |
-| Catalog: other ID; v3 to hardened or legacy; v1 to diversified; unsigned; dev key; non-delegate, role-confused or revoked signer; no release trust | reject | `hardened-diversified: catalog profile, contract and signer rules`, `contract v3 is admissible only for hardened-diversified with a profile` |
+| Historical catalog v3 fixture for own profile | accept in its historical verifier | `hardened-diversified: a contract v3 catalog naming its own profile` |
+| Historical catalog matrix: other ID; v3 to hardened or legacy; v1 to diversified; unsigned; dev key; non-delegate, role-confused or revoked signer; no release trust | reject | `hardened-diversified: catalog profile, contract and signer rules`, `contract v3 is admissible only for hardened-diversified with a profile` |
 | SBR wrapper: DBP3 with matching digest | accept | flutter_tools `accepts a DBP3 component bound to the configured profile`; open_aot_patch_tools `is accepted with the expected digest` |
 | SBR wrapper: DBC3 under diversified; other or no ID; DBP3 under legacy or hardened; wrong version, digest or truncated header | reject | `refuses a DBC3 component, another profile, or no profile ID`, `refuses a DBP3 header with a wrong version or digest`; open_aot_patch_tools `DBP3 profiled component (contract v3)` group |
 
@@ -1523,9 +1458,10 @@ Implementation decisions recorded here (not in the plan):
   now includes `diversification_profile_id`.
 - **P6.** `hardened_toolchain.py --profile hardened-diversified` produces the
   engine args, `toolchain_security.json` v3 and the toolchain ID, and
-  `publish_artifact_catalog.sh` produces the v3 catalog (§12.6). Building
-  the release-lineage engine with the private profile, and lifecycle and
-  device evidence for diversified releases, are operator actions (§12.9).
+  `artifact_producer.py stage` produces catalog v4 from rebuilt and attested
+  outputs (§12.6). Building the release-lineage engine with the private
+  profile, and lifecycle and device evidence for diversified releases, are
+  operator actions (§12.9).
 
 ### 11.11 Operator procedures
 
@@ -1674,10 +1610,11 @@ development toolchain: the engine gets
 `shorebird_security_development_exceptions = true`,
 `toolchain_security.json` says so, and `shorebird release` refuses it.
 `--production` refuses DEVELOPMENT-ONLY inputs outright.
-`publish_artifact_catalog.sh` now also writes the v3 catalog of a diversified
-toolchain (`OPEN_SHOREBIRD_ARTIFACT_CATALOG_PROFILE=hardened-diversified`
-plus `OPEN_SHOREBIRD_DIVERSIFICATION_PROFILE_ID`). It refuses one without
-the profile ID, the production key or the release root.
+`artifact_producer.py stage` writes catalog v4 and the v2 bootstrap lock
+from the selected build. It requires independently authenticated producer
+records, the approved catalog signer and release root, and the pinned
+Flutter tools dependency lock. The existing mirror job signs only its
+legacy development catalog. [Producer procedure](HARDENING_ARTIFACT_PRODUCER.md)
 
 CI (`open-shorebird-ci.yml`, checked by `verify_ci_workflow.rb`):
 
@@ -1692,10 +1629,10 @@ CI (`open-shorebird-ci.yml`, checked by `verify_ci_workflow.rb`):
   `test_hardened_lifecycle.py`. `cli-artifacts` runs the re-verification
   tests on every host.
 
-The release engines CI publishes stay legacy. A published hardened toolchain
-needs the production root (an owner variable). Its engine shares
-`engine.version` with the legacy engines, so it also needs its own artifact
-store and catalog origin. Both are operator actions (§12.9).
+The existing release engine CI produces legacy build outputs. A hardened
+distribution needs policy-matching builds and attestations for the selected
+full toolchain ID, plus the production root and signed artifact store
+(§12.9).
 
 ### 12.7 Lifecycle negatives and startup cost
 
@@ -1747,13 +1684,12 @@ contract change that would need its own review, and it is not part of P6.
 | Distributed artifact: tampered YAML, replaced engine, extra unbound ABI, manifest not in the record, other toolchain, no config | release refused before upload | `shorebird_release_artifact_test.dart`; CLI `release_command_test.dart` (`a distributable that fails re-verification is never uploaded`) |
 | Legacy release | never re-verified | `release_command_test.dart`; `re-verification is only for hardened toolchains` |
 | Toolchain inputs: development root without `--development`, development inputs with `--production`, malformed pins, legacy engine with security args, diversified non-interpreter engine | refused | `test_hardened_toolchain.py` |
-| Diversified catalog: other profile ID, missing ID, hardened verifier, development signature | refused | `test_artifact_catalog.py` `test_hardened_diversified_catalog_names_its_profile`, `test_hardened_diversified_catalog_needs_the_profile_id` |
+| Diversified catalog: other profile ID, missing ID, hardened verifier, development signature | refused | `test_artifact_catalog.py` `test_hardened_diversified_catalog_names_its_profile`, `test_artifact_producer.py` `test_mixed_pair_wrong_identity_profile_lineage_and_pins` |
 | Installed macOS app: tampered YAML / replaced engine / reinstall | `config_digest_mismatch` / `module_mismatch` / pass | §12.7 (`hardened_lifecycle.py`; orchestration in `test_hardened_lifecycle.py`) |
 
 ### 12.9 Operator and device actions
 
-Every action below is a single command. Each needs a production key, an owner
-secret or variable, or a physical device. None was faked.
+These actions require operator keys, production inputs or physical devices.
 
 - [ ] **Production release root and delegations.**
       `scripts/provision_release_keys.sh` (`docs/RELEASE_KEYS.md`), then set
@@ -1762,10 +1698,9 @@ secret or variable, or a physical device. None was faked.
 - [ ] **Hardened toolchain engines.** Build with
       `--gn-args="$(scripts/hardened_toolchain.py --profile hardened --production gn-args)"`,
       or `--profile hardened-diversified --diversification-profile PRIVATE/diversification-profile.json`.
-      Write `bin/internal/toolchain_security.json` with
-      `scripts/hardened_toolchain.py ... --production toolchain-security --output ...`,
-      and publish the catalog with `OPEN_SHOREBIRD_ARTIFACT_CATALOG_PROFILE`
-      set to the profile, to a store separate from the legacy mirror.
+      Record and attest each output and stage the complete catalog and SDK
+      lock before applying the authenticated distribution overlay. Publish
+      to the immutable full-ID location. [Producer procedure](HARDENING_ARTIFACT_PRODUCER.md)
 - [ ] **Android device.** On a release built with the hardened toolchain and
       the release keystore, run
       `scripts/hardened_lifecycle.py --output android.json android --apk app-release.apk --package <id> --keystore <ks> --ks-pass env:KS_PASS`.

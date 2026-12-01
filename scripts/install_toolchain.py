@@ -1,0 +1,1023 @@
+#!/usr/bin/env python3
+"""Install an authenticated P2 toolchain into an installer-owned directory."""
+
+import argparse
+import base64
+import ctypes
+import errno
+import hashlib
+import os
+import posixpath
+import re
+import shutil
+import stat
+import subprocess
+import sys
+import tempfile
+import urllib.parse
+import urllib.request
+import zipfile
+from pathlib import Path
+
+import artifact_catalog as catalog_tools
+import artifact_members as member_tools
+import dart_sdk_lock as sdk_lock
+import release_trust
+from artifact_producer import _FIXTURE_KEY_IDS, _checked_members, _destination_lock
+from artifact_routes import sdk_route, toolchain_base
+
+
+class InstallError(ValueError):
+    """The selection, downloaded bytes or installation could not be trusted."""
+
+
+CATALOG = 'artifact-catalog.v4.json'
+SOURCES = 'tools/bootstrap-sources.zip'
+PACKAGES = 'tools/bootstrap-packages.zip'
+MANIFEST = '.shorebird-install/members.tsv'
+GRADLE_MAPPING = 'flutter/packages/flutter_tools/gradle/.gradle'
+GRADLE_STATE = '.shorebird-install/gradle-state.json'
+CACHE_AUTHORITY = '.shorebird-install/cache-authority.json'
+MUTABLE = (
+    'bin/cache',
+    'flutter/bin/cache/artifacts',
+    'flutter/bin/cache/downloads',
+    'flutter/bin/cache/shorebird',
+)
+MAPPINGS = {
+    'flutter/bin/cache/pkg': 'shorebird/working/pkg',
+    'flutter/bin/cache/flutter_web_sdk': 'shorebird/working/flutter_web_sdk',
+}
+WRITABLE = (
+    *MUTABLE,
+    'flutter/bin/cache/shorebird/state',
+    'flutter/bin/cache/shorebird/working',
+    *(f'flutter/bin/cache/{path}' for path in MAPPINGS.values()),
+)
+IDENTITY = (
+    'toolchain_id', 'security_profile', 'diversification_profile_id',
+    'engine_revision', 'upstream_engine_revision', 'dart_sdk_revision',
+    'catalog_sha256', 'flutter_revision', 'cli_revision', 'flutter_version_metadata',
+    'release_root', 'min_delegations_version',
+)
+OVERLAY = {
+    'toolchain_security.json', 'shorebird_dart_sdk.pins', 'shorebird_artifact_trust.json',
+    'shorebird_release_trust.json', CATALOG, f'{CATALOG}.sig', 'shorebird_install.tsv',
+    'flutter.version', 'shorebird.version',
+}
+CONFIGS = {
+    'cli': '.dart_tool/package_config.json',
+    'flutter': 'flutter/packages/flutter_tools/.dart_tool/package_config.json',
+}
+PACKAGE_LOCKS = {
+    'cli': 'pubspec.lock',
+    'flutter': 'flutter/packages/flutter_tools/pubspec.lock',
+}
+REQUIRED_SOURCE = {
+    'bin/shorebird', 'bin/shorebird.bat', 'bin/shorebird.ps1',
+    'bin/internal/shorebird_bootstrap.sh', 'bin/internal/shorebird_bootstrap.ps1',
+    'bin/internal/shorebird_sdk_members.pl', 'third_party/flutter/bin/internal/shared.sh',
+    'packages/shorebird_cli/bin/shorebird.dart', 'pubspec.lock',
+    'flutter/DEPS', 'flutter/bin/internal/engine.version',
+    'flutter/bin/flutter', 'flutter/bin/flutter.bat', 'flutter/bin/dart', 'flutter/bin/dart.bat',
+    'flutter/bin/internal/shared.sh', 'flutter/bin/internal/shared.bat',
+    'flutter/bin/internal/shorebird_bootstrap.sh', 'flutter/bin/internal/shorebird_bootstrap.ps1',
+    'flutter/bin/internal/shorebird_flutter_bootstrap.ps1', 'flutter/bin/internal/shorebird_sdk_members.pl',
+    'flutter/packages/flutter_tools/bin/flutter_tools.dart',
+    'flutter/packages/flutter_tools/gradle/build.gradle.kts',
+}
+REQUIRED_DEPS = {*CONFIGS.values(), 'flutter/packages/flutter_tools/pubspec.lock'}
+EXECUTABLES = {'bin/shorebird', 'flutter/bin/flutter', 'flutter/bin/dart'}
+
+
+def _read(path: Path, maximum: int) -> bytes:
+    with path.open('rb') as source:
+        data = source.read(maximum + 1)
+    if len(data) > maximum:
+        raise InstallError(f'{path}: exceeds the allowed size')
+    return data
+
+
+def _selection(path: Path) -> dict:
+    data = catalog_tools.strict_loads(_read(path, 64 * 1024))
+    if not isinstance(data, dict) or set(data) != set(IDENTITY):
+        raise InstallError('the independently supplied selection is incomplete or has unknown fields')
+    def matches(key, pattern):
+        return isinstance(data[key], str) and re.fullmatch(pattern, data[key]) is not None
+    for key in ('engine_revision', 'upstream_engine_revision', 'dart_sdk_revision', 'flutter_revision', 'cli_revision'):
+        if not matches(key, r'[0-9a-f]{40}'):
+            raise InstallError(f'invalid {key} in installer selection')
+    if not matches('toolchain_id', r'sha256:[0-9a-f]{64}') or not matches('catalog_sha256', r'[0-9a-f]{64}'):
+        raise InstallError('invalid toolchain or catalog digest in installer selection')
+    profile = data['security_profile']
+    if (profile not in ('hardened', 'hardened-diversified')
+        or (profile == 'hardened' and data['diversification_profile_id'] is not None)
+        or (profile == 'hardened-diversified' and not matches('diversification_profile_id', r'sha256:[0-9a-f]{64}'))):
+        raise InstallError('invalid installer security profile or lineage')
+    if (type(data['min_delegations_version']) is not int or data['min_delegations_version'] < 1
+        or not matches('release_root', r'[A-Za-z0-9+/]+={0,2}')):
+        raise InstallError('invalid independently pinned release root or delegation floor')
+    versions = data['flutter_version_metadata']
+    if (not isinstance(versions, dict) or versions.get('frameworkRevision') != data['flutter_revision']
+        or versions.get('engineRevision') != data['engine_revision']
+        or any(not isinstance(versions.get(key), str) or not versions[key] for key in
+               ('frameworkVersion', 'flutterVersion', 'frameworkCommitDate', 'channel', 'repositoryUrl',
+                'dartSdkVersion', 'devToolsVersion'))):
+        raise InstallError('Flutter version metadata disagrees with the selected revisions')
+    return data
+
+
+def _real_directory(path: Path) -> os.stat_result:
+    info = path.lstat()
+    if (not stat.S_ISDIR(info.st_mode)
+        or getattr(info, 'st_file_attributes', 0) & getattr(stat, 'FILE_ATTRIBUTE_REPARSE_POINT', 0)):
+        raise InstallError(f'expected a real directory at {path}')
+    return info
+
+
+def _protect_parent(path: Path, *, verify_windows_acl: bool, additional_owner: str | None = None) -> None:
+    """The installer principal must control all replaceable parent entries."""
+    for current in (path, *path.parents):
+        info = _real_directory(current)
+        if os.name != 'nt' and (
+            info.st_uid not in (0, os.geteuid(), int(additional_owner) if additional_owner is not None else -1)
+            or (info.st_mode & 0o022 and (current == path or not info.st_mode & stat.S_ISVTX))
+        ):
+            raise InstallError(f'installer does not control deployment path {current}')
+    if os.name == 'nt' and verify_windows_acl:
+        _windows_protect_parents(path, gradle_owner=additional_owner)
+    elif sys.platform == 'darwin':
+        acl = _mac_acl([path, *path.parents])
+        for entry in acl:
+            if re.search(r'\ballow\b.*\b(?:write\w*|delete\w*|add_file|add_subdirectory|chown)\b', entry):
+                raise InstallError('deployment ancestors grant write or replacement authority through an ACL')
+            if re.search(r'\bdeny\b.*\b(?:search|execute)\b', entry):
+                raise InstallError('deployment ancestor ACLs prevent traversal by the runtime accounts')
+    elif sys.platform.startswith('linux'):
+        _linux_local_filesystem(path)
+        _assert_no_posix_acl([path, *path.parents])
+
+
+def _long_path(path: Path) -> Path:
+    if os.name != 'nt':
+        return Path(os.path.abspath(path))
+    raw = os.path.abspath(path)
+    if raw.startswith('\\\\?\\'):
+        return Path(raw)
+    if raw.startswith('\\\\'):
+        return Path('\\\\?\\UNC\\' + raw[2:])
+    return Path('\\\\?\\' + raw)
+
+
+def _network_base(value: str, loopback: bool) -> str:
+    url = urllib.parse.urlsplit(value)
+    if (url.scheme != 'https' and not (loopback and url.scheme == 'http' and url.hostname in
+                                      ('localhost', '127.0.0.1', '::1'))) or (
+        not url.hostname or url.username or url.password or url.query or url.fragment
+    ):
+        raise InstallError('the store must use HTTPS or an explicitly selected loopback fixture origin')
+    return value.rstrip('/')
+
+
+class _Redirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        destination = urllib.parse.urlsplit(newurl)
+        if destination.scheme != 'https' or not destination.hostname or destination.username or destination.password:
+            raise InstallError('the installer accepts only HTTPS redirects without embedded credentials')
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+class Store:
+    def __init__(self, local: Path | None, url: str | None, selection: dict, *, offline: bool, loopback: bool):
+        prefix = toolchain_base(selection['toolchain_id'])
+        self.local = _long_path(local) / prefix if local else None
+        self.remote = f'{_network_base(url, loopback)}/{prefix}' if url else None
+        self.offline = offline
+        self.opener = urllib.request.build_opener(_Redirect())
+
+    def obtain(self, relative: str, destination: Path, *, maximum: int,
+               expected_sha: str | None = None, expected_size: int | None = None) -> bytes | None:
+        local = self.local / relative if self.local else None
+        if local is not None and local.is_file():
+            stream = local.open('rb')
+        elif self.offline or not self.remote:
+            raise InstallError(f'missing local transfer input {relative}')
+        else:
+            url = f'{self.remote}/{urllib.parse.quote(relative, safe="/")}'
+            stream = self.opener.open(url, timeout=30)
+        digest = hashlib.sha256()
+        size = 0
+        with stream, destination.open('xb') as out:
+            while block := stream.read(min(1024 * 1024, maximum - size + 1)):
+                size += len(block)
+                if size > maximum:
+                    raise InstallError(f'{relative}: exceeds its bounded transfer size')
+                digest.update(block)
+                out.write(block)
+        if (expected_size is not None and size != expected_size
+            or expected_sha is not None and digest.hexdigest() != expected_sha):
+            raise InstallError(f'{relative}: transfer differs from the authenticated pin')
+
+
+def _write(root: Path, name: str, data: bytes) -> None:
+    output = root / name
+    output.parent.mkdir(parents=True, exist_ok=True)
+    with output.open('xb') as stream:
+        stream.write(data)
+    if os.name != 'nt':
+        output.chmod(0o644)
+
+
+def _paths(source: dict, deps: dict) -> None:
+    if set(source) & set(deps):
+        raise InstallError('bootstrap source and dependency archives overlap')
+    if not REQUIRED_SOURCE <= set(source) or not REQUIRED_DEPS <= set(deps):
+        missing = (REQUIRED_SOURCE - source.keys()) | (REQUIRED_DEPS - deps.keys())
+        raise InstallError(f'missing installed tool input: {min(missing)}')
+    for name in (*source, *deps):
+        if (name.lower() in ('flutter/version', GRADLE_MAPPING)
+            or name.lower().startswith(('flutter/bin/internal/members/', GRADLE_MAPPING + '/'))):
+            raise InstallError(f'bootstrap archive claims installer-owned path {name}')
+        if ('.git' in name.lower().split('/') or name.lower().startswith(('.shorebird-install/', 'bin/cache/', 'flutter/bin/cache/'))
+            or name.lower() in ('.shorebird-install', 'bin/cache', 'flutter/bin/cache')
+            or any(name.lower() == prefix + overlay.lower() for prefix in ('bin/internal/', 'flutter/bin/internal/')
+                   for overlay in OVERLAY)):
+            raise InstallError(f'bootstrap archive claims installer-owned path {name}')
+    if any(member.kind != 'F' for member in (source | deps).values()):
+        raise InstallError('host-independent source and dependency archives need regular portable files')
+    member_tools._namespace({name: member.kind for name, member in (source | deps).items()})
+    for name in deps:
+        if name not in REQUIRED_DEPS and not name.startswith(('tool-packages/cli/', 'tool-packages/flutter/')):
+            raise InstallError(f'dependency archive claims unrelated path {name}')
+    for name in REQUIRED_SOURCE:
+        if source[name].kind != 'F':
+            raise InstallError(f'missing regular tool input {name}')
+    for name in REQUIRED_DEPS:
+        if deps[name].kind != 'F':
+            raise InstallError(f'missing regular dependency input {name}')
+    for name in EXECUTABLES:
+        if not source[name].executable:
+            raise InstallError(f'public launcher is not executable: {name}')
+
+
+def _archive(store: Store, private: Path, route: str, relative: str, pin: dict, host: str | None = None):
+    index_pin = pin['members']
+    if not index_pin:
+        raise InstallError(f'{relative} has no signed member index')
+    digest = index_pin['sha256']
+    index_path = private / f'{digest}.tsv'
+    if not index_path.exists():
+        store.obtain(f'members/{digest}.tsv', index_path, maximum=index_pin['size'],
+                     expected_sha=digest, expected_size=index_pin['size'])
+    index = _read(index_path, index_pin['size'])
+    indexed = member_tools.parse(index)
+    archive = private / ('sdk.zip' if host else Path(relative).name)
+    store.obtain(relative, archive, maximum=pin['size'],
+                 expected_sha=pin['sha256'], expected_size=pin['size'])
+    actual = _checked_members(archive, route, host) if host else member_tools.measure_zip(archive)
+    if host and ('LICENSE.dart_sdk_archive.md' in actual and actual['LICENSE.dart_sdk_archive.md'].kind != 'F'):
+        raise InstallError('SDK archive license must be a regular file')
+    if member_tools.render(actual) != index or set(indexed) != set(actual):
+        raise InstallError(f'{relative}: ZIP members differ from the authenticated index')
+    return archive, actual, (digest, index)
+
+
+def _extract(root: Path, archive: Path, members: dict, prefix: str = '') -> None:
+    # No links exist in any output parent while regular files are written.
+    with zipfile.ZipFile(archive) as source:
+        for name, member in members.items():
+            if member.kind != 'F':
+                continue
+            target = root / (prefix + name)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            with source.open(name) as stream, target.open('xb') as output:
+                shutil.copyfileobj(stream, output, length=1024 * 1024)
+            if member.executable:
+                target.chmod(0o755)
+        for name, member in members.items():
+            if member.kind != 'L':
+                continue
+            if os.name == 'nt':
+                raise InstallError(f'Windows promotion does not support archive link {name}')
+            target = root / (prefix + name)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.symlink_to(member.link)
+
+
+def _resolve_uri(base: str, relative: str, what: str) -> str:
+    if not isinstance(relative, str) or not relative:
+        raise InstallError(f'missing relocatable {what}')
+    parsed = urllib.parse.urlsplit(relative)
+    value = urllib.parse.unquote(parsed.path, errors='strict')
+    if parsed.scheme or parsed.netloc or parsed.query or parsed.fragment or value.startswith('/') or '\\' in value:
+        raise InstallError(f'{what} refers outside the installed tree')
+    resolved = posixpath.normpath(posixpath.join(base, value))
+    if resolved == '..' or resolved.startswith('../'):
+        raise InstallError(f'{what} escapes the installed tree')
+    return resolved
+
+
+def _package_name(path: Path) -> str | None:
+    manifest = _read(path, 1024 * 1024).decode()
+    names = re.findall(
+        r'''^name:[ \t]*(?:'([A-Za-z_][A-Za-z_0-9]*)'|"([A-Za-z_][A-Za-z_0-9]*)"
+               |([A-Za-z_][A-Za-z_0-9]*))[ \t]*(?:\#[^\r\n]*)?\r?$''',
+        manifest, re.MULTILINE | re.VERBOSE)
+    return next((value for value in names[0] if value), None) if len(names) == 1 else None
+
+
+def _locked_packages(path: Path) -> dict[str, str]:
+    lines = _read(path, 4 * 1024 * 1024).decode().splitlines()
+    start = [index for index, line in enumerate(lines) if line in ('packages:', 'packages: {}')]
+    if len(start) != 1:
+        raise InstallError(f'invalid package lock {path}')
+    if lines[start[0]] == 'packages: {}':
+        return {}
+    packages = {}
+    current = None
+    for line in lines[start[0] + 1:]:
+        if not line or line.startswith('#'):
+            continue
+        if not line.startswith(' '):
+            break
+        if match := re.fullmatch(r'  ([A-Za-z_][A-Za-z_0-9]*):', line):
+            current = match[1]
+            if current in packages:
+                raise InstallError(f'duplicate locked package {current}')
+            packages[current] = None
+        elif match := re.fullmatch(r'    source: (hosted|git|path|sdk)', line):
+            if current is None or packages[current] is not None:
+                raise InstallError(f'duplicate or missing package source in {path}')
+            packages[current] = match[1]
+    if any(source is None for source in packages.values()):
+        raise InstallError(f'incomplete package lock {path}')
+    return packages
+
+
+def _configs(stage: Path, source: dict, deps: dict, sdk: dict) -> None:
+    sdk_files = {f'flutter/bin/cache/{name}' for name in sdk}
+    for tool, name in CONFIGS.items():
+        config = catalog_tools.strict_loads(_read(stage / name, 4 * 1024 * 1024))
+        if (not isinstance(config, dict) or config.get('configVersion') != 2
+            or not isinstance(config.get('packages'), list) or not config['packages']):
+            raise InstallError(f'invalid installed package map {name}')
+        locked = _locked_packages(stage / PACKAGE_LOCKS[tool])
+        external = {path.split('/')[2] for path in deps if path.startswith(f'tool-packages/{tool}/')}
+        referenced = set()
+        seen = set()
+        for package in config['packages']:
+            package_name = package.get('name') if isinstance(package, dict) else None
+            if not isinstance(package_name, str) or not re.fullmatch(r'[a-zA-Z_][a-zA-Z_0-9]*', package_name) or package_name in seen:
+                raise InstallError(f'invalid or duplicate package name in {name}')
+            seen.add(package_name)
+            root_uri = _resolve_uri(posixpath.dirname(name), package.get('rootUri'), package_name)
+            uri = _resolve_uri(root_uri, package.get('packageUri', ''), package_name)
+            if root_uri != '.' and uri != root_uri and not uri.startswith(root_uri + '/'):
+                raise InstallError(f'package URI escapes installed root for {package_name}')
+            pubspec = posixpath.join(root_uri, 'pubspec.yaml').removeprefix('./')
+            origin = locked.get(package_name)
+            if root_uri.startswith('tool-packages/'):
+                if (root_uri != f'tool-packages/{tool}/{package_name}'
+                    or pubspec not in deps or origin not in ('hosted', 'git')):
+                    raise InstallError(f'unaccounted external package root {root_uri}')
+                referenced.add(package_name)
+            elif root_uri.startswith('flutter/bin/cache/dart-sdk/'):
+                if pubspec not in sdk_files or origin != 'sdk':
+                    raise InstallError(f'unaccounted SDK package root {root_uri}')
+            elif pubspec not in source or origin not in (None, 'path', 'sdk'):
+                raise InstallError(f'unaccounted workspace package root {root_uri}')
+            if _package_name(stage / pubspec) != package_name:
+                raise InstallError(f'installed package name disagrees with {package_name} at {root_uri}')
+        entry_package = 'shorebird_cli' if tool == 'cli' else 'flutter_tools'
+        if external != referenced or entry_package not in seen or not locked.keys() <= seen:
+            raise InstallError(f'{name}: incomplete installed package graph')
+
+
+def _member_row(root: Path, name: str) -> str:
+    path = root / name
+    info = path.lstat()
+    if stat.S_ISLNK(info.st_mode):
+        target = os.readlink(path)
+        if os.name == 'nt':
+            if target.startswith('\\\\?\\UNC\\'):
+                target = '\\\\' + target[8:]
+            else:
+                target = target.removeprefix('\\\\?\\')
+            target = target.replace('\\', '/')
+        payload = target.encode()
+        size, digest, kind = len(payload), hashlib.sha256(payload).hexdigest(), 'L'
+    elif stat.S_ISREG(info.st_mode):
+        digest, size = catalog_tools._sha256_file(path)
+        kind = 'X' if info.st_mode & 0o111 and os.name != 'nt' else 'F'
+    else:
+        raise InstallError(f'special installed member {name}')
+    return f'{kind}\t{size}\t{digest}\t{name}\n'
+
+
+def _fixed_paths(root: Path):
+    yield '', root, True
+    for parent, dirs, files in os.walk(root, followlinks=False):
+        directory = Path(parent)
+        for child in sorted(dirs + files):
+            path = directory / child
+            name = path.relative_to(root).as_posix()
+            info = path.lstat()
+            if name in MUTABLE:
+                _real_directory(path)
+                dirs.remove(child)
+                yield name, path, True
+            elif stat.S_ISLNK(info.st_mode) or not stat.S_ISDIR(info.st_mode):
+                if child in dirs:
+                    dirs.remove(child)
+                yield name, path, False
+            else:
+                _real_directory(path)
+                yield name, path, True
+
+
+def _inventory(root: Path):
+    return (name for name, _, directory in _fixed_paths(root) if not directory and name != MANIFEST)
+
+
+def _manifest(root: Path, names: set[str]) -> bytes:
+    fixed = list(_fixed_paths(root))
+    actual = {name for name, _, directory in fixed if not directory and name != MANIFEST}
+    if actual != names:
+        raise InstallError(f'installed member inventory differs: {min(actual ^ names)}')
+    expected_dirs = {'', *MUTABLE}
+    for member in (*names, MANIFEST, *MUTABLE):
+        for directory in Path(member).parents:
+            if directory != Path('.'):
+                expected_dirs.add(directory.as_posix())
+    listed = {name for name, _, directory in fixed if directory}
+    if listed != expected_dirs:
+        raise InstallError(f'installed directory inventory differs: {min(listed ^ expected_dirs)}')
+    return ''.join(_member_row(root, name) for name in sorted(names)).encode()
+
+
+def _install_overlay(stage, selection, host, catalog_bytes, signature, signer, delegation, lock, indices):
+    descriptor = {
+        'schema': 'open-shorebird.toolchain-security',
+        'contract_version': 3 if selection['diversification_profile_id'] else 2,
+        'security_profile': selection['security_profile'],
+        'toolchain_id': selection['toolchain_id'],
+        'development_exceptions': False,
+        'release_root': selection['release_root'],
+        'min_delegations_version': selection['min_delegations_version'],
+    }
+    if selection['diversification_profile_id']:
+        descriptor['diversification_profile_id'] = selection['diversification_profile_id']
+    for prefix in ('bin/internal/', 'flutter/bin/internal/'):
+        overlay = {
+            'toolchain_security.json': catalog_tools.canonical_json(descriptor),
+            'shorebird_dart_sdk.pins': sdk_lock.render(lock).encode(),
+            'shorebird_artifact_trust.json': signer,
+            'shorebird_release_trust.json': delegation,
+            CATALOG: catalog_bytes,
+            f'{CATALOG}.sig': signature,
+            'shorebird_install.tsv': f"{selection['toolchain_id']}\t{host}\n".encode(),
+        }
+        for name, value in overlay.items():
+            _write(stage, prefix + name, value)
+    _write(stage, 'bin/internal/flutter.version', (selection['flutter_revision'] + '\n').encode())
+    _write(stage, 'bin/internal/shorebird.version', (selection['cli_revision'] + '\n').encode())
+    _write(stage, 'flutter/bin/cache/engine.stamp', (selection['engine_revision'] + '\n').encode())
+    _write(stage, 'flutter/bin/cache/engine.realm', b'\n')
+    versions = selection['flutter_version_metadata']
+    _write(stage, 'flutter/bin/cache/flutter.version.json', catalog_tools.canonical_json(versions))
+    _write(stage, 'flutter/version', (versions['frameworkVersion'] + '\n').encode())
+    engine_metadata = {
+        'git_revision': selection['engine_revision'],
+        'git_revision_date': versions.get('engineCommitDate', versions['frameworkCommitDate']),
+        'build_date': versions.get('engineBuildDate', versions['frameworkCommitDate']),
+        'content_hash': versions.get('engineContentHash', selection['engine_revision']),
+        'build_time_ms': versions.get('engineBuildTimeMs', 0),
+    }
+    _write(stage, 'flutter/bin/cache/engine_stamp.json', catalog_tools.canonical_json(engine_metadata))
+    for digest, index in indices:
+        path = stage / f'.shorebird-install/indices/{digest}.tsv'
+        if not path.exists():
+            _write(stage, path.relative_to(stage).as_posix(), index)
+    sdk_index, sdk_bytes = indices[-1]
+    _write(stage, f'flutter/bin/internal/members/{sdk_index}.tsv', sdk_bytes)
+    _write(stage, '.shorebird-install/selection.json', catalog_tools.canonical_json(selection))
+    for relative in MUTABLE:
+        (stage / relative).mkdir(parents=True)
+    (stage / 'flutter/bin/cache/shorebird/state').mkdir()
+    for name, target in MAPPINGS.items():
+        mapping = stage / name
+        (mapping.parent / target).mkdir(parents=True)
+        mapping.symlink_to(target, target_is_directory=True)
+
+
+def _windows_owners() -> set[str]:
+    principal = subprocess.check_output(['whoami', '/user', '/fo', 'csv', '/nh'], text=True)
+    return set(re.findall(r'S-1-[0-9]+(?:-[0-9]+)+', principal)) | {'S-1-5-18', 'S-1-5-32-544'}
+
+
+def _windows_protect_parents(path: Path, *, gradle_owner: str | None = None) -> None:
+    import json
+    script = '''
+$ErrorActionPreference = 'Stop'
+$inputs = ConvertFrom-Json -InputObject ([Console]::In.ReadToEnd())
+$sid = [Security.Principal.SecurityIdentifier]
+$owners = $inputs.owners
+foreach ($path in $inputs.paths) {
+    $acl = ([IO.DirectoryInfo]::new($path)).GetAccessControl()
+    $descriptor = [Security.AccessControl.RawSecurityDescriptor]::new($acl.GetSecurityDescriptorBinaryForm(), 0)
+    if ($null -eq $descriptor.DiscretionaryAcl) {
+        throw "An unrestricted DACL controls $path."
+    }
+    $owner = $acl.GetOwner($sid).Value
+    $target = $path -ceq $inputs.paths[0]
+    $gradleTarget = $inputs.gradleOwner -and $target
+    if ($owner -notin $owners -or ($gradleTarget -and $owner -ne $inputs.gradleOwner)) {
+        throw "An untrusted owner controls $path."
+    }
+    foreach ($ace in $acl.GetAccessRules($true, $true, $sid)) {
+        $inheritsOnly = $ace.PropagationFlags -band [Security.AccessControl.PropagationFlags]::InheritOnly
+        $passesToChildren = $ace.InheritanceFlags -ne [Security.AccessControl.InheritanceFlags]::None
+        $mask = if ($target) { 0x500d0156 } else { 0x100d0040 }
+        $replacementRights = $ace.FileSystemRights -band $mask
+        if ((!$inheritsOnly -or ($target -and $passesToChildren)) -and $ace.AccessControlType -eq 'Allow' -and
+            $replacementRights -and $ace.IdentityReference.Value -notin $owners) {
+            throw "An untrusted account can replace $path or its entries."
+        }
+    }
+}
+'''
+    owners = _windows_owners() | {'S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464'}
+    if gradle_owner:
+        owners.add(gradle_owner)
+    request = json.dumps({'paths': [str(item) for item in (path, *path.parents)],
+                          'owners': sorted(owners), 'gradleOwner': gradle_owner})
+    process = subprocess.run(['powershell.exe', '-NoProfile', '-NonInteractive', '-Command', script],
+                             input=request, text=True, capture_output=True)
+    if process.returncode != 0:
+        raise InstallError(f'unprotected Windows deployment ancestors: {process.stderr.strip()}')
+
+
+def _windows_runtime_readers(writer: str | None, gradle_user: str | None, owners: set[str]) -> tuple[str, ...]:
+    values = (account for account in (writer, gradle_user) if account is not None)
+    readers = tuple(account for account in values if account not in owners)
+    if writer is not None and (not re.fullmatch(r'S-1-[0-9]+(?:-[0-9]+)+', writer) or writer in owners):
+        raise InstallError('Windows cache writer must be an existing SID distinct from the installer principals')
+    if gradle_user is not None and (
+        not re.fullmatch(r'S-1-[0-9]+(?:-[0-9]+)+', gradle_user) or gradle_user == writer
+    ):
+        raise InstallError('Windows Gradle caller must have a SID distinct from the artifact cache writer')
+    return readers
+
+
+def _windows_icacls(*args) -> None:
+    subprocess.run(['icacls', *map(str, args)], check=True, stdout=subprocess.DEVNULL)
+
+
+def _windows_permissions(stage: Path, writer: str | None, gradle_user: str | None) -> None:
+    owners = _windows_owners()
+    readers = _windows_runtime_readers(writer, gradle_user, owners)
+    # Both runtime accounts can traverse the protected tree. The Gradle
+    # caller also materializes Maven artifacts and updates cache bookkeeping.
+    _windows_icacls(stage, '/inheritancelevel:r', '/grant:r',
+                    *(f'*{owner}:(OI)(CI)(F)' for owner in sorted(owners)),
+                    *(f'*{reader}:(OI)(CI)(RX)' for reader in readers))
+    if not readers:
+        return
+    for name in WRITABLE:
+        # Grant directory creation without DELETE on the mapped root itself.
+        _windows_icacls(
+            stage / name, '/grant',
+            *(grant for reader in readers
+              for grant in (f'*{reader}:(WD,AD,REA,WEA,WA)', f'*{reader}:(OI)(CI)(IO)(M)')))
+
+
+def _windows_private_directory(path: Path) -> None:
+    from ctypes import wintypes as win
+    security = ctypes.WinDLL('advapi32', use_last_error=True)
+    kernel = ctypes.WinDLL('kernel32', use_last_error=True)
+    pointer = ctypes.c_void_p
+    descriptor = pointer()
+    dacl = pointer()
+    present = win.BOOL()
+    defaulted = win.BOOL()
+    security.ConvertStringSecurityDescriptorToSecurityDescriptorW.argtypes = (
+        win.LPCWSTR, win.DWORD, ctypes.POINTER(pointer), ctypes.c_void_p)
+    security.ConvertStringSecurityDescriptorToSecurityDescriptorW.restype = win.BOOL
+    security.GetSecurityDescriptorDacl.argtypes = (
+        pointer, ctypes.POINTER(win.BOOL), ctypes.POINTER(pointer), ctypes.POINTER(win.BOOL))
+    security.GetSecurityDescriptorDacl.restype = win.BOOL
+    security.SetNamedSecurityInfoW.argtypes = (
+        win.LPCWSTR, win.DWORD, win.DWORD, pointer, pointer, pointer, pointer)
+    security.SetNamedSecurityInfoW.restype = win.DWORD
+    kernel.LocalFree.argtypes = (pointer,)
+
+    # A protected DACL with no inherited ACEs. Set it explicitly because older
+    # Python versions ignore the 0700 mode when creating a Windows directory.
+    sddl = 'D:P' + ''.join(f'(A;OICI;FA;;;{owner})' for owner in sorted(_windows_owners()))
+    if not security.ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl, 1, ctypes.byref(descriptor), None):
+        raise ctypes.WinError(ctypes.get_last_error())
+    try:
+        if not security.GetSecurityDescriptorDacl(
+                descriptor, ctypes.byref(present), ctypes.byref(dacl), ctypes.byref(defaulted)) or not present or not dacl:
+            raise InstallError('could not establish an installer-only Windows staging ACL')
+        file_object = 1
+        protected_dacl = 0x80000004
+        result = security.SetNamedSecurityInfoW(str(path), file_object, protected_dacl, None, None, dacl, None)
+        if result:
+            raise ctypes.WinError(result)
+    finally:
+        kernel.LocalFree(descriptor)
+
+
+def _protect_private_stage(path: Path) -> None:
+    if os.name == 'nt':
+        _windows_private_directory(path)
+    elif sys.platform == 'darwin':
+        subprocess.run(['/bin/chmod', '-N', str(path)], check=True)
+    elif sys.platform.startswith('linux'):
+        for attribute in ('system.posix_acl_access', 'system.posix_acl_default'):
+            _acl_attribute(path, attribute, remove=True)
+
+
+def _mac_acl(paths: list[Path]) -> list[str]:
+    entries = []
+    for index in range(0, len(paths), 128):
+        batch = paths[index:index + 128]
+        output = subprocess.check_output(['/bin/ls', '-lde', *map(str, batch)], text=True)
+        entries.extend(line for line in output.splitlines() if re.match(r'^\s+\d+: ', line))
+    return entries
+
+
+def _linux_local_filesystem(path: Path) -> None:
+    filesystems = {'ext2', 'ext3', 'ext4', 'btrfs', 'xfs', 'tmpfs', 'overlay'}
+    mounts = []
+    for line in Path('/proc/self/mountinfo').read_text().splitlines():
+        fields, info = line.split(' - ', 1)
+        encoded = fields.split()[4]
+        point = Path(re.sub(r'\\([0-7]{3})', lambda value: chr(int(value[1], 8)), encoded))
+        if path.is_relative_to(point):
+            mounts.append((len(point.parts), info.split()[0]))
+    if not mounts or max(mounts)[1] not in filesystems:
+        raise InstallError(f'cannot establish POSIX ACL semantics for deployment at {path}')
+
+
+def _acl_attribute(path: Path, name: str, *, remove: bool = False):
+    try:
+        if remove:
+            os.removexattr(path, name, follow_symlinks=False)
+        else:
+            return os.getxattr(path, name, follow_symlinks=False)
+    except OSError as error:
+        if error.errno not in (errno.ENODATA, errno.ENOTSUP):
+            raise
+    return None
+
+
+def _assert_no_posix_acl(paths: list[Path]) -> None:
+    attributes = ('system.posix_acl_access', 'system.posix_acl_default', 'system.nfs4_acl', 'system.richacl')
+    for path in paths:
+        if any(_acl_attribute(path, attribute) is not None for attribute in attributes):
+            raise InstallError(f'extended ACL changes deployment authority at {path}')
+
+
+def _fixed_permission_paths(root: Path) -> dict[str, Path]:
+    paths = {name: path for name, path, _ in _fixed_paths(root)}
+    for name in WRITABLE:
+        path = root / name
+        _real_directory(path)
+        paths[name] = path
+    return paths
+
+
+def _permissions(stage: Path, cache_writer: str | None, gradle_user: str | None) -> None:
+    if os.name == 'nt':
+        _windows_permissions(stage, cache_writer, gradle_user)
+        return
+    group = int(cache_writer) if cache_writer is not None else None
+    if group is not None and group < 0:
+        raise InstallError('cache-writer group ID must be nonnegative')
+    fixed = list(_fixed_permission_paths(stage).values())
+    regular = [path for path in fixed if not path.is_symlink()]
+    if sys.platform == 'darwin':
+        for index in range(0, len(regular), 128):
+            subprocess.run(['/bin/chmod', '-N', *map(str, regular[index:index + 128])], check=True)
+        if _mac_acl(fixed):
+            raise InstallError('cannot clear inherited installation ACLs')
+    elif sys.platform.startswith('linux'):
+        for path in regular:
+            for attribute in ('system.posix_acl_access', 'system.posix_acl_default'):
+                _acl_attribute(path, attribute, remove=True)
+        _assert_no_posix_acl(fixed)
+    for parent, dirs, files in os.walk(stage, followlinks=False):
+        directory = Path(parent)
+        directory.chmod(0o755)
+        for child in files:
+            path = directory / child
+            if not path.is_symlink():
+                path.chmod(0o755 if path.stat().st_mode & 0o111 else 0o644)
+    if group is not None:
+        for relative in WRITABLE:
+            directory = stage / relative
+            os.chown(directory, -1, group)
+            directory.chmod(0o2775)
+
+
+def _windows_acl_reader():
+    from ctypes import wintypes as win
+    kernel = ctypes.WinDLL('kernel32', use_last_error=True)
+    security = ctypes.WinDLL('advapi32', use_last_error=True)
+    descriptor_t = ctypes.c_void_p
+    kernel.CreateFileW.argtypes = (win.LPCWSTR, win.DWORD, win.DWORD, ctypes.c_void_p,
+                                   win.DWORD, win.DWORD, win.HANDLE)
+    kernel.CreateFileW.restype = win.HANDLE
+    kernel.CloseHandle.argtypes = (win.HANDLE,)
+    kernel.LocalFree.argtypes = (ctypes.c_void_p,)
+    security.GetSecurityInfo.argtypes = (win.HANDLE, win.DWORD, win.DWORD,
+        ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.POINTER(descriptor_t))
+    security.GetSecurityInfo.restype = win.DWORD
+    security.ConvertSecurityDescriptorToStringSecurityDescriptorW.argtypes = (
+        descriptor_t, win.DWORD, win.DWORD, ctypes.POINTER(ctypes.c_wchar_p), ctypes.c_void_p)
+
+    def read(path: Path) -> str:
+        # Open the entry itself even when it is a directory cache mapping.
+        handle = kernel.CreateFileW(str(path), 0x00020000, 7, None, 3, 0x02200000, None)
+        if handle == ctypes.c_void_p(-1).value:
+            raise ctypes.WinError(ctypes.get_last_error())
+        descriptor = descriptor_t()
+        text = ctypes.c_wchar_p()
+        try:
+            result = security.GetSecurityInfo(handle, 1, 5, None, None, None, None, ctypes.byref(descriptor))
+            if result:
+                raise ctypes.WinError(result)
+            if not security.ConvertSecurityDescriptorToStringSecurityDescriptorW(
+                    descriptor, 1, 5, ctypes.byref(text), None):
+                raise ctypes.WinError(ctypes.get_last_error())
+            return text.value
+        finally:
+            if text:
+                kernel.LocalFree(text)
+            if descriptor:
+                kernel.LocalFree(descriptor)
+            kernel.CloseHandle(handle)
+    return read
+
+
+def _same_permissions(stage: Path, destination: Path) -> bool:
+    fresh = _fixed_permission_paths(stage)
+    old = _fixed_permission_paths(destination)
+    if fresh.keys() != old.keys():
+        return False
+    if os.name == 'nt':
+        read = _windows_acl_reader()
+        return all(read(fresh[name]) == read(old[name]) for name in fresh)
+    if sys.platform == 'darwin' and _mac_acl(list(old.values())):
+        return False
+    if sys.platform.startswith('linux'):
+        _assert_no_posix_acl(list(old.values()))
+    def access(path):
+        info = path.lstat()
+        return (info.st_uid, info.st_gid, stat.S_IMODE(info.st_mode))
+    return all(access(fresh[name]) == access(old[name]) for name in fresh)
+
+
+def _gradle_state(args, selection: dict, root: Path) -> dict | None:
+    if args.gradle_state_root is None and args.gradle_user is None and args.fixture:
+        return None
+    if args.gradle_state_root is None or args.gradle_user is None:
+        raise InstallError('provide a preprovisioned Gradle state root and its trusted caller account')
+    owner = args.gradle_user
+    if os.name == 'nt':
+        if not re.fullmatch(r'S-1-[0-9]+(?:-[0-9]+)+', owner) or owner == args.cache_writer:
+            raise InstallError('the Gradle caller SID must differ from the artifact cache writer')
+    elif not re.fullmatch(r'[0-9]+', owner) or int(owner) == args.cache_writer_uid:
+        raise InstallError('the Gradle caller UID must differ from the artifact cache writer')
+    state = _long_path(args.gradle_state_root) / selection['toolchain_id'][7:] / args.host
+    if state.is_relative_to(root) or root.is_relative_to(state):
+        raise InstallError('Gradle state must be separate from the toolchain installation and artifact caches')
+    _protect_parent(state, verify_windows_acl=not args.fixture, additional_owner=owner)
+    if os.name != 'nt':
+        info = state.stat()
+        if info.st_uid != int(owner) or info.st_mode & 0o722 != 0o700:
+            raise InstallError('the Gradle state directory must be owned and writable only by the trusted caller')
+    return {'owner': owner, 'path': str(state)}
+
+
+def _configure_gradle_state(stage: Path, state: dict | None) -> None:
+    if state is not None:
+        (stage / GRADLE_MAPPING).symlink_to(state['path'], target_is_directory=True)
+        _write(stage, GRADLE_STATE, catalog_tools.canonical_json(state))
+
+
+def _posix_runtime_groups(uid: int, group: int, label: str) -> set[int]:
+    import pwd
+    try:
+        account = pwd.getpwuid(uid)
+    except KeyError as error:
+        raise InstallError(f'{label} UID {uid} does not name an existing account') from error
+    groups = set(os.getgrouplist(account.pw_name, account.pw_gid))
+    if group not in groups:
+        raise InstallError(f'{label} UID {uid} must belong to cache group {group}')
+    return groups
+
+
+def _posix_runtime_traversal(path: Path, uid: int, groups: set[int], label: str) -> None:
+    for parent in (path, *path.parents):
+        info = parent.stat()
+        mask = stat.S_IXOTH
+        if info.st_uid == uid:
+            mask = stat.S_IXUSR
+        elif info.st_gid in groups:
+            mask = stat.S_IXGRP
+        if not info.st_mode & mask:
+            raise InstallError(f'{label} UID {uid} cannot traverse {parent}; grant traversal to the runtime account')
+
+
+def _runtime_access(args, identity: Path) -> dict:
+    if os.name == 'nt':
+        _windows_runtime_readers(args.cache_writer, args.gradle_user, _windows_owners())
+        return {'windows': True, 'writer_sid': args.cache_writer, 'gradle_sid': args.gradle_user}
+    group = int(args.cache_writer) if args.cache_writer is not None else None
+    writer = args.cache_writer_uid
+    gradle = int(args.gradle_user) if args.gradle_user is not None else None
+    if group is not None:
+        for uid, label in ((writer, 'artifact cache writer'), (gradle, 'Gradle caller')):
+            if uid is None:
+                continue
+            groups = _posix_runtime_groups(uid, group, label)
+            if not args.fixture:
+                _posix_runtime_traversal(identity, uid, groups, label)
+    return {'windows': False, 'cache_gid': group, 'writer_uid': writer, 'gradle_uid': gradle}
+
+
+def _swap(stage: Path, destination: Path) -> None:
+    platform = sys.platform
+    libc = ctypes.CDLL(None, use_errno=True)
+    if platform == 'darwin':
+        status = libc.renamex_np(os.fsencode(stage), os.fsencode(destination), 2)
+    elif platform.startswith('linux') and hasattr(libc, 'renameat2'):
+        status = libc.renameat2(-100, os.fsencode(stage), -100, os.fsencode(destination), 2)
+    else:
+        raise InstallError('atomic repair is unavailable on this host; install into another protected root')
+    if status:
+        raise OSError(ctypes.get_errno(), 'atomic toolchain repair failed')
+
+
+def install(args) -> Path:
+    selection = _selection(args.selection)
+    if not args.fixture and args.cache_writer is None:
+        raise InstallError('provide a distinct cache-writer group ID (POSIX) or SID (Windows)')
+    if not args.fixture and os.name != 'nt':
+        writer = args.cache_writer_uid
+        if writer is None or writer <= 0 or writer == os.geteuid():
+            raise InstallError('provide a non-root cache-writer UID distinct from the installer')
+    if args.repair and not args.quiesced:
+        raise InstallError('stop all readers of the installation before requesting atomic repair')
+    root = _long_path(args.managed_root)
+    _protect_parent(root, verify_windows_acl=not args.fixture)
+    identity = root / selection['toolchain_id'][7:]
+    identity.mkdir(exist_ok=True)
+    _protect_parent(identity, verify_windows_acl=not args.fixture)
+    destination = identity / args.host
+    gradle_state = _gradle_state(args, selection, root)
+    authority = _runtime_access(args, identity)
+    store = Store(args.bundle, args.base_url, selection, offline=args.offline, loopback=args.fixture)
+    lock_file = identity / f'.{args.host}.install.lock'
+    try:
+        fd = os.open(lock_file, os.O_CREAT | os.O_EXCL | os.O_RDWR, 0o600)
+    except FileExistsError:
+        pass
+    else:
+        os.close(fd)
+    lock = lock_file.lstat()
+    if (not stat.S_ISREG(lock.st_mode)
+        or getattr(lock, 'st_file_attributes', 0) & getattr(stat, 'FILE_ATTRIBUTE_REPARSE_POINT', 0)
+        or os.name != 'nt' and (lock.st_uid != os.geteuid() or lock.st_mode & 0o077)):
+        raise InstallError('the installer lock is not owned and controlled by the installer')
+    if sys.platform == 'darwin' and _mac_acl([lock_file]):
+        raise InstallError('the installer lock has an extended ACL')
+    if sys.platform.startswith('linux'):
+        _assert_no_posix_acl([lock_file])
+    with _destination_lock(lock_file):
+        for abandoned in identity.glob(f'.{args.host}.stage-*'):
+            _real_directory(abandoned)
+            shutil.rmtree(abandoned)
+        with tempfile.TemporaryDirectory(prefix=f'.{args.host}.stage-', dir=identity) as temp:
+            private = Path(temp)
+            _protect_private_stage(private)
+            stage = private / 'install'
+            stage.mkdir()
+            catalog_path, sig_path = private / CATALOG, private / f'{CATALOG}.sig'
+            store.obtain(CATALOG, catalog_path, maximum=8 * 1024 * 1024, expected_sha=selection['catalog_sha256'])
+            store.obtain(f'{CATALOG}.sig', sig_path, maximum=16 * 1024)
+            catalog_bytes, signature = catalog_path.read_bytes(), sig_path.read_bytes()
+            signer = _read(args.signer_trust, 64 * 1024)
+            delegation = _read(args.release_trust, 32 * 1024)
+            release = release_trust.verify_bundle(delegation, base64.b64decode(selection['release_root'], validate=True),
+                selection['min_delegations_version'], at=release_trust.now_text(), production=True)
+            trust = catalog_tools.strict_loads(signer)
+            catalog, _ = catalog_tools.verify_catalog(catalog_bytes, signature, trust, release_trust=release,
+                profile=selection['security_profile'], engine_revision=selection['engine_revision'],
+                toolchain_id=selection['toolchain_id'], catalog_sha256=selection['catalog_sha256'],
+                upstream_engine_revision=selection['upstream_engine_revision'],
+                diversification_profile_id=selection['diversification_profile_id'])
+            if not args.fixture:
+                keys = {key['key_id'] for key in trust['keys']}
+                delegates = {key['key_id'] for role in release.delegations['roles'].values() for key in role}
+                if _FIXTURE_KEY_IDS & (keys | release.chain_root_key_ids | delegates):
+                    raise InstallError('production installation rejects known P2 fixture keys')
+            lock = sdk_lock.from_verified_catalog(catalog, selection['catalog_sha256'], selection['dart_sdk_revision'])
+            routes = {item['path']: item for item in catalog['artifacts']}
+            sdk = sdk_route(args.host)
+            collected = []
+            for route, expected_host in ((SOURCES, 'any'), (PACKAGES, 'any'), (sdk, args.host)):
+                item = routes.get(route)
+                if not item or not item['required'] or item['class'] != 'custom-toolchain' or item['host'] != expected_host:
+                    raise InstallError(f'missing correctly scoped required bootstrap input {route}')
+                if expected_host == 'any' and item['platform'] != 'any':
+                    raise InstallError(f'{route} must be host and platform independent')
+                relative = route.replace('$engine', selection['engine_revision'])
+                collected.append(_archive(store, private, route, relative, item,
+                                          None if expected_host == 'any' else args.host))
+            (source_archive, source, source_index), (deps_archive, deps, deps_index), (sdk_archive, sdk_members, sdk_index) = collected
+            _paths(source, deps)
+            _extract(stage, source_archive, source)
+            _extract(stage, deps_archive, deps)
+            _extract(stage, sdk_archive, sdk_members, 'flutter/bin/cache/')
+            if sdk_lock.checkout_identity(stage / 'flutter') != (selection['engine_revision'], selection['dart_sdk_revision']):
+                raise InstallError('installed Flutter source revisions disagree with the selection')
+            _configs(stage, source, deps, sdk_members)
+            names = set(source) | set(deps) | {f'flutter/bin/cache/{path}' for path in sdk_members}
+            inputs = source | deps
+            for name in names:
+                expected = inputs.get(name)
+                if expected is None:
+                    expected = sdk_members[name.removeprefix('flutter/bin/cache/')]
+                kind, size, digest, _ = _member_row(stage, name).split('\t', 3)
+                if (('F' if kind == 'X' else kind), int(size), digest) != (expected.kind, expected.size, expected.sha256):
+                    raise InstallError(f'extracted bytes changed at {name}')
+            _install_overlay(stage, selection, args.host, catalog_bytes, signature, signer, delegation, lock,
+                (source_index, deps_index, sdk_index))
+            _configure_gradle_state(stage, gradle_state)
+            _write(stage, CACHE_AUTHORITY, catalog_tools.canonical_json(authority))
+            names.update(_inventory(stage))
+            data = _manifest(stage, names)
+            _write(stage, MANIFEST, data)
+            _permissions(stage, args.cache_writer, args.gradle_user)
+            if _read(stage / MANIFEST, len(data)) != data or _manifest(stage, names) != data:
+                raise InstallError('the staged toolchain changed while applying the deployment permissions')
+            if not os.path.lexists(destination):
+                stage.rename(destination)
+            else:
+                _real_directory(destination)
+                try:
+                    valid = (_read(destination / MANIFEST, len(data)) == data
+                             and _manifest(destination, names) == data
+                             and _same_permissions(stage, destination))
+                except (InstallError, OSError):
+                    valid = False
+                if not valid:
+                    if not args.repair:
+                        raise InstallError('published installation differs from verified inputs; repair with the installer')
+                    previous = destination / '.shorebird-install/selection.json'
+                    try:
+                        prior = catalog_tools.strict_loads(_read(previous, 64 * 1024))
+                    except (OSError, ValueError):
+                        prior = None
+                    if isinstance(prior, dict) and prior.get('catalog_sha256') not in (None, selection['catalog_sha256']):
+                        raise InstallError('an immutable identity cannot be repaired from another catalog')
+                    if (_read(destination / CACHE_AUTHORITY, 16 * 1024) !=
+                        _read(stage / CACHE_AUTHORITY, 16 * 1024)):
+                        raise InstallError('repair requires the same runtime accounts and artifact cache group')
+                    previous_gradle = destination / GRADLE_STATE
+                    staged_gradle = stage / GRADLE_STATE
+                    if (previous_gradle.exists() != staged_gradle.exists() or
+                        (previous_gradle.exists() and _read(previous_gradle, 16 * 1024) != _read(staged_gradle, 16 * 1024))):
+                        raise InstallError('repair requires the same trusted Gradle state path and caller')
+                    _swap(stage, destination)
+    return destination
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    for option in ('managed-root', 'selection', 'signer-trust', 'release-trust'):
+        parser.add_argument(f'--{option}', type=Path, required=True)
+    parser.add_argument('--bundle', type=Path)
+    parser.add_argument('--base-url')
+    parser.add_argument('--host', choices=sdk_lock.HOSTS, required=True)
+    parser.add_argument('--cache-writer', help='existing POSIX group ID or Windows SID')
+    parser.add_argument('--cache-writer-uid', type=int, help='existing distinct POSIX cache-writer account')
+    parser.add_argument('--gradle-state-root', type=Path, help='protected root for the caller-owned per-identity Gradle state')
+    parser.add_argument('--gradle-user', help='trusted Gradle caller UID (POSIX) or SID (Windows)')
+    parser.add_argument('--offline', action='store_true')
+    parser.add_argument('--fixture', action='store_true', help='allow local disposable same-owner fixture installation')
+    parser.add_argument('--repair', action='store_true')
+    parser.add_argument('--quiesced', action='store_true', help='assert all readers have been stopped for repair')
+    args = parser.parse_args()
+    try:
+        print(install(args))
+    except (ValueError, OSError, KeyError, zipfile.BadZipFile, subprocess.SubprocessError) as error:
+        parser.exit(2, f'Shorebird installer: {error}\n')
+
+
+if __name__ == '__main__':
+    main()

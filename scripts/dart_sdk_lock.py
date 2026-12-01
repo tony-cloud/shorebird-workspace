@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Read, write and check the custom Dart SDK bootstrap lock (contract v1).
+"""Read, write and check the custom Dart SDK bootstrap lock.
 
 `flutter/bin/internal/shorebird_dart_sdk.pins` is the bootstrap trust path of
 docs/HARDENING_CONTRACTS.md section 8. `update_dart_sdk.sh` and
@@ -17,6 +17,11 @@ A lock with no `base_url` and no `asset` lines is *unpublished*: the identity is
 pinned but no verified archive exists yet, so the default bootstrap stops with
 a precise error instead of fetching anything.
 
+Version 2 is the hardened distribution lock. It adds the full toolchain ID,
+profile, lineage ID (or `none`), upstream revision, catalog digest and the
+member index digest/size for each archive. Its flat release base URL is optional.
+The hardened producer emits it from the verified, staged catalog.
+
 Usage:
   dart_sdk_lock.py check FLUTTER_ROOT
   dart_sdk_lock.py write-unpublished FLUTTER_ROOT
@@ -31,15 +36,19 @@ from pathlib import Path
 import re
 import sys
 
+from artifact_catalog import strict_loads
+from artifact_routes import HOSTS, safe_https_base, sdk_route
+
 SCHEMA = 'open-shorebird.dart-sdk-lock'
 LOCK_PATH = Path('bin') / 'internal' / 'shorebird_dart_sdk.pins'
-ASSETS = tuple(f'dart-sdk-{host}.zip' for host in (
-    'darwin-arm64', 'darwin-x64', 'linux-arm64', 'linux-x64', 'windows-arm64', 'windows-x64'))
+ASSETS = tuple(f'dart-sdk-{host}.zip' for host in HOSTS)
 _REVISION = re.compile(r'^[0-9a-f]{40}$')
 _SHA256 = re.compile(r'^[0-9a-f]{64}$')
-_BASE_URL = re.compile(r'^https://[A-Za-z0-9.-]+(?::[0-9]+)?(?:/[A-Za-z0-9._~%+-]+)+$')
+_SIZE = re.compile(r'[1-9][0-9]{0,18}')
+IDENTITY_FIELDS = ('toolchain_id', 'security_profile', 'diversification_profile_id',
+                   'upstream_engine_revision', 'catalog_sha256')
 HEADER = (
-    '# Open Shorebird custom Dart SDK bootstrap lock, contract v1.\n'
+    '# Open Shorebird custom Dart SDK bootstrap lock.\n'
     '# Read by update_dart_sdk.{sh,ps1} before the SDK runs. Written by\n'
     '# shorebird-workspace scripts/dart_sdk_lock.py; do not edit by hand.\n'
 )
@@ -58,54 +67,112 @@ def parse(text: str) -> dict:
         fields = line.split()
         key = fields[0]
         if key == 'asset':
-            if len(fields) != 4:
-                raise LockError(f'line {number}: asset takes <name> <sha256> <size>')
-            name, digest, size = fields[1:]
+            if len(fields) not in (4, 6):
+                raise LockError(f'line {number}: asset takes <name> <sha256> <size> [<members-sha256> <members-size>]')
+            name, digest, size, *index = fields[1:]
             if name not in ASSETS:
                 raise LockError(f'line {number}: unknown asset {name}')
             if name in lock['assets']:
                 raise LockError(f'line {number}: duplicate asset {name}')
-            if not _SHA256.match(digest) or not size.isdigit() or int(size) <= 0:
+            if not _SHA256.fullmatch(digest) or not _SIZE.fullmatch(size) or int(size) >= 1 << 63:
                 raise LockError(f'line {number}: asset needs a lowercase sha256 and a positive size')
-            lock['assets'][name] = {'sha256': digest, 'size': int(size)}
+            asset = {'sha256': digest, 'size': int(size)}
+            if index:
+                index_digest, index_size = index
+                if (not _SHA256.fullmatch(index_digest) or not _SIZE.fullmatch(index_size)
+                        or int(index_size) >= 1 << 63):
+                    raise LockError(f'line {number}: member index needs a lowercase sha256 and a positive size')
+                asset['members'] = {'sha256': index_digest, 'size': int(index_size)}
+            lock['assets'][name] = asset
             continue
         if len(fields) != 2:
             raise LockError(f'line {number}: {key} takes exactly one value')
         if key in lock:
             raise LockError(f'line {number}: duplicate {key}')
-        if key not in ('schema', 'contract_version', 'engine_revision', 'dart_sdk_revision', 'base_url'):
+        if key not in ('schema', 'contract_version', 'engine_revision', 'dart_sdk_revision', 'base_url',
+                       *IDENTITY_FIELDS):
             raise LockError(f'line {number}: unknown field {key}')
         lock[key] = fields[1]
-    if lock.get('schema') != SCHEMA or lock.get('contract_version') != '1':
-        raise LockError(f'lock must declare schema {SCHEMA} and contract_version 1')
+    if lock.get('schema') != SCHEMA or lock.get('contract_version') not in ('1', '2'):
+        raise LockError(f'lock must declare schema {SCHEMA} and contract_version 1 or 2')
     for key in ('engine_revision', 'dart_sdk_revision'):
-        if not _REVISION.match(lock.get(key, '')):
+        if not _REVISION.fullmatch(lock.get(key, '')):
             raise LockError(f'{key} must be a full 40-hex revision')
     base_url = lock.get('base_url')
-    if (base_url is None) != (not lock['assets']):
-        raise LockError('base_url and asset lines appear together (published) or not at all (unpublished)')
     if base_url is not None:
-        if not _BASE_URL.match(base_url):
+        if not safe_https_base(base_url) or '/' not in base_url.removeprefix('https://'):
             raise LockError('base_url must be an https URL without query, fragment or trailing slash')
-        if '/latest' in base_url:
+        if 'latest' in base_url.lower().split('/'):
             raise LockError('base_url must name an immutable release, never a mutable "latest" alias')
+    if lock['contract_version'] == '1':
+        if (base_url is None) != (not lock['assets']):
+            raise LockError('base_url and asset lines appear together (published) or not at all (unpublished)')
+        if any(field in lock for field in IDENTITY_FIELDS) or any('members' in a for a in lock['assets'].values()):
+            raise LockError('distribution identity and member indexes require contract_version 2')
+    else:
+        _check_v2(lock)
     return lock
 
 
+def _check_v2(lock: dict) -> None:
+    for field in IDENTITY_FIELDS:
+        if field not in lock:
+            raise LockError(f'contract_version 2 needs {field}')
+    if not _REVISION.fullmatch(lock['upstream_engine_revision']):
+        raise LockError('upstream_engine_revision must be a full 40-hex revision')
+    if not re.fullmatch(r'sha256:[0-9a-f]{64}', lock['toolchain_id']):
+        raise LockError('toolchain_id must be a full sha256: identifier')
+    if not _SHA256.fullmatch(lock['catalog_sha256']):
+        raise LockError('catalog_sha256 must be a lowercase sha256 digest')
+    profile, lineage = lock['security_profile'], lock['diversification_profile_id']
+    if profile not in ('hardened', 'hardened-diversified'):
+        raise LockError('contract_version 2 needs a hardened security profile')
+    if profile == 'hardened' and lineage != 'none' or (
+            profile == 'hardened-diversified' and not re.fullmatch(r'sha256:[0-9a-f]{64}', lineage)):
+        raise LockError('diversification_profile_id disagrees with security_profile')
+    if set(lock['assets']) != set(ASSETS) or any('members' not in a for a in lock['assets'].values()):
+        raise LockError('contract_version 2 needs one indexed SDK archive for each supported host')
+
+
 def render(lock: dict) -> str:
+    version = lock.get('contract_version', '1')
     lines = [HEADER.rstrip('\n'),
              f'schema {SCHEMA}',
-             'contract_version 1',
+             f'contract_version {version}',
              f'engine_revision {lock["engine_revision"]}',
              f'dart_sdk_revision {lock["dart_sdk_revision"]}']
+    if version == '2':
+        lines.extend(f'{field} {lock[field]}' for field in IDENTITY_FIELDS)
     if lock.get('base_url'):
         lines.append(f'base_url {lock["base_url"]}')
-        for name in sorted(lock['assets']):
-            asset = lock['assets'][name]
-            lines.append(f'asset {name} {asset["sha256"]} {asset["size"]}')
+    for name, asset in sorted(lock['assets'].items()):
+        row = f'asset {name} {asset["sha256"]} {asset["size"]}'
+        if version == '2':
+            row += f' {asset["members"]["sha256"]} {asset["members"]["size"]}'
+        lines.append(row)
     text = '\n'.join(lines) + '\n'
     parse(text)
     return text
+
+
+def from_verified_catalog(catalog: dict, catalog_sha256: str, dart_revision: str,
+                          *, base_url: str | None = None) -> dict:
+    if catalog['contract_version'] != 4:
+        raise LockError('a hardened lock requires a verified catalog v4')
+    routes = {entry['path']: entry for entry in catalog['artifacts']}
+    assets = {}
+    for host in HOSTS:
+        entry = routes.get(sdk_route(host))
+        if not entry or entry['class'] != 'custom-toolchain' or not entry['required'] or not entry['members']:
+            raise LockError(f'no required custom SDK archive and member index for {host}')
+        assets[f'dart-sdk-{host}.zip'] = {field: entry[field] for field in ('sha256', 'size', 'members')}
+    lock = {field: catalog[field] for field in ('engine_revision', *IDENTITY_FIELDS[:-1])}
+    lock['diversification_profile_id'] = lock['diversification_profile_id'] or 'none'
+    lock.update(catalog_sha256=catalog_sha256, dart_sdk_revision=dart_revision, contract_version='2', assets=assets)
+    if base_url is not None:
+        lock['base_url'] = base_url
+    render(lock)
+    return lock
 
 
 def checkout_identity(flutter_root: Path) -> tuple[str, str]:
@@ -124,6 +191,14 @@ def check(flutter_root: Path) -> dict:
         raise LockError(f'lock engine_revision {lock["engine_revision"]} != engine.version {engine}')
     if lock['dart_sdk_revision'] != dart:
         raise LockError(f'lock dart_sdk_revision {lock["dart_sdk_revision"]} != DEPS dart_sdk_revision {dart}')
+    if lock['contract_version'] == '2':
+        descriptor = strict_loads((flutter_root / LOCK_PATH.with_name('toolchain_security.json')).read_bytes())
+        if not isinstance(descriptor, dict) or descriptor.get('schema') != 'open-shorebird.toolchain-security':
+            raise LockError('expected a toolchain security descriptor')
+        for field in IDENTITY_FIELDS[:3]:
+            expected = descriptor.get(field) or 'none'
+            if lock[field] != expected:
+                raise LockError(f'lock {field} differs from toolchain_security.json')
     return lock
 
 
@@ -168,7 +243,7 @@ def main(argv: list[str] | None = None) -> int:
         output = getattr(args, "output", None) or args.flutter_root / LOCK_PATH
         output.write_text(render(lock), encoding='utf-8')
         print(f'{output}: wrote {"published" if lock["assets"] else "unpublished"} lock')
-    except (LockError, OSError) as error:
+    except (ValueError, OSError) as error:
         print(f'error: {error}', file=sys.stderr)
         return 1
     return 0

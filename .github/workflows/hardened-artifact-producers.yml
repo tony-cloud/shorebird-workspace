@@ -1,0 +1,279 @@
+name: Build authenticated hardened artifact inputs
+
+on:
+  workflow_call:
+    inputs:
+      profile:
+        type: string
+        required: true
+      upstream_engine_revision:
+        type: string
+        required: true
+      min_delegations_version:
+        type: number
+        required: true
+      flutter_tools_lock_sha256:
+        type: string
+        required: true
+    secrets:
+      release_root:
+        required: true
+      diversification_profile:
+        required: false
+      flutter_tools_lock_base64:
+        required: true
+
+permissions:
+  contents: read
+  actions: read
+  attestations: write
+  id-token: write
+
+env:
+  P2_PROFILE: ${{ inputs.profile }}
+  P2_UPSTREAM_REVISION: ${{ inputs.upstream_engine_revision }}
+  P2_DELEGATIONS_FLOOR: ${{ inputs.min_delegations_version }}
+  OPEN_SHOREBIRD_RELEASE_ROOT: ${{ secrets.release_root }}
+  OPEN_SHOREBIRD_DIVERSIFICATION_PROFILE: ${{ secrets.diversification_profile }}
+
+jobs:
+  builders:
+    name: ${{ matrix.family }} ${{ matrix.host }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 360
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {family: native, host: linux-x64, runner: ubuntu-latest, os: linux}
+          - {family: native, host: linux-arm64, runner: ubuntu-24.04-arm, os: linux}
+          - {family: native, host: darwin-arm64, runner: macos-15, os: macos}
+          - {family: native, host: darwin-x64, runner: macos-15-intel, os: macos}
+          - {family: native, host: windows-x64, runner: windows-2022, os: windows}
+          - {family: native, host: windows-arm64, runner: windows-11-arm, os: windows}
+          - {family: android, host: linux-x64, runner: ubuntu-latest, os: linux}
+          - {family: android, host: darwin-x64, runner: macos-15-intel, os: macos}
+          - {family: android, host: windows-x64, runner: windows-2022, os: windows}
+          - {family: ios, host: darwin-arm64, runner: macos-15, os: macos}
+    env:
+      P2_HOST: ${{ matrix.host }}
+      P2_FAMILY: ${{ matrix.family }}
+      P2_OS: ${{ matrix.os }}
+      DEPOT_TOOLS_WIN_TOOLCHAIN: '0'
+      INCLUDE_ENGINE_DEPS: '1'
+      INCLUDE_ANDROID_DEPS: ${{ matrix.family == 'android' && '1' || '0' }}
+      DEPOT_TOOLS_UPDATE: '0'
+    steps:
+      - name: Select private runner output path
+        shell: bash
+        run: printf '%s\n' "P2_OUTPUT=$RUNNER_TEMP/p2-producer" >> "$GITHUB_ENV"
+      - name: Set up native Visual Studio and Windows SDK
+        if: ${{ runner.os == 'Windows' }}
+        shell: pwsh
+        run: |
+          git config --global core.longpaths true
+          git config --global core.symlinks true
+          $arch = if ($env:P2_HOST -eq 'windows-arm64') { 'arm64' } else { 'x64' }
+          $version = if ($arch -eq 'arm64') { '[18.0,19.0)' } else { '[17.0,18.0)' }
+          $toolchain = if ($arch -eq 'arm64') { 'ARM64' } else { 'x86.x64' }
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vs = & $vswhere -latest -version $version -products '*' -requires "Microsoft.VisualStudio.Component.VC.Tools.$toolchain" -property installationPath
+          if (!$vs) { throw "No native Visual Studio toolchain for $arch" }
+          "GYP_MSVS_OVERRIDE_PATH=$vs" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+          cmd /c "`"$vs\Common7\Tools\VsDevCmd.bat`" -arch=$arch -host_arch=$arch >nul && set" | ForEach-Object {
+            if ($_ -match '^([^=]+)=(.*)$') {
+              $name, $value = $matches[1], $matches[2]
+              if ($name -notmatch '^(GITHUB_|RUNNER_|NODE_OPTIONS$)' -and [Environment]::GetEnvironmentVariable($name) -ne $value) {
+                "$name=$value" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+              }
+            }
+          }
+          if ($LASTEXITCODE) { throw 'VsDevCmd failed' }
+          if (!(Test-Path "${env:ProgramFiles(x86)}\Windows Kits\10\Include\10.0.26100.0\um\Windows.h")) {
+            throw 'Windows SDK 10.0.26100.0 is required for Dart and Flutter builds'
+          }
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+          architecture: ${{ endsWith(matrix.host, '-arm64') && 'arm64' || 'x64' }}
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Native Linux build dependencies
+        if: ${{ runner.os == 'Linux' }}
+        shell: bash
+        run: |
+          ./scripts/free_ci_disk_linux.sh
+          sudo apt-get update
+          sudo apt-get install -y libgtk-3-dev liblzma-dev pkg-config clang cmake ninja-build libcurl4-openssl-dev libkeyutils-dev
+      - name: Android Rust target toolchains
+        if: ${{ matrix.family == 'android' && runner.os == 'Linux' }}
+        run: rustup target add armv7-linux-androideabi aarch64-linux-android x86_64-linux-android
+      - name: Select pinned depot_tools
+        shell: bash
+        run: |
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            cygpath -w "$GITHUB_WORKSPACE/depot_tools" >> "$GITHUB_PATH"
+          else
+            echo "$GITHUB_WORKSPACE/depot_tools" >> "$GITHUB_PATH"
+          fi
+      - name: Sync pinned toolchain dependencies
+        shell: bash
+        run: |
+          ./scripts/write_gclient.sh "$P2_OS"
+          ./scripts/sync_open_sources.sh
+          gclient sync --no-history
+          (cd flutter && gclient sync --no-history)
+          ./scripts/sync_open_sources.sh
+      - name: Build and measure this producer's outputs
+        shell: bash
+        run: |
+          python scripts/build_hardened_artifact_inputs.py --profile "$P2_PROFILE" \
+            --upstream-engine-revision "$P2_UPSTREAM_REVISION" --min-delegations-version "$P2_DELEGATIONS_FLOOR" \
+            --family "$P2_FAMILY" --host "$P2_HOST" --output "$P2_OUTPUT"
+      - name: Attest the measured record
+        id: provenance
+        uses: actions/attest-build-provenance@v4
+        with:
+          subject-path: ${{ runner.temp }}/p2-producer/records/${{ matrix.family }}-${{ matrix.host }}.json
+      - name: Attest macOS composition components
+        if: ${{ matrix.family == 'native' && runner.os == 'macOS' }}
+        id: components
+        uses: actions/attest-build-provenance@v4
+        with:
+          subject-path: ${{ runner.temp }}/p2-producer/macos-composition.zip
+      - name: Retain authenticated producer inputs
+        shell: bash
+        env:
+          RECORD_BUNDLE: ${{ steps.provenance.outputs.bundle-path }}
+          COMPONENT_BUNDLE: ${{ steps.components.outputs.bundle-path }}
+        run: |
+          cp "$RECORD_BUNDLE" "$P2_OUTPUT/records/$P2_FAMILY-$P2_HOST.json.sigstore.jsonl"
+          if [[ -n "$COMPONENT_BUNDLE" ]]; then
+            cp "$COMPONENT_BUNDLE" "$P2_OUTPUT/macos-composition.zip.sigstore.jsonl"
+          fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: p2-producer-${{ matrix.family }}-${{ matrix.host }}
+          path: |
+            ${{ runner.temp }}/p2-producer/payload/
+            ${{ runner.temp }}/p2-producer/records/
+            ${{ runner.temp }}/p2-producer/macos-composition.zip
+            ${{ runner.temp }}/p2-producer/macos-composition.zip.sigstore.jsonl
+          if-no-files-found: error
+
+  macos-composition:
+    needs: builders
+    runs-on: macos-15
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Select private composition paths
+        shell: bash
+        run: |
+          printf '%s\n' "P2_OUTPUT=$RUNNER_TEMP/p2-composed" "P2_INPUTS=$RUNNER_TEMP/p2-components" >> "$GITHUB_ENV"
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: p2-producer-native-darwin-*
+          path: ${{ runner.temp }}/p2-components
+      - name: Verify the composition inputs and measure the assembled archives
+        shell: bash
+        run: |
+          for host in darwin-arm64 darwin-x64; do
+            archive="$P2_INPUTS/p2-producer-native-$host/macos-composition.zip"
+            gh attestation verify "$archive" --bundle "$archive.sigstore.jsonl" --repo "$GITHUB_REPOSITORY" \
+              --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/hardened-artifact-producers.yml" \
+              --signer-digest "$GITHUB_SHA" --source-digest "$GITHUB_SHA" --source-ref "$GITHUB_REF" \
+              --deny-self-hosted-runners
+          done
+          python scripts/build_hardened_artifact_inputs.py --profile "$P2_PROFILE" \
+            --upstream-engine-revision "$P2_UPSTREAM_REVISION" --min-delegations-version "$P2_DELEGATIONS_FLOOR" \
+            --family compose --host darwin-arm64 --output "$P2_OUTPUT" \
+            --arm64-components "$P2_INPUTS/p2-producer-native-darwin-arm64/macos-composition.zip" \
+            --x64-components "$P2_INPUTS/p2-producer-native-darwin-x64/macos-composition.zip"
+      - name: Attest the composition record
+        id: provenance
+        uses: actions/attest-build-provenance@v4
+        with:
+          subject-path: ${{ runner.temp }}/p2-composed/records/compose-darwin-arm64.json
+      - name: Retain the composition attestation
+        env:
+          RECORD_BUNDLE: ${{ steps.provenance.outputs.bundle-path }}
+        run: cp "$RECORD_BUNDLE" "$P2_OUTPUT/records/compose-darwin-arm64.json.sigstore.jsonl"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: p2-producer-macos-composed
+          path: |
+            ${{ runner.temp }}/p2-composed/payload/
+            ${{ runner.temp }}/p2-composed/records/
+          if-no-files-found: error
+
+  bootstrap-tooling:
+    needs: builders
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      FLUTTER_LOCK_SHA256: ${{ inputs.flutter_tools_lock_sha256 }}
+    steps:
+      - name: Select private tooling paths
+        shell: bash
+        run: |
+          printf '%s\n' "P2_OUTPUT=$RUNNER_TEMP/p2-tooling" "P2_SDK_INPUTS=$RUNNER_TEMP/p2-sdk" >> "$GITHUB_ENV"
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - uses: actions/download-artifact@v4
+        with:
+          name: p2-producer-native-linux-x64
+          path: ${{ runner.temp }}/p2-sdk
+      - name: Verify the SDK producer and build the authenticated tool closure
+        env:
+          FLUTTER_LOCK_BASE64: ${{ secrets.flutter_tools_lock_base64 }}
+        shell: bash
+        run: |
+          record="$P2_SDK_INPUTS/records/native-linux-x64.json"
+          gh attestation verify "$record" --bundle "$record.sigstore.jsonl" --repo "$GITHUB_REPOSITORY" \
+            --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/hardened-artifact-producers.yml" \
+            --signer-digest "$GITHUB_SHA" --source-digest "$GITHUB_SHA" --source-ref "$GITHUB_REF" \
+            --deny-self-hosted-runners
+          sdk_digest="$(PYTHONPATH=scripts python -c 'import json,sys; from artifact_routes import sdk_route; data=json.load(open(sys.argv[1])); print(next(x["sha256"] for x in data["artifacts"] if x["path"]==sdk_route("linux-x64")))' "$record")"
+          engine="$(cat flutter/bin/internal/engine.version)"
+          printf '%s' "$FLUTTER_LOCK_BASE64" | base64 --decode > "$RUNNER_TEMP/flutter-tools.lock"
+          python -m pip install 'PyYAML==6.0.3'
+          python scripts/toolchain_bootstrap_bundles.py --profile "$P2_PROFILE" \
+            --upstream-engine-revision "$P2_UPSTREAM_REVISION" --min-delegations-version "$P2_DELEGATIONS_FLOOR" \
+            --flutter-pubspec-lock "$RUNNER_TEMP/flutter-tools.lock" --flutter-pubspec-lock-sha256 "$FLUTTER_LOCK_SHA256" \
+            --sdk-host linux-x64 --sdk-archive "$P2_SDK_INPUTS/payload/flutter_infra_release/flutter/$engine/dart-sdk-linux-x64.zip" \
+            --sdk-sha256 "$sdk_digest" --output "$P2_OUTPUT"
+      - name: Attest the frozen source and dependency record
+        id: provenance
+        uses: actions/attest-build-provenance@v4
+        with:
+          subject-path: ${{ runner.temp }}/p2-tooling/records/*.json
+      - name: Retain the tool closure attestation
+        env:
+          RECORD_BUNDLE: ${{ steps.provenance.outputs.bundle-path }}
+        run: |
+          record=("$P2_OUTPUT"/records/*.json)
+          test "${#record[@]}" -eq 1 && test -f "${record[0]}"
+          cp "$RECORD_BUNDLE" "${record[0]}.sigstore.jsonl"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: p2-producer-bootstrap-tooling
+          path: |
+            ${{ runner.temp }}/p2-tooling/payload/
+            ${{ runner.temp }}/p2-tooling/records/
+          if-no-files-found: error

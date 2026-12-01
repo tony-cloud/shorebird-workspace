@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Generate, sign and verify Open Shorebird artifact catalogs (contract v1).
+"""Generate, sign and verify Open Shorebird artifact catalogs.
 
 See docs/HARDENING_CONTRACTS.md section 8. A published catalog is the UTF-8
-canonical JSON of an `artifact-catalog.v1` document, byte for byte. Its
+canonical JSON of the catalog document, byte for byte. Its
 detached signature is an `artifact-catalog-signature.v1` document over
 
     b"open-shorebird.artifact-catalog-signature.v1:" + <catalog sha256 hex>
@@ -37,6 +37,7 @@ import tempfile
 from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from artifact_routes import CATALOG_V4  # noqa: E402
 from validate_hardening_contracts import (  # noqa: E402
     ContractError,
     canonical_json,
@@ -303,6 +304,10 @@ def verify_catalog(
     allow_unsigned: bool = False,
     release_trust: Any = None,
     diversification_profile_id: str | None = None,
+    toolchain_id: str | None = None,
+    upstream_engine_revision: str | None = None,
+    catalog_sha256: str | None = None,
+    at: str | None = None,
 ) -> tuple[dict, str]:
     """Returns (catalog, trust) where trust is production/development/unsigned.
 
@@ -330,6 +335,10 @@ def verify_catalog(
         raise CatalogError('catalog: ' + '; '.join(errors))
     if engine_revision is not None and catalog['engine_revision'] != engine_revision:
         raise CatalogError(f'catalog is for engine {catalog["engine_revision"]}, not {engine_revision}')
+    if hardened and catalog['contract_version'] != 4:
+        raise CatalogError('a hardened toolchain requires catalog contract_version 4')
+    if not hardened and catalog['contract_version'] == 4:
+        raise CatalogError('catalog v4 requires an independently pinned hardened distribution')
     if hardened and catalog['security_profile'] != profile:
         raise CatalogError(f'a {profile} toolchain requires a {profile} catalog')
     if catalog.get('diversification_profile_id') != diversification_profile_id:
@@ -338,6 +347,23 @@ def verify_catalog(
         raise CatalogError('a hardened toolchain verifies the catalog signer under the release root '
                            '(--release-trust and --root-pin)')
     digest = hashlib.sha256(catalog_bytes).hexdigest()
+    if hardened:
+        for name, expected, actual in (
+            ('engine_revision', engine_revision, catalog['engine_revision']),
+            ('toolchain_id', toolchain_id, catalog['toolchain_id']),
+            ('upstream_engine_revision', upstream_engine_revision, catalog['upstream_engine_revision']),
+            ('catalog_sha256', catalog_sha256, digest),
+        ):
+            if expected is None or expected != actual:
+                raise CatalogError(f'{name} differs from the independently pinned distribution')
+        import release_trust as rt
+        at = at or rt.now_text()
+        moment = rt.parse_time(at)
+        if not rt.parse_time(release_trust.delegations['issued_at']) <= moment < rt.parse_time(
+                release_trust.delegations['expires_at']) or moment >= rt.parse_time(release_trust.root['expires_at']):
+            raise CatalogError('release trust has expired or is outside its validity window')
+        if release_trust.chain_root_key_ids & rt.development_root_key_ids():
+            raise CatalogError('the release trust has a DEVELOPMENT-ONLY root')
     if signature_bytes is None:
         if hardened:
             raise CatalogError('unsigned catalog: a hardened toolchain requires a production signature')
@@ -348,6 +374,8 @@ def verify_catalog(
     errors = validate_signature_document(signature)
     if errors:
         raise CatalogError('signature: ' + '; '.join(errors))
+    if hardened and canonical_json(signature) != signature_bytes:
+        raise CatalogError('signature is not in canonical JSON form')
     if signature['catalog_sha256'] != digest:
         raise CatalogError('signature covers a different catalog digest')
     key = next((k for k in trust['keys'] if k['key_id'] == signature['key_id']), None)
@@ -356,11 +384,11 @@ def verify_catalog(
     if not ed25519_verify(base64.b64decode(key['public_key']), signed_message(digest),
                           base64.b64decode(signature['signature'])):
         raise CatalogError('catalog signature does not verify')
-    if key['usage'] != 'production' and hardened:
+    if hardened and (key['usage'] != 'production' or key['key_id'] == key_id(load_public_key(DEVELOPMENT_KEY))):
         raise CatalogError('a hardened toolchain rejects a catalog signed by a development key')
     if hardened:
         try:
-            release_trust.role_key('artifact-catalog', signature['key_id'])
+            release_trust.role_key('artifact-catalog', signature['key_id'], at=at)
         except ValueError as error:  # release_trust.TrustError
             raise CatalogError(f'the catalog signer is not an artifact-catalog key under the release root: '
                                f'{error}') from None
@@ -443,6 +471,8 @@ def generate_catalog(
     `shorebird/<engine>/artifacts_manifest.yaml`; a missing file is an error,
     never a silently shorter catalog.
     """
+    if security_profile != 'legacy' or diversification_profile_id is not None:
+        raise CatalogError('legacy mirror inputs cannot produce a hardened catalog; use artifact_producer.py stage')
     manifest = mirror_root / 'shorebird' / engine_revision / 'artifacts_manifest.yaml'
     upstream, bucket, overrides = read_manifest(manifest)
     artifacts = []
@@ -470,11 +500,9 @@ def generate_catalog(
         artifacts.append({**entry, 'origin': 'flutter-official', 'class': 'official-unchanged',
                           'revision': upstream})
     artifacts.sort(key=lambda item: item['path'])
-    # Contract v3 (section 11.7): exactly the hardened-diversified catalog is
-    # v3 and names its profile; legacy and hardened catalogs are unchanged.
     catalog = {
         'schema': 'open-shorebird.artifact-catalog',
-        'contract_version': 3 if diversification_profile_id else 1,
+        'contract_version': 1,
         'toolchain_id': toolchain_id,
         'security_profile': security_profile,
         'diversification_profile_id': diversification_profile_id,
@@ -493,6 +521,24 @@ def generate_catalog(
     return catalog
 
 
+def build_v4_catalog(selection: dict, custom_base_url: str, official_base_url: str,
+                     artifacts: list[dict]) -> dict:
+    catalog = {
+        'schema': 'open-shorebird.artifact-catalog', 'contract_version': 4,
+        **{field: selection[field] for field in ('toolchain_id', 'security_profile', 'diversification_profile_id',
+                                                 'engine_revision', 'upstream_engine_revision')},
+        'origins': {
+            'flutter-official': {'class': 'official', 'base_url': official_base_url.rstrip('/')},
+            'project-artifacts': {'class': 'custom-project', 'base_url': custom_base_url.rstrip('/')},
+        },
+        'artifacts': sorted(artifacts, key=lambda item: item['path']),
+    }
+    errors = validate_artifact_catalog(catalog)
+    if errors:
+        raise CatalogError('generated catalog is invalid: ' + '; '.join(errors))
+    return catalog
+
+
 def check_completeness(catalog: dict, overrides: list[str], upstream: str) -> None:
     """Contract section 4: custom routes equal the proxy manifest overrides."""
     custom = sorted(a['path'] for a in catalog['artifacts'] if a['class'] == 'custom-toolchain')
@@ -507,8 +553,7 @@ def check_completeness(catalog: dict, overrides: list[str], upstream: str) -> No
             raise CatalogError(f'{artifact["path"]}: an official artifact must never satisfy a custom route')
 
 
-def toolchain_id_from_checkout(root: Path, security_profile: str,
-                               diversification_profile_id: str | None = None) -> str:
+def checkout_build_identity(root: Path, security_profile: str, diversification_profile_id: str | None) -> dict:
     """Contract section 3 toolchain_id for the checkout at root.
 
     A `hardened-diversified` toolchain is a contract v3 build identity naming
@@ -516,8 +561,6 @@ def toolchain_id_from_checkout(root: Path, security_profile: str,
     """
     if (security_profile == 'hardened-diversified') != (diversification_profile_id is not None):
         raise CatalogError('a diversification profile ID is required exactly for hardened-diversified')
-    from validate_hardening_contracts import toolchain_id
-
     def head(path: Path) -> str:
         return subprocess.check_output(['git', '-C', str(path), 'rev-parse', 'HEAD'], text=True).strip()
 
@@ -536,13 +579,20 @@ def toolchain_id_from_checkout(root: Path, security_profile: str,
         fork['shorebird_server'] = {'repository': url('shorebird-server'),
                                     'revision': head(root / 'shorebird-server')}
     engine = (root / 'flutter' / 'bin' / 'internal' / 'engine.version').read_text().strip()
-    return toolchain_id({
+    return {
         'contract_version': 3 if diversification_profile_id else 1,
         'security_profile': security_profile,
         'diversification_profile_id': diversification_profile_id,
         'toolchain': {'engine_revision': engine},
         'fork': fork,
-    })
+    }
+
+
+def toolchain_id_from_checkout(root: Path, security_profile: str,
+                               diversification_profile_id: str | None = None) -> str:
+    from validate_hardening_contracts import toolchain_id
+
+    return toolchain_id(checkout_build_identity(root, security_profile, diversification_profile_id))
 
 
 # ---------------------------------------------------------------------------
@@ -598,9 +648,9 @@ def main(argv: list[str] | None = None) -> int:
     generate.add_argument('--custom-base-url', required=True,
                           help='https URL of the immutable custom artifact store, including the bucket')
     generate.add_argument('--security-profile', default='legacy',
-                          choices=('legacy', 'hardened', 'hardened-diversified'))
+                          help='legacy only; hardened producers use artifact_producer.py stage')
     generate.add_argument('--diversification-profile-id',
-                          help='hardened-diversified: the sha256: profile ID (contract v3 catalog)')
+                          help=argparse.SUPPRESS)
     generate.add_argument('--toolchain-id', help='defaults to the workspace checkout identity')
     generate.add_argument('--workspace-root', type=Path, default=ROOT)
     generate.add_argument('--output', type=Path)
@@ -618,6 +668,9 @@ def main(argv: list[str] | None = None) -> int:
     verify.add_argument('--profile', choices=('legacy', 'hardened', 'hardened-diversified'), default='legacy')
     verify.add_argument('--diversification-profile-id', help='hardened-diversified: the expected profile ID')
     verify.add_argument('--engine-revision')
+    verify.add_argument('--upstream-engine-revision')
+    verify.add_argument('--toolchain-id')
+    verify.add_argument('--catalog-sha256')
     verify.add_argument('--allow-unsigned', action='store_true')
     verify.add_argument('--release-trust', type=Path, help='hardened: the release-trust bundle')
     verify.add_argument('--root-pin', help='hardened: the compiled release-root pin (base64)')
@@ -634,8 +687,8 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     try:
         if args.command == 'generate':
-            if (args.security_profile == 'hardened-diversified') != bool(args.diversification_profile_id):
-                raise CatalogError('--diversification-profile-id is required exactly for hardened-diversified')
+            if args.security_profile != 'legacy' or args.diversification_profile_id is not None:
+                raise CatalogError('legacy mirror inputs cannot produce a hardened catalog; use artifact_producer.py stage')
             identity = args.toolchain_id or toolchain_id_from_checkout(
                 args.workspace_root, args.security_profile, args.diversification_profile_id)
             catalog = generate_catalog(
@@ -648,7 +701,13 @@ def main(argv: list[str] | None = None) -> int:
             print(f'{output}: {len(catalog["artifacts"])} artifacts, sha256 '
                   f'{hashlib.sha256(output.read_bytes()).hexdigest()}')
         elif args.command == 'sign':
-            document = sign_catalog(args.catalog.read_bytes(), args.key, backend=args.backend)
+            data = args.catalog.read_bytes()
+            catalog = strict_loads(data)
+            if not isinstance(catalog, dict):
+                raise CatalogError('expected a catalog JSON object')
+            if catalog.get('contract_version') == 4 or args.catalog.name == CATALOG_V4:
+                raise CatalogError('sign catalog v4 through artifact_producer.py stage with authenticated inputs')
+            document = sign_catalog(data, args.key, backend=args.backend)
             output = args.output or args.catalog.with_name(args.catalog.name + '.sig')
             _write_canonical(output, document)
             print(f'{output}: signed by {document["key_id"]}')
@@ -662,13 +721,16 @@ def main(argv: list[str] | None = None) -> int:
                 import release_trust as rt  # noqa: PLC0415 (imports this module)
                 try:
                     release = rt.verify_bundle(args.release_trust.read_bytes(), base64.b64decode(args.root_pin),
-                                               args.min_delegations_version)
+                                               args.min_delegations_version, at=rt.now_text(),
+                                               production=args.profile != 'legacy')
                 except rt.TrustError as error:
                     raise CatalogError(f'release trust: {error}') from None
             catalog, usage = verify_catalog(
                 args.catalog.read_bytes(), signature, trust, profile=args.profile,
                 engine_revision=args.engine_revision, allow_unsigned=args.allow_unsigned,
-                release_trust=release, diversification_profile_id=args.diversification_profile_id)
+                release_trust=release, diversification_profile_id=args.diversification_profile_id,
+                toolchain_id=args.toolchain_id, upstream_engine_revision=args.upstream_engine_revision,
+                catalog_sha256=args.catalog_sha256)
             if usage != 'production':
                 print(f'warning: {args.catalog} is {usage}-signed; never use it for a production release',
                       file=sys.stderr)

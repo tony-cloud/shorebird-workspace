@@ -19,6 +19,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import artifact_catalog as ac  # noqa: E402
 import dart_sdk_lock as lock  # noqa: E402
 from validate_hardening_contracts import canonical_json  # noqa: E402
+from artifact_routes import maven_route  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 ENGINE = '44a553c3b3c7797c7f0f20961d46a8b17e06444c'
@@ -195,11 +196,25 @@ class VerifyTest(CatalogFixture):
         self.prod_signature = sign_with_seed(self.bytes, PRODUCTION_SEED)
 
     def verify(self, catalog_bytes=None, signature=b'', **kwargs):
+        data = self.bytes if catalog_bytes is None else catalog_bytes
         kwargs.setdefault('profile', 'legacy')
-        if kwargs['profile'] == 'hardened':
+        if kwargs['profile'] != 'legacy':
             kwargs.setdefault('release_trust', verified_release_trust())
-        return ac.verify_catalog(self.bytes if catalog_bytes is None else catalog_bytes,
-                                 self.prod_signature if signature == b'' else signature, self.trust, **kwargs)
+            kwargs.setdefault('engine_revision', ENGINE)
+            kwargs.setdefault('upstream_engine_revision', UPSTREAM)
+            kwargs.setdefault('toolchain_id', TOOLCHAIN)
+            kwargs.setdefault('catalog_sha256', hashlib.sha256(data).hexdigest())
+        return ac.verify_catalog(data, self.prod_signature if signature == b'' else signature, self.trust, **kwargs)
+
+    def v4_catalog(self, profile='hardened', lineage=None):
+        catalog = copy.deepcopy(self.catalog)
+        catalog.update(contract_version=4, security_profile=profile, diversification_profile_id=lineage)
+        for entry in catalog['artifacts']:
+            if entry['path'].endswith('.jar'):
+                entry['path'] = maven_route('arm64_v8a_release', 'jar', custom=True)
+            entry['host'] = entry['platform'] if entry['platform'] == 'linux-x64' else 'any'
+            entry['members'] = {'sha256': 'f' * 64, 'size': 128} if entry['path'].endswith('.zip') else None
+        return catalog
 
     def test_production_signature_is_accepted(self):
         catalog, usage = self.verify(engine_revision=ENGINE)
@@ -207,18 +222,14 @@ class VerifyTest(CatalogFixture):
 
     def test_development_signature_legacy_only(self):
         self.assertEqual(self.verify(signature=self.dev_signature)[1], 'development')
-        hardened = copy.deepcopy(self.catalog)
-        hardened['security_profile'] = 'hardened'
-        data = canonical_json(hardened)
+        data = canonical_json(self.v4_catalog())
         with self.assertRaisesRegex(ac.CatalogError, 'rejects a catalog signed by a development key'):
             self.verify(data, canonical_json(ac.sign_catalog(data, ac.DEVELOPMENT_KEY)), profile='hardened')
         self.assertEqual(self.verify(data, sign_with_seed(data, PRODUCTION_SEED), profile='hardened')[1], 'production')
 
     def test_hardened_signer_must_be_the_release_root_catalog_delegate(self):
         import release_trust as rt  # noqa: PLC0415
-        hardened = copy.deepcopy(self.catalog)
-        hardened['security_profile'] = 'hardened'
-        data = canonical_json(hardened)
+        data = canonical_json(self.v4_catalog())
         signature = sign_with_seed(data, PRODUCTION_SEED)
         with self.assertRaisesRegex(ac.CatalogError, 'under the release root'):
             self.verify(data, signature, profile='hardened', release_trust=None)
@@ -236,11 +247,10 @@ class VerifyTest(CatalogFixture):
         self.assertEqual(self.verify(release_trust=None)[1], 'production')
 
     def test_hardened_diversified_catalog_names_its_profile(self):
-        # P6: the v3 catalog of a hardened-diversified toolchain (section 11.7).
         profile_id = 'sha256:' + '3' * 64
-        catalog = self.generate(security_profile='hardened-diversified', diversification_profile_id=profile_id)
+        catalog = self.v4_catalog('hardened-diversified', profile_id)
         self.assertEqual((catalog['contract_version'], catalog['security_profile'],
-                          catalog['diversification_profile_id']), (3, 'hardened-diversified', profile_id))
+                          catalog['diversification_profile_id']), (4, 'hardened-diversified', profile_id))
         data = canonical_json(catalog)
         signature = sign_with_seed(data, PRODUCTION_SEED)
         trust = verified_release_trust()
@@ -263,12 +273,10 @@ class VerifyTest(CatalogFixture):
         with self.assertRaisesRegex(ac.CatalogError, 'unsigned catalog: set the explicit development override'):
             self.verify(signature=None)
         self.assertEqual(self.verify(signature=None, allow_unsigned=True)[1], 'unsigned')
-        with self.assertRaisesRegex(ac.CatalogError, 'hardened toolchain requires a hardened catalog'):
+        with self.assertRaisesRegex(ac.CatalogError, 'hardened toolchain requires catalog contract_version 4'):
             self.verify(signature=None, profile='hardened', allow_unsigned=True)
-        hardened = copy.deepcopy(self.catalog)
-        hardened['security_profile'] = 'hardened'
         with self.assertRaisesRegex(ac.CatalogError, 'unsigned catalog: a hardened toolchain requires'):
-            self.verify(canonical_json(hardened), None, profile='hardened', allow_unsigned=True)
+            self.verify(canonical_json(self.v4_catalog()), None, profile='hardened', allow_unsigned=True)
 
     def test_digest_mismatch_and_tampering(self):
         tampered = copy.deepcopy(self.catalog)
@@ -286,6 +294,9 @@ class VerifyTest(CatalogFixture):
         duplicate = self.bytes.replace(b'{"artifacts":', b'{"schema":"x","artifacts":', 1)
         with self.assertRaisesRegex(ac.CatalogError, 'duplicate JSON key schema'):
             self.verify(duplicate)
+        hardened = canonical_json(self.v4_catalog())
+        with self.assertRaisesRegex(ac.CatalogError, 'signature is not in canonical JSON form'):
+            self.verify(hardened, sign_with_seed(hardened, PRODUCTION_SEED) + b'\n', profile='hardened')
 
     def test_untrusted_key(self):
         other = hashlib.sha256(b'someone else').digest()
@@ -351,7 +362,8 @@ class PublishScriptTest(CatalogFixture):
     def run_script(self, env: dict[str, str]) -> subprocess.CompletedProcess:
         environment = {k: v for k, v in os.environ.items()
                        if k not in ('OPEN_SHOREBIRD_ARTIFACT_CATALOG_SIGNING_KEY',
-                                    'OPEN_SHOREBIRD_ARTIFACT_CATALOG_TRUST', 'GITHUB_ACTIONS',
+                                    'OPEN_SHOREBIRD_ARTIFACT_CATALOG_TRUST', 'OPEN_SHOREBIRD_ARTIFACT_CATALOG_PROFILE',
+                                    'GITHUB_ACTIONS',
                                     'OPEN_SHOREBIRD_RELEASE_TRUST', 'OPEN_SHOREBIRD_RELEASE_ROOT',
                                     'OPEN_SHOREBIRD_DIVERSIFICATION_PROFILE_ID')}
         environment.update(env)
@@ -384,69 +396,16 @@ class PublishScriptTest(CatalogFixture):
             digest = Path(str(path) + '.sha256').read_text().split()[0]
             self.assertEqual(digest, hashlib.sha256(path.read_bytes()).hexdigest())
 
-    @unittest.skipUnless(openssl_ed25519(), 'openssl without Ed25519 support')
-    def test_secret_key_signs_a_production_catalog_when_pinned(self):
-        trust = self.tmp / 'trust.json'
-        trust.write_bytes(canonical_json(production_trust()))
-        bundle, pin = release_trust_for()
-        environment = {'OPEN_SHOREBIRD_ARTIFACT_CATALOG_SIGNING_KEY': self.production_pem().read_text(),
-                       'OPEN_SHOREBIRD_ARTIFACT_CATALOG_TRUST': str(trust)}
-        # Without the release root, a hardened catalog is refused here.
-        refused = self.run_script(environment)
-        self.assertNotEqual(refused.returncode, 0)
-        self.assertIn('OPEN_SHOREBIRD_RELEASE_TRUST', refused.stderr)
-        result = self.run_script({**environment,
-                                  'OPEN_SHOREBIRD_RELEASE_TRUST': json.dumps(bundle),
-                                  'OPEN_SHOREBIRD_RELEASE_ROOT': base64.b64encode(pin).decode()})
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn('verified (production)', result.stdout)
-        self.assertNotIn('DEVELOPMENT-ONLY', result.stdout + result.stderr)
-        catalog, signature = self.catalog_files()
-        parsed, usage = ac.verify_catalog(catalog.read_bytes(), signature.read_bytes(), production_trust(),
-                                          profile='hardened', engine_revision=ENGINE,
-                                          release_trust=verified_release_trust())
-        self.assertEqual((parsed['security_profile'], usage), ('hardened', 'production'))
-
-    @unittest.skipUnless(openssl_ed25519(), 'openssl without Ed25519 support')
-    def test_hardened_diversified_catalog_needs_the_profile_id(self):
-        trust = self.tmp / 'trust.json'
-        trust.write_bytes(canonical_json(production_trust()))
-        bundle, pin = release_trust_for()
-        environment = {'OPEN_SHOREBIRD_ARTIFACT_CATALOG_SIGNING_KEY': self.production_pem().read_text(),
-                       'OPEN_SHOREBIRD_ARTIFACT_CATALOG_TRUST': str(trust),
-                       'OPEN_SHOREBIRD_ARTIFACT_CATALOG_PROFILE': 'hardened-diversified',
-                       'OPEN_SHOREBIRD_RELEASE_TRUST': json.dumps(bundle),
-                       'OPEN_SHOREBIRD_RELEASE_ROOT': base64.b64encode(pin).decode()}
-        refused = self.run_script(environment)
-        self.assertEqual(refused.returncode, 64)
-        self.assertIn('OPEN_SHOREBIRD_DIVERSIFICATION_PROFILE_ID', refused.stderr)
-        self.assertFalse(self.catalog_files()[0].exists())
-        profile_id = 'sha256:' + '3' * 64
-        result = self.run_script({**environment, 'OPEN_SHOREBIRD_DIVERSIFICATION_PROFILE_ID': profile_id})
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn('verified (production)', result.stdout)
-        catalog, signature = self.catalog_files()
-        parsed, _ = ac.verify_catalog(catalog.read_bytes(), signature.read_bytes(), production_trust(),
-                                      profile='hardened-diversified', diversification_profile_id=profile_id,
-                                      engine_revision=ENGINE, release_trust=verified_release_trust())
-        self.assertEqual((parsed['contract_version'], parsed['diversification_profile_id']), (3, profile_id))
-        self.assertEqual(parsed['toolchain_id'],
-                         ac.toolchain_id_from_checkout(ac.ROOT, 'hardened-diversified', profile_id))
-
-    def test_hardened_catalog_without_the_secret_is_refused(self):
-        result = self.run_script({'OPEN_SHOREBIRD_ARTIFACT_CATALOG_PROFILE': 'hardened'})
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn('needs the production key', result.stderr)
-        self.assertFalse(self.catalog_files()[0].exists())
-
-    @unittest.skipUnless(openssl_ed25519(), 'openssl without Ed25519 support')
-    def test_secret_key_not_pinned_in_the_trust_store_fails(self):
-        bundle, pin = release_trust_for()
-        result = self.run_script({'OPEN_SHOREBIRD_ARTIFACT_CATALOG_SIGNING_KEY': self.production_pem().read_text(),
-                                  'OPEN_SHOREBIRD_RELEASE_TRUST': json.dumps(bundle),
-                                  'OPEN_SHOREBIRD_RELEASE_ROOT': base64.b64encode(pin).decode()})
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn('does not verify', result.stderr)
+    def test_legacy_mirror_does_not_sign_relabelled_inputs(self):
+        for environment in ({'OPEN_SHOREBIRD_ARTIFACT_CATALOG_SIGNING_KEY': self.production_pem().read_text()},
+                            {'OPEN_SHOREBIRD_ARTIFACT_CATALOG_PROFILE': 'hardened'},
+                            {'OPEN_SHOREBIRD_ARTIFACT_CATALOG_PROFILE': 'hardened-diversified',
+                             'OPEN_SHOREBIRD_DIVERSIFICATION_PROFILE_ID': 'sha256:' + '3' * 64}):
+            with self.subTest(environment_keys=set(environment)):
+                result = self.run_script(environment)
+                self.assertEqual(result.returncode, 64)
+                self.assertIn('lack authenticated producer records', result.stderr)
+                self.assertFalse(self.catalog_files()[0].exists())
 
     def test_missing_custom_artifact_fails(self):
         (self.mirror / 'shorebird' / self.overrides[1].replace('$engine', ENGINE)).unlink()

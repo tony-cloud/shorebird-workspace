@@ -372,6 +372,7 @@ required_files = %w[
   docs/schemas/security-policy.v3.schema.json
   docs/schemas/build-identity.v3.schema.json
   docs/schemas/artifact-catalog.v3.schema.json
+  docs/schemas/artifact-catalog.v4.schema.json
   docs/schemas/build-manifest.v3.schema.json
   docs/schemas/release-record.v3.schema.json
   docs/schemas/examples/security-policy.v3.hardened-diversified.json
@@ -1864,7 +1865,6 @@ required_jobs = %w[
   windows-engine
   android-host-tools
   artifact-mirror
-  publish-sdk-release
   linux-runtime-smoke
   android-runtime-smoke
 ]
@@ -2673,7 +2673,6 @@ assert!(macos_validator.include?('"X64"') && macos_validator.include?('"Arm64"')
     assert!(Array(jobs.fetch(consumer)['needs']).include?(gate), "#{consumer} must wait for #{gate}")
   end
 end
-assert!(Array(jobs.fetch('publish-sdk-release')['needs']).include?('artifact-mirror'), 'publication must remain gated by the artifact mirror and therefore the macOS tests')
 {
   'custom-dart-sdk' => 'x64',
   'custom-dart-sdk-macos' => 'arm64',
@@ -2746,49 +2745,18 @@ release_sdk_assets.each do |job_name, asset_name|
     "#{job_name} must package, smoke-test, checksum, and upload updater-compatible #{asset_name}"
   )
 end
-publish_release = jobs.fetch('publish-sdk-release')
-publish_release_condition = publish_release.fetch('if', '').to_s
-publish_release_runs = job_runs(publish_release).join("\n")
-assert!(
-  Array(publish_release.fetch('needs', [])).include?('artifact-mirror') &&
-    publish_release_condition.include?("github.event_name == 'push'") &&
-    publish_release_condition.include?('github.event.repository.default_branch') &&
-    publish_release.dig('permissions', 'contents').to_s == 'write' &&
-    publish_release_runs.include?('gh release create') &&
-    publish_release_runs.include?('dart-sdk-linux-x64.zip') &&
-    publish_release_runs.include?('dart-sdk-darwin-arm64.zip'),
-  'SDK release job must publish updater-compatible assets only after native artifact assembly'
-)
-# P2: Dart SDK releases are immutable. Every tested SDK set gets a fresh tag that
-# is never overwritten or marked latest, downloads are verified against the
-# tested digests at that immutable URL, and the job emits the pins file that the
-# bootstrap verifies against. The mutable "latest" route is gone entirely.
-assert!(
-  publish_release_runs.include?('release_tag="dart-sdk-${engine_revision:0:12}-r${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"') &&
-    publish_release_runs.include?('immutable release $release_tag already exists') &&
-    publish_release_runs.include?('--latest=false') &&
-    !publish_release_runs.match?(/--latest(?!=false)/) &&
-    !publish_release_runs.include?('--clobber') &&
-    !publish_release_runs.include?('gh release upload') &&
-    !publish_release_runs.include?('gh release edit') &&
-    !publish_release_runs.include?('releases/latest') &&
-    publish_release_runs.include?('base_url="https://github.com/${GITHUB_REPOSITORY}/releases/download/${release_tag}"') &&
-    publish_release_runs.include?('test "$actual_digest" = "$expected_digest"') &&
-    publish_release_runs.include?('python3 scripts/dart_sdk_lock.py write-published flutter'),
-  'SDK release job must publish to a fresh immutable tag, never latest/clobber, verify digests at the immutable URL, and emit the Dart SDK pins'
-)
+assert!(!jobs.key?('publish-sdk-release'), 'legacy CI must not publish SDK assets or bootstrap pins')
 artifact_mirror_job = jobs.fetch('artifact-mirror')
 artifact_mirror_runs = job_runs(artifact_mirror_job).join("\n")
 assemble_mirror_step = artifact_mirror_job.fetch('steps').find { |step| step['name'] == 'Assemble mirror' }
 assert!(
   assemble_mirror_step &&
-    assemble_mirror_step.dig('env', 'OPEN_SHOREBIRD_ARTIFACT_CATALOG_SIGNING_KEY').to_s == '${{ secrets.OPEN_SHOREBIRD_ARTIFACT_CATALOG_SIGNING_KEY }}' &&
-    assemble_mirror_step.dig('env', 'OPEN_SHOREBIRD_RELEASE_TRUST').to_s == '${{ vars.OPEN_SHOREBIRD_RELEASE_TRUST }}' &&
-    assemble_mirror_step.dig('env', 'OPEN_SHOREBIRD_RELEASE_ROOT').to_s == '${{ vars.OPEN_SHOREBIRD_RELEASE_ROOT }}' &&
+    assemble_mirror_step.dig('env', 'OPEN_SHOREBIRD_ARTIFACT_CATALOG_PROFILE') == 'legacy' &&
+    %w[OPEN_SHOREBIRD_ARTIFACT_CATALOG_SIGNING_KEY OPEN_SHOREBIRD_RELEASE_TRUST OPEN_SHOREBIRD_RELEASE_ROOT].none? { |key| assemble_mirror_step.dig('env', key) } &&
     artifact_mirror_runs.include?('./scripts/publish_artifact_catalog.sh') &&
     artifact_mirror_runs.index('./scripts/publish_artifact_catalog.sh') < artifact_mirror_runs.index('tar -C artifacts -czf open-shorebird-artifact-mirror.tar.gz') &&
     artifact_mirror_runs.include?('python3 scripts/artifact_catalog.py verify'),
-  'artifact-mirror must sign the artifact catalog (production key from the CI secret, authorized by the release root from repository variables) before packaging and verify it after extraction'
+  'artifact-mirror must use only the development signer before packaging and verify the catalog after extraction'
 )
 # Contract v2 (P4): no CI step may compile a bare build-manifest key list or
 # hand a release root or signing key to a build through a hardcoded value.
@@ -2837,6 +2805,7 @@ source_check_runs = job_runs(jobs.fetch('source-checks')).join("\n")
 [
   'bash -n flutter/bin/internal/shorebird_dart_sdk.sh',
   'python3 scripts/test_artifact_catalog.py -v',
+  'python3 scripts/test_artifact_producer.py -v',
   'python3 scripts/dart_sdk_lock.py check flutter',
   'python3 scripts/artifact_catalog.py check-trust',
   './scripts/test_dart_sdk_bootstrap.sh',
@@ -3918,9 +3887,34 @@ end
 assert!(run_text_by_job.fetch('cli-artifacts').include?('test/general.shard/shorebird/shorebird_release_artifact_test.dart'),
   'cli-artifacts must run the P6 final-artifact re-verification tests on every host')
 publish_catalog = read_repo_file(repo_root, 'scripts/publish_artifact_catalog.sh')
-assert!(publish_catalog.include?('hardened-diversified) ;;') && publish_catalog.include?('OPEN_SHOREBIRD_DIVERSIFICATION_PROFILE_ID') &&
-  publish_catalog.include?('--diversification-profile-id "$OPEN_SHOREBIRD_DIVERSIFICATION_PROFILE_ID"'),
-  'publish_artifact_catalog.sh must produce the v3 catalog of a hardened-diversified toolchain')
+assert!(publish_catalog.include?('${OPEN_SHOREBIRD_ARTIFACT_CATALOG_PROFILE:-legacy}" != legacy') &&
+  publish_catalog.include?('legacy mirror inputs lack authenticated producer records') &&
+  publish_catalog.include?('artifact-catalog-signing-key.DEVELOPMENT-ONLY.pem'),
+  'publish_artifact_catalog.sh must restrict engine-keyed mirror catalogs to development')
+
+hardened_path = File.join(repo_root, '.github/workflows/hardened-artifact-producers.yml')
+hardened = YAML.load_file(hardened_path)
+hardened_jobs = hardened.fetch('jobs')
+hardened_builds = matrix_entries(hardened_jobs.fetch('builders'))
+assert!(hardened_jobs.keys.sort == %w[bootstrap-tooling builders macos-composition] &&
+  (hardened['on'] || hardened[true]).keys == ['workflow_call'] &&
+  hardened.dig('permissions', 'contents') == 'read' &&
+  hardened.dig('permissions', 'attestations') == 'write' && hardened.dig('permissions', 'id-token') == 'write',
+  'authenticated producer workflow must run only through the release caller and grant attestations but no publication authority')
+assert!(hardened_builds.select { |entry| entry['family'] == 'native' }.map { |entry| entry['host'] }.sort ==
+  %w[darwin-arm64 darwin-x64 linux-arm64 linux-x64 windows-arm64 windows-x64] &&
+  hardened_builds.select { |entry| entry['family'] == 'android' }.map { |entry| entry['host'] }.sort ==
+  %w[darwin-x64 linux-x64 windows-x64],
+  'native SDK matrix and Android snapshotter matrix must describe their distinct host coverage')
+hardened_jobs.each do |name, job|
+  assert!(job.fetch('steps').any? { |step| step['uses'].to_s.start_with?('actions/attest-build-provenance@') } &&
+    job.fetch('steps').any? { |step| step['uses'].to_s.start_with?('actions/upload-artifact@') },
+    "#{name} must attest and retain its measured records")
+end
+assert!(job_runs(hardened_jobs.fetch('builders')).join("\n").include?('scripts/build_hardened_artifact_inputs.py') &&
+  job_runs(hardened_jobs.fetch('macos-composition')).join("\n").include?('gh attestation verify') &&
+  job_runs(hardened_jobs.fetch('bootstrap-tooling')).join("\n").include?('scripts/toolchain_bootstrap_bundles.py'),
+  'hardened producer workflow must build real inputs and verify cross-job evidence')
 
 puts "workflow yaml ok: #{workflow_path}"
 puts "workflow run blocks ok: #{scripts.length} checked"

@@ -417,27 +417,13 @@ Before writing the checksum, each SDK job extracts the archive, verifies
 `manifest.json`, `args.gn`, `gen_snapshot`, `dartaotruntime`, and
 `dart-sdk/bin/dart`, then runs the extracted `dart --version`.
 
-The same jobs package updater-compatible `dart-sdk-linux-x64.zip`,
-`dart-sdk-darwin-arm64.zip`, `dart-sdk-darwin-x64.zip`, and
-`dart-sdk-windows-x64.zip` files with checksum sidecars. Windows executable
-names include `.exe`; `verify_dart_tool_sdk.sh` accepts the native tool SDK name. After
-`artifact-mirror` proves every supported native producer succeeded,
-`publish-sdk-release` creates a new immutable GitHub Release tag,
-`dart-sdk-<engine12>-r<run_id>-<attempt>`. It never overwrites assets and never
-marks the release latest. It verifies every asset downloaded from that tag
-against its tested digest, then uploads the generated `shorebird_dart_sdk.pins`
-(with a sidecar) and shows it in the step summary. Committing it to
-`flutter/bin/internal/` publishes the SDK to the bootstrap.
-
-`artifact-mirror` writes and signs
-`shorebird/<engine>/artifact-catalog.v1.json` (+ `.sig`) with
-`scripts/publish_artifact_catalog.sh`. When the secret
-`OPEN_SHOREBIRD_ARTIFACT_CATALOG_SIGNING_KEY` is set, the catalog is
-production-signed and hardened. Otherwise it is signed with the
-DEVELOPMENT-ONLY key and gets a warning annotation. See
-`docs/HARDENING_CONTRACTS.md` §8. `scripts/provision_release_keys.sh` creates
-and sets this secret together with the release-trust variables and the server
-update key in the required order (`docs/RELEASE_KEYS.md`).
+The SDK jobs also package six host-specific `dart-sdk-<host>.zip` files with
+checksum sidecars for the development mirror. Windows executable names include
+`.exe`. `artifact-mirror` assembles the engine-keyed development mirror and
+signs its v1 catalog with the development key. It carries no production catalog
+signing authority and produces no SDK release or hardened bootstrap pins.
+Prepare hardened distributions from separately attested producer outputs using
+the [artifact producer procedure](HARDENING_ARTIFACT_PRODUCER.md).
 
 Apple engines run on separate runners so iOS outputs do not exhaust the disk before the macOS build.
 

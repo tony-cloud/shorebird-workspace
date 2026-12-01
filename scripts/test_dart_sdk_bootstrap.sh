@@ -78,7 +78,8 @@ new_root() {
   local root="$WORK/flutter-$1"
   rm -rf "$root"
   mkdir -p "$root/bin/internal" "$root/bin/cache"
-  cp "$ROOT/flutter/bin/internal/update_dart_sdk.sh" "$ROOT/flutter/bin/internal/shorebird_dart_sdk.sh" "$root/bin/internal/"
+  cp "$ROOT/flutter/bin/internal/update_dart_sdk.sh" "$ROOT/flutter/bin/internal/shorebird_dart_sdk.sh" \
+    "$ROOT/flutter/bin/internal/shorebird_bootstrap.sh" "$root/bin/internal/"
   printf 'vars = {\n  "dart_sdk_revision": "%s",\n}\n' "$DART" > "$root/DEPS"
   echo "$ENGINE" > "$root/bin/cache/engine.stamp"
   echo "" > "$root/bin/cache/engine.realm"

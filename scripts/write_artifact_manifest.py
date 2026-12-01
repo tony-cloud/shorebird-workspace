@@ -16,6 +16,9 @@ import argparse
 from pathlib import Path
 import sys
 
+from artifact_routes import (BOOTSTRAP_PACKAGES, BOOTSTRAP_SOURCES, ENGINE_PREFIX, HOSTS,
+                             MAVEN_EXTENSIONS, MAVEN_MODULES, maven_route)
+
 
 DEFAULT_ARTIFACT_OVERRIDES = (
     *(f"flutter_infra_release/flutter/$engine/dart-sdk-{host}.zip"
@@ -44,6 +47,19 @@ DEFAULT_ARTIFACT_OVERRIDES = (
       for extension in ("jar", "pom", "maven-metadata.xml")
       for checksum in ("", ".sha1")),
 )
+
+
+def hardened_routes() -> tuple[str, ...]:
+    """Required custom routes for the six-host distribution."""
+    return (
+        *(route for route in DEFAULT_ARTIFACT_OVERRIDES if route.startswith(ENGINE_PREFIX)),
+        *(ENGINE_PREFIX + f'{host}/artifacts.zip' for host in HOSTS),
+        ENGINE_PREFIX + 'flutter_patched_sdk.zip',
+        BOOTSTRAP_SOURCES,
+        BOOTSTRAP_PACKAGES,
+        *(f'tools/patch-{host}.zip' for host in HOSTS),
+        *(maven_route(module, ext, custom=True) for module in MAVEN_MODULES for ext in MAVEN_EXTENSIONS),
+    )
 
 
 def parse_args() -> argparse.Namespace:

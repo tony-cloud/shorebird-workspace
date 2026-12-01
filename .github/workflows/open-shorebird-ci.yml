@@ -226,6 +226,7 @@ jobs:
           python3 scripts/test_hardening_contracts.py -v
           python3 -m py_compile scripts/artifact_catalog.py scripts/dart_sdk_lock.py scripts/test_artifact_catalog.py
           python3 scripts/test_artifact_catalog.py -v
+          python3 scripts/test_artifact_producer.py -v
           python3 scripts/dart_sdk_lock.py check flutter
           python3 -m py_compile scripts/hardened_toolchain.py scripts/test_hardened_toolchain.py scripts/hardened_lifecycle.py scripts/test_hardened_lifecycle.py
           python3 scripts/test_hardened_toolchain.py -v
@@ -373,6 +374,10 @@ jobs:
         with:
           python-version: '3.13'
           architecture: ${{ matrix.artifact_arch }}
+
+      - name: Test managed installer ACLs on native Windows
+        if: ${{ matrix.artifact_os == 'windows' }}
+        run: python scripts/test_install_toolchain_windows.py -v
 
       - name: Set up Rust
         uses: dtolnay/rust-toolchain@stable
@@ -6393,7 +6398,7 @@ jobs:
           if-no-files-found: error
 
   artifact-mirror:
-    name: Assemble publishable artifact mirror
+    name: Assemble legacy development artifact mirror
     needs:
       - source-checks
       - cli-artifacts
@@ -6560,12 +6565,8 @@ jobs:
 
       - name: Assemble mirror
         env:
-          OPEN_SHOREBIRD_ARTIFACT_CATALOG_SIGNING_KEY: ${{ secrets.OPEN_SHOREBIRD_ARTIFACT_CATALOG_SIGNING_KEY }}
+          OPEN_SHOREBIRD_ARTIFACT_CATALOG_PROFILE: legacy
           OPEN_SHOREBIRD_ARTIFACT_STORE_URL: ${{ vars.OPEN_SHOREBIRD_ARTIFACT_STORE_URL }}
-          # Contract v2 (HARDENING_CONTRACTS.md section 10): a hardened catalog
-          # signer must also be the release root's artifact-catalog delegate.
-          OPEN_SHOREBIRD_RELEASE_TRUST: ${{ vars.OPEN_SHOREBIRD_RELEASE_TRUST }}
-          OPEN_SHOREBIRD_RELEASE_ROOT: ${{ vars.OPEN_SHOREBIRD_RELEASE_ROOT }}
         run: |
           set -euo pipefail
           rm -rf artifacts/open-shorebird-artifact-mirror
@@ -6603,9 +6604,8 @@ jobs:
           ./scripts/assemble_artifact_mirror.sh \
             mirror-input \
             artifacts/open-shorebird-artifact-mirror
-          # Signed artifact catalog (HARDENING_CONTRACTS.md section 8): the
-          # production key comes from the CI secret; without it the catalog is
-          # DEVELOPMENT-signed with a warning and serves legacy clients only.
+          # Legacy CI outputs use the development catalog. Hardened staging
+          # starts from separately attested outputs of pinned producer jobs.
           ./scripts/publish_artifact_catalog.sh \
             artifacts/open-shorebird-artifact-mirror \
             "$engine_revision" \
@@ -6717,149 +6717,6 @@ jobs:
           path: |
             open-shorebird-release-manifest.json
             open-shorebird-release-manifest.json.sha256
-          if-no-files-found: error
-
-  publish-sdk-release:
-    name: Publish tested Dart SDK release
-    needs: [source-checks, artifact-mirror]
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    if: ${{ github.event_name == 'push' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
-    permissions:
-      contents: write
-    env:
-      GH_TOKEN: ${{ github.token }}
-    steps:
-      - name: Checkout workspace
-        uses: actions/checkout@v4
-
-      - name: Download Linux Dart SDK release asset
-        uses: actions/download-artifact@v4
-        with:
-          name: custom-dart-sdk-linux-x64
-          path: downloaded-artifacts/custom-dart-sdk-linux-x64
-
-      - name: Download macOS Dart SDK release asset
-        uses: actions/download-artifact@v4
-        with:
-          name: custom-dart-sdk-macos-arm64
-          path: downloaded-artifacts/custom-dart-sdk-macos-arm64
-
-      - name: Download custom-dart-sdk-macos-x64
-        uses: actions/download-artifact@v4
-        with:
-          name: custom-dart-sdk-macos-x64
-          path: downloaded-artifacts/custom-dart-sdk-macos-x64
-
-      - name: Download Windows Dart SDK release asset
-        uses: actions/download-artifact@v4
-        with:
-          name: custom-dart-sdk-windows-x64
-          path: downloaded-artifacts/custom-dart-sdk-windows-x64
-
-      - name: Download custom-dart-sdk-linux-arm64
-        uses: actions/download-artifact@v4
-        with:
-          name: custom-dart-sdk-linux-arm64
-          path: downloaded-artifacts/custom-dart-sdk-linux-arm64
-
-      - name: Download custom-dart-sdk-windows-arm64
-        uses: actions/download-artifact@v4
-        with:
-          name: custom-dart-sdk-windows-arm64
-          path: downloaded-artifacts/custom-dart-sdk-windows-arm64
-
-      - name: Verify release assets
-        run: |
-          set -euo pipefail
-          mkdir -p release-assets
-          for asset in \
-            dart-sdk-linux-arm64.zip \
-            dart-sdk-linux-x64.zip \
-            dart-sdk-darwin-arm64.zip \
-            dart-sdk-darwin-x64.zip \
-            dart-sdk-windows-arm64.zip \
-            dart-sdk-windows-x64.zip; do
-            source_path="$(find downloaded-artifacts -type f -name "$asset" -print -quit)"
-            sidecar_path="$(find downloaded-artifacts -type f -name "$asset.sha256" -print -quit)"
-            test -n "$source_path"
-            test -n "$sidecar_path"
-            expected_digest="$(cut -d ' ' -f 1 "$sidecar_path")"
-            actual_digest="$(sha256sum "$source_path" | cut -d ' ' -f 1)"
-            test "$actual_digest" = "$expected_digest"
-            unzip -tq "$source_path"
-            cp "$source_path" "release-assets/$asset"
-            cp "$sidecar_path" "release-assets/$asset.sha256"
-          done
-
-      - name: Publish immutable Dart SDK release
-        run: |
-          set -euo pipefail
-          # Each tested SDK set gets its own immutable tag: assets are never
-          # replaced or clobbered and the release is never marked latest, so
-          # a URL plus the digest pinned in flutter/bin/internal/shorebird_dart_sdk.pins
-          # always names the same bytes.
-          git submodule update --init --depth 1 flutter
-          engine_revision="$(tr -d '[:space:]' < flutter/bin/internal/engine.version)"
-          release_version="$(tr -d '[:space:]' < VERSION)"
-          test -n "$release_version"
-          release_tag="dart-sdk-${engine_revision:0:12}-r${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
-          release_title="Open Shorebird $release_version Dart SDK (engine ${engine_revision:0:12}, run ${GITHUB_RUN_ID})"
-          release_notes="Custom Dart SDK for engine ${engine_revision}, tested by Open Shorebird CI run ${GITHUB_RUN_ID} for commit ${GITHUB_SHA}. Immutable: pin these assets by digest in flutter/bin/internal/shorebird_dart_sdk.pins (see the shorebird_dart_sdk.pins workflow artifact)."
-          if gh release view "$release_tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            echo "error: immutable release $release_tag already exists" >&2
-            exit 1
-          fi
-          gh release create "$release_tag" release-assets/* \
-            --repo "$GITHUB_REPOSITORY" \
-            --target "$GITHUB_SHA" \
-            --title "$release_title" \
-            --notes "$release_notes" \
-            --latest=false
-          echo "release_tag=$release_tag" >> "$GITHUB_ENV"
-
-      - name: Verify immutable release downloads
-        run: |
-          set -euo pipefail
-          test -n "${release_tag:-}"
-          base_url="https://github.com/${GITHUB_REPOSITORY}/releases/download/${release_tag}"
-          download_dir="$(mktemp -d)"
-          for asset in \
-            dart-sdk-linux-arm64.zip \
-            dart-sdk-linux-x64.zip \
-            dart-sdk-darwin-arm64.zip \
-            dart-sdk-darwin-x64.zip \
-            dart-sdk-windows-arm64.zip \
-            dart-sdk-windows-x64.zip; do
-            curl -fL --retry 5 --retry-all-errors \
-              "$base_url/$asset" \
-              -o "$download_dir/$asset"
-            expected_digest="$(cut -d ' ' -f 1 "release-assets/$asset.sha256")"
-            actual_digest="$(sha256sum "$download_dir/$asset" | cut -d ' ' -f 1)"
-            test "$actual_digest" = "$expected_digest"
-          done
-          python3 scripts/dart_sdk_lock.py write-published flutter \
-            --base-url "$base_url" \
-            --assets-dir "$download_dir" \
-            --output shorebird_dart_sdk.pins
-          ./scripts/write_sha256.sh shorebird_dart_sdk.pins
-          {
-            echo '### Dart SDK pins'
-            echo
-            echo "Commit this as \`flutter/bin/internal/shorebird_dart_sdk.pins\` to make the bootstrap fetch the verified release ${release_tag}:"
-            echo
-            echo '```'
-            cat shorebird_dart_sdk.pins
-            echo '```'
-          } >> "$GITHUB_STEP_SUMMARY"
-
-      - name: Upload Dart SDK pins
-        uses: actions/upload-artifact@v4
-        with:
-          name: shorebird_dart_sdk.pins
-          path: |
-            shorebird_dart_sdk.pins
-            shorebird_dart_sdk.pins.sha256
           if-no-files-found: error
 
   linux-runtime-smoke:

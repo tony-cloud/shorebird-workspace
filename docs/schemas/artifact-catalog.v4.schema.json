@@ -1,0 +1,233 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/tony-cloud/shorebird-workspace/docs/schemas/artifact-catalog.v4.schema.json",
+  "title": "Open Shorebird artifact catalog, contract v4",
+  "description": "Maps official-compatible and immutable toolchain routes to host-aware authenticated bytes. Catalog v4 supports both hardened profiles and pins the member index of each custom ZIP. See docs/HARDENING_P2_IMPLEMENTATION.md.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "contract_version",
+    "toolchain_id",
+    "security_profile",
+    "diversification_profile_id",
+    "engine_revision",
+    "upstream_engine_revision",
+    "origins",
+    "artifacts"
+  ],
+  "properties": {
+    "schema": {
+      "const": "open-shorebird.artifact-catalog"
+    },
+    "contract_version": {
+      "const": 4
+    },
+    "toolchain_id": {
+      "type": "string",
+      "pattern": "^sha256:[0-9a-f]{64}$"
+    },
+    "security_profile": {
+      "enum": [
+        "hardened",
+        "hardened-diversified"
+      ]
+    },
+    "diversification_profile_id": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "pattern": "^sha256:[0-9a-f]{64}$"
+    },
+    "engine_revision": {
+      "$ref": "#/$defs/revision"
+    },
+    "upstream_engine_revision": {
+      "$ref": "#/$defs/revision"
+    },
+    "origins": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "flutter-official",
+        "project-artifacts"
+      ],
+      "properties": {
+        "flutter-official": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "class",
+            "base_url"
+          ],
+          "properties": {
+            "class": {
+              "const": "official"
+            },
+            "base_url": {
+              "type": "string",
+              "pattern": "^https://[^\\s?#]+[^/\\s?#]$"
+            }
+          }
+        },
+        "project-artifacts": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "class",
+            "base_url"
+          ],
+          "properties": {
+            "class": {
+              "const": "custom-project"
+            },
+            "base_url": {
+              "type": "string",
+              "pattern": "^https://[^\\s?#]+[^/\\s?#]$"
+            }
+          }
+        }
+      }
+    },
+    "artifacts": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "path",
+          "origin",
+          "class",
+          "revision",
+          "platform",
+          "sha256",
+          "size",
+          "required",
+          "host",
+          "members"
+        ],
+        "properties": {
+          "path": {
+            "type": "string",
+            "pattern": "^(?:flutter_infra_release/flutter/\\$engine/|download\\.flutter\\.io/io/flutter/|tools/)[^\\s]+$"
+          },
+          "origin": {
+            "enum": [
+              "flutter-official",
+              "project-artifacts"
+            ]
+          },
+          "class": {
+            "enum": [
+              "official-unchanged",
+              "custom-toolchain"
+            ]
+          },
+          "revision": {
+            "$ref": "#/$defs/revision"
+          },
+          "platform": {
+            "enum": [
+              "any",
+              "android-arm",
+              "android-arm64",
+              "android-x64",
+              "ios-arm64",
+              "darwin-arm64",
+              "darwin-x64",
+              "linux-arm64",
+              "linux-x64",
+              "windows-arm64",
+              "windows-x64"
+            ]
+          },
+          "sha256": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$"
+          },
+          "size": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "required": {
+            "type": "boolean"
+          },
+          "host": {
+            "enum": [
+              "any",
+              "darwin-arm64",
+              "darwin-x64",
+              "linux-arm64",
+              "linux-x64",
+              "windows-arm64",
+              "windows-x64"
+            ]
+          },
+          "members": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "additionalProperties": false,
+            "required": [
+              "sha256",
+              "size"
+            ],
+            "properties": {
+              "sha256": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{64}$"
+              },
+              "size": {
+                "type": "integer",
+                "minimum": 1
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "revision": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{40}$"
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "security_profile": {
+            "const": "hardened"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "diversification_profile_id": {
+            "type": "null"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "security_profile": {
+            "const": "hardened-diversified"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "diversification_profile_id": {
+            "type": "string"
+          }
+        }
+      }
+    }
+  ]
+}

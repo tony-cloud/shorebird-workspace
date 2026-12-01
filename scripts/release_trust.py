@@ -266,11 +266,13 @@ def validate_payload(document: Any, kind: str) -> list[str]:
 
 
 class VerifiedTrust:
-    def __init__(self, root: dict, root_payload: bytes, delegations: dict, delegations_payload: bytes):
+    def __init__(self, root: dict, root_payload: bytes, delegations: dict, delegations_payload: bytes,
+                 chain_root_key_ids: set[str]):
         self.root = root
         self.root_payload = root_payload
         self.delegations = delegations
         self.delegations_payload = delegations_payload
+        self.chain_root_key_ids = frozenset(chain_root_key_ids)
 
     @property
     def root_key_ids(self) -> set[str]:
@@ -319,6 +321,7 @@ def verify_bundle(bundle: Any, pinned_root: bytes, min_delegations_version: int 
         except CatalogError as error:
             raise TrustError('trust_malformed', str(error)) from None
     root = parse_payload(pinned_root, 'release-root')
+    chain_root_key_ids = {key['key_id'] for key in root['keys']}
     root_payload = pinned_root
     schema = _schema('release-trust.v2.schema.json')
     errors = schema_errors(bundle, schema, schema)
@@ -329,6 +332,7 @@ def verify_bundle(bundle: Any, pinned_root: bytes, min_delegations_version: int 
     for index, item in enumerate(bundle['root_chain']):
         payload, signatures = open_envelope(item, f'root_chain[{index}]')
         candidate = parse_payload(payload, 'release-root')
+        chain_root_key_ids.update(key['key_id'] for key in candidate['keys'])
         if candidate['version'] <= root['version']:
             continue
         if candidate['version'] != root['version'] + 1:
@@ -356,7 +360,7 @@ def verify_bundle(bundle: Any, pinned_root: bytes, min_delegations_version: int 
         for entry in delegations['roles'][role]:
             if entry['key_id'] in root_ids:
                 raise TrustError('trust_malformed', f'{entry["key_id"]} is both a root key and a {role} key')
-    trust = VerifiedTrust(root, root_payload, delegations, payload)
+    trust = VerifiedTrust(root, root_payload, delegations, payload, chain_root_key_ids)
     if at is not None:
         moment = parse_time(at)
         if moment >= parse_time(root['expires_at']):
@@ -365,8 +369,7 @@ def verify_bundle(bundle: Any, pinned_root: bytes, min_delegations_version: int 
             raise TrustError('trust_expired', f'delegations version {delegations["version"]} are valid from '
                                               f'{delegations["issued_at"]} until {delegations["expires_at"]}')
     if production:
-        development = development_root_key_ids() & (root_ids | {k['key_id'] for k in
-                                                                 parse_payload(pinned_root, 'release-root')['keys']})
+        development = development_root_key_ids() & chain_root_key_ids
         if development:
             raise TrustError('trust_development', 'the root contains a DEVELOPMENT-ONLY key; '
                                                   'production releases need an operator-held root')

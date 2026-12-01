@@ -35,6 +35,7 @@ function New-Root([string]$name) {
     New-Item -ItemType Directory -Force (Join-Path $root 'bin/internal'), (Join-Path $root 'bin/cache') | Out-Null
     Copy-Item (Join-Path $FlutterSource 'bin/internal/update_dart_sdk.ps1') (Join-Path $root 'bin/internal/')
     Copy-Item (Join-Path $FlutterSource 'bin/internal/shorebird_dart_sdk.ps1') (Join-Path $root 'bin/internal/')
+    Copy-Item (Join-Path $FlutterSource 'bin/internal/shorebird_bootstrap.ps1') (Join-Path $root 'bin/internal/')
     Set-Content (Join-Path $root 'DEPS') "vars = {`n  `"dart_sdk_revision`": `"$Dart`",`n}"
     Set-Content (Join-Path $root 'bin/cache/engine.stamp') $Engine
     Set-Content (Join-Path $root 'bin/cache/engine.realm') ''

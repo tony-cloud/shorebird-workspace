@@ -232,9 +232,11 @@ def parse_args_gn(text: str) -> dict:
     values: dict[str, str] = {}
     key = None
     for line in lines:
-        match = re.match(r'^([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)$', line)
+        match = re.match(r'^\s*([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)$', line)
         if match:
             key = match.group(1)
+            if key in values:
+                raise ToolchainError(f'args.gn sets {key} more than once')
             values[key] = match.group(2).strip()
         elif key is not None and line.strip():
             values[key] = (values[key] + ' ' + line.strip()).strip()
@@ -250,6 +252,11 @@ def verify_args(description: dict, args_gn: str, interpreter: bool) -> list[str]
     for key, value in expected.items():
         if actual.get(key) != _gn_value(value):
             problems.append(f'{key} is {actual.get(key)!r}, expected {_gn_value(value)!r}')
+    if expected:
+        for key, baseline in (('shorebird_security_development_exceptions', 'false'),
+                              ('dart_bytecode_profile', '""')):
+            if key not in expected and actual.get(key, baseline) != baseline:
+                problems.append(f'{key} is {actual[key]!r}, expected {baseline!r}')
     if not expected:
         for key in ('shorebird_security_profile', 'dart_bytecode_profile', 'shorebird_release_root'):
             if key in actual and actual[key] not in ('"legacy"', '""'):
