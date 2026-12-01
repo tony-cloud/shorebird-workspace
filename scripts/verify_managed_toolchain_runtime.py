@@ -4,7 +4,8 @@
 Provide a clean bootstrap-packages ZIP, its independently pinned SHA-256 and
 the summary of the source and lock inputs used for its resolution. The local
 workspace must contain the selected committed gitlinks and tool revisions.
-Use a trusted host Gradle executable and a disposable warmed Gradle home.
+Use Python with PyYAML, a trusted host Gradle executable and a disposable
+warmed Gradle home.
 The output directory receives the installed fixture and its runtime receipts.
 """
 
@@ -61,6 +62,12 @@ def put(path, data):
 def digest(path):
     sha256, size = ac._sha256_file(path)
     return {'sha256': sha256, 'size': size}
+
+
+def dart_version_banner(result):
+    streams = [stream.strip() for stream in (result.stdout, result.stderr) if stream.strip()]
+    require(len(streams) == 1, 'Dart version banner must appear in exactly one output stream')
+    return streams[0]
 
 
 class Run:
@@ -184,8 +191,9 @@ def verified_source(args, run):
         for tool, filename in installer.CONFIGS.items():
             packages = json.loads(archive.read(filename))['packages']
             require(len(packages) == graph[f'{tool}_package_count'], f'{tool} package count changed')
-    dart_version = run.command('trusted-input-dart-version', [args.dart_sdk / 'bin/dart', '--version'],
-                               offline=True).stderr.strip()
+    native_version = run.command('trusted-input-dart-version', [args.dart_sdk / 'bin/dart', '--version'],
+                                 offline=True)
+    dart_version = dart_version_banner(native_version)
     require(dart_version == graph['sdk_version'], 'Native Dart version changed since dependency resolution')
     return source, fork, cli_lock, flutter_lock, dart_version
 
@@ -737,7 +745,8 @@ def runtime(args, run, install, catalog, store, independent, state, host):
         dart_version = run.command('public-dart-version', [dart, '--version'],
                                    cwd=workspace, env=offline_env, offline=True)
         installed_dart = json.loads((run.output / 'installation.json').read_text())['dart_version']
-        require(dart_version.stderr.strip() == installed_dart, 'Public Dart did not launch the pinned native VM')
+        require(dart_version_banner(dart_version) == installed_dart,
+                'Public Dart did not launch the pinned native VM')
         cli_version = run.command('public-shorebird-version', [cli, '--version', '--verbose'],
                                   cwd=workspace, env=offline_env, offline=True)
         require(all(value in cli_version.stdout for value in
@@ -753,12 +762,20 @@ def runtime(args, run, install, catalog, store, independent, state, host):
             result = run.command(f'trace-public-{tool}', ['/bin/bash', '-x', entry, '--version'],
                                  cwd=workspace, env=offline_env, offline=True)
             native = install / 'flutter/bin/cache/dart-sdk/bin/dart'
-            require(all(str(install / file) in result.stderr for file in
-                        (helper, f'{internal}/shorebird_bootstrap.sh', f'{internal}/shorebird_sdk_members.pl')),
+            commands = [shlex.split(line.lstrip('+ ')) for line in result.stderr.splitlines()
+                        if re.match(r'^\++ (?:source|perl|exec) ', line)]
+            loaded = {(command, path) for command, path, *_ in commands}
+            helper_spellings = {str(install / helper)}
+            if tool == 'cli':
+                helper_spellings.add(str(install / 'bin/..' / helper))
+            require(any(('source', path) in loaded and Path(path).resolve() == install / helper
+                        for path in helper_spellings)
+                    and ('source', str(install / internal / 'shorebird_bootstrap.sh')) in loaded
+                    and ('perl', str(install / internal / 'shorebird_sdk_members.pl')) in loaded,
                     f'{tool} trace did not load all selected helpers')
-            require(any(' exec ' in line and str(native) in line and str(install / program) in line
-                        and f'--packages={install / installer.CONFIGS[tool]}' in line
-                        for line in result.stderr.splitlines()), f'{tool} did not exec the selected VM and packages')
+            require(any(command == 'exec' and path == str(native) and str(install / program) in args
+                        and f'--packages={install / installer.CONFIGS[tool]}' in args
+                        for command, path, *args in commands), f'{tool} did not exec the selected VM and packages')
         for tool in ('cli', 'flutter'):
             run.command(f'public-dart-{tool}-package-probe', dart_probe(tool, package_probe, tool, install, custom),
                         cwd=workspace, env=offline_env, offline=True)
@@ -905,6 +922,7 @@ def main():
                 'Provide both the prepared native SDK archive and its SHA-256')
         require(bool(args.android_sdk) == bool(args.android_gradle),
                 'Provide both an existing Android SDK and the source-pinned Gradle executable')
+        bundles._locked_packages(args.flutter_lock)
         args.output.mkdir(parents=True)
         host = bundles._sdk_host()
         require(sys.platform in ('darwin', 'linux'), 'Run this fixture on a native POSIX host')
