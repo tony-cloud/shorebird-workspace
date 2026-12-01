@@ -1,0 +1,847 @@
+{
+  "date": "2026-12-02",
+  "record": "P2 authenticated artifact supply, managed installation and resolution",
+  "status": "passed_local_gate",
+  "inputs": {
+    "workspace_base": "b0560648c32973c8e3cc4a316bffc2a72ae424bc",
+    "source": {
+      "workspace": "d5290be874f1f305e2a9ba45b9dd7ee9bc0d1fd3",
+      "dart": "839054e060cdeb1b5ece11d10be9a1f1dfa2c105",
+      "flutter": "179d8be4f59d5e08d721db3b832150845feebf02",
+      "shorebird": "e28d37ae5797853c25f68b711c9e4d67fadd7997",
+      "updater": "93f7fba590657b207084fce524a7c76c9dc89e3b",
+      "depot_tools": "e154c8eda5e63cbe85a765ae9d06e2b7af05139e",
+      "shorebird_server": "7b6187b2a8bbf241bdbe63a6dd6c22494b0b23fe"
+    },
+    "logs_directory": "/private/tmp/shorebird-hardening-20261202",
+    "host": "macOS 26.7.2, Darwin 25.6.0 arm64",
+    "tools": {
+      "dart": "3.14.0-edge.89615fb4377fe0fbb2f2cee972566995fb5f51d8 (macos_arm64)",
+      "python": "3.15.1",
+      "bash": "5.3.20",
+      "powershell": "7.6.1 on Unix",
+      "git": "2.54.0 (Apple Git-157)"
+    },
+    "environment_log": "p2-bootstrap/install/acl-runtime-roles/environment.txt",
+    "source_freeze": "The workspace source revision pins the product source, managed-runtime harness and final source export. The receipt and phase status are recorded separately from those inputs.",
+    "runtime_harness": {
+      "path": "scripts/verify_managed_toolchain_runtime.py",
+      "revision": "d5290be874f1f305e2a9ba45b9dd7ee9bc0d1fd3",
+      "sha256": "4eb568e8d7094aa568b5f2d58c37a5e3202832ebbc66efb8169079b506214d9f",
+      "scope": "Reviewed native launcher and prerequisite assertions, source-pinned Material fonts and the controlled Android archive inputs."
+    }
+  },
+  "producer_and_contract": {
+    "evidence_class": "local source checks and unit tests using controlled artifacts",
+    "trust": "Disposable keys exercise the production-policy verifier. Provenance tests refuse legacy GN output presented as hardened, inconsistent identities, wrong root or signer, expired delegation, changed bytes and mixed catalog/signature pairs.",
+    "tests": [
+      {
+        "command": "python3 scripts/test_artifact_catalog.py -v",
+        "passed": 31,
+        "exit_code": 0,
+        "log": "p2-producer/attested-projection/artifact-catalog.log"
+      },
+      {
+        "command": "python3 scripts/test_artifact_producer.py -v",
+        "passed": 23,
+        "exit_code": 0,
+        "log": "p2-producer/attested-projection/artifact-producer.log"
+      },
+      {
+        "command": "python3 scripts/test_hardening_contracts.py -v",
+        "passed": 28,
+        "skipped": 1,
+        "skip_reason": "Optional jsonschema comparison. The dependency was absent.",
+        "exit_code": 0,
+        "log": "p2-producer/attested-projection/hardening-contracts.log"
+      },
+      {
+        "command": "python3 scripts/test_release_trust.py -v",
+        "passed": 13,
+        "exit_code": 0,
+        "log": "p2-producer/final/test_release_trust.py.log"
+      },
+      {
+        "suite": "Complete locked source and package graphs with native Dart",
+        "passed": 10,
+        "exit_code": 0,
+        "log": "p2-producer/attested-projection/toolchain-bundles-elevated.log",
+        "retry": "The initial host-sandbox invocation exited 71. The authorized native sandbox run passed.",
+        "command": "python3 scripts/test_toolchain_bootstrap_bundles.py -v"
+      },
+      {
+        "suite": "Android Maven packaging smoke",
+        "exit_code": 0,
+        "log": "p2-producer/attested-projection/android-maven.log"
+      }
+    ],
+    "workflow_checks": {
+      "command": "scripts/verify_ci_workflow.sh",
+      "static_workflow_run_blocks_checked": 382,
+      "exit_code": 0,
+      "logs": [
+        "p2-source-pins/verify_ci_workflow.log",
+        "p2-producer/attested-projection/actionlint-final.log"
+      ]
+    },
+    "frozen_source_checks": {
+      "evidence_class": "source-only static verification of the final nested pins before the workspace-only source export correction",
+      "exit_code": 0,
+      "result": "Clean checked worktrees. Workspace gitlinks, Flutter engine and CLI pins, active engine Dart/updater symlinks, and the unpublished v1 SDK lock agreed. Diff checks passed on the workspace, Flutter, Dart, updater and CLI.",
+      "logs": [
+        "p2-source-pins/create-fix/root-head.log",
+        "p2-source-pins/create-fix/final-pin-gate.log",
+        "p2-source-pins/create-fix/dart-sdk-lock.log",
+        "p2-source-pins/create-fix/submodule-status.log",
+        "p2-source-pins/create-fix/root-status.log",
+        "p2-source-pins/create-fix/nested-status.log",
+        "p2-source-pins/verify_open_infrastructure_defaults.log"
+      ],
+      "source_revision": "82b2d7a72bc82ab5ac5ac52dd86392d70b86cbb2"
+    },
+    "root_lock_correction": {
+      "evidence_class": "workspace producer and installer test suites",
+      "source_revision": "d5290be874f1f305e2a9ba45b9dd7ee9bc0d1fd3",
+      "fixture_command": "python3 scripts/generate_p2_fixtures.py --output /private/tmp/p2-lock-closure.pqIxXE/fixtures --managed-install",
+      "environment": "Python 3.15.1 with PyYAML 6.0.4 in a temporary dependency directory for bundle tests",
+      "tests": [
+        {
+          "command": "python3 -m unittest discover -s scripts -p test_artifact_producer.py -v",
+          "passed": 24,
+          "exit_code": 0
+        },
+        {
+          "command": "PYTHONPATH=/private/tmp/p2-lock-closure.pqIxXE/python-deps python3 -m unittest discover -s scripts -p test_toolchain_bootstrap_bundles.py -v",
+          "passed": 10,
+          "skipped": 1,
+          "exit_code": 0,
+          "skip_reason": "The optional real-Dart sandbox could not start inside the execution sandbox."
+        },
+        {
+          "command": "python3 scripts/test_install_toolchain.py /private/tmp/p2-lock-closure.pqIxXE/fixtures",
+          "passed": 12,
+          "skipped": 2,
+          "exit_code": 0,
+          "skip_reason": "Optional cache-writer sandbox and real Dart probes."
+        }
+      ],
+      "retention": "Counts and exit results from the delegated verification report. Its temporary output was removed."
+    }
+  },
+  "managed_install_fixtures": {
+    "evidence_class": "signed cross-platform fixture data, Unix launch fixture and separate macOS OS sandbox and Dart checks",
+    "fixture_manifest": "p2-producer/shared-fixtures-managed-lock-graph/fixtures.json",
+    "fixture_manifest_sha256": "d45094e53c287dbfa1fdc95e7b1b96f219bd8fc16c25ca1771f036634af7e31c",
+    "same_engine_revision": "44a553c3b3c7797c7f0f20961d46a8b17e06444c",
+    "upstream_engine_revision": "cf636b1dfb818dd6a3ff16e390e93b1a036969c8",
+    "profiles": [
+      {
+        "security_profile": "hardened",
+        "toolchain_id": "sha256:152a99ee9e27a11344caca89bafff6309ce8eb0c73d3942a648d9c87c391b7d7",
+        "catalog_sha256": "5d8aaa4be17f6d2c077076a4eca402bb13d6f42f15bc98749f9ed2968b0a137f",
+        "artifacts": [
+          {
+            "path": "download.flutter.io/io/flutter/flutter_embedding_release/1.0.0-sb.$toolchain/flutter_embedding_release-1.0.0-sb.$toolchain.jar",
+            "sha256": "300d8b5a46ea188ca2ba8a2f0c4b9566b403d1670f1acc616330f5553e8cd1b1",
+            "size": 251
+          },
+          {
+            "path": "download.flutter.io/io/flutter/flutter_embedding_release/1.0.0-sb.$toolchain/flutter_embedding_release-1.0.0-sb.$toolchain.pom",
+            "sha256": "581ec509d09d0220c2907650399a47f1481b80b4f21f770bc690505aa0197280",
+            "size": 951
+          },
+          {
+            "path": "flutter_infra_release/flutter/$engine/dart-sdk-darwin-arm64.zip",
+            "sha256": "cf46423d73503ff18b2f61e6cf6f50ca393dd631a932bef22ce3eeeabe65335e",
+            "size": 1466,
+            "member_index_sha256": "fcee11f8bc856af78fdbc411331cde42dca79e3c606d040b8ce0d297d8398658"
+          },
+          {
+            "path": "tools/bootstrap-packages.zip",
+            "sha256": "bc918b1953273492e2b184e7df5198d792f52a7e675ee4c08728a12cf547dc49",
+            "size": 2510,
+            "member_index_sha256": "bdf57ef3c6fe21e8ee9d79c755b0cbee7f4aa14a31e525f068c39df96c3b0b4d"
+          },
+          {
+            "path": "tools/bootstrap-sources.zip",
+            "sha256": "8743e6f5e96f8ca6fcd4b0ebbef9cf8c289e3cc8fa65e5c8c2978800cf4d1c24",
+            "size": 116277,
+            "member_index_sha256": "8f5282b46871c7c88369d27c77a811dc1b4230b4a7b644bd39ee2df108a3c86c"
+          },
+          {
+            "path": "tools/patch-darwin-arm64.zip",
+            "sha256": "a3e756ad6b2ae5be9ca9ad751e73a2a58831df61de81dbe892eec61a25b349c7",
+            "size": 228,
+            "member_index_sha256": "edcc07cce1faf91277936f46b82975eceae18e5129dede64ae6a22b2187ce831"
+          }
+        ],
+        "catalog_log": "p2-producer/shared-fixtures-managed-lock-graph/store/shorebird/toolchains/152a99ee9e27a11344caca89bafff6309ce8eb0c73d3942a648d9c87c391b7d7/artifact-catalog.v4.json"
+      },
+      {
+        "security_profile": "hardened-diversified",
+        "toolchain_id": "sha256:ab3196b9ae7838e58fed64639cff8510143e877060f324952f0fd30323078850",
+        "catalog_sha256": "840267f746b670a39ef54e65c171fa0a7d233e4458d107922eba924b86967abf",
+        "diversification_profile_id": "sha256:c3ec98a4b3884976daf783319e18bfd29809f87b3386b942e5bb7828e7e05734",
+        "artifacts": [
+          {
+            "path": "download.flutter.io/io/flutter/flutter_embedding_release/1.0.0-sb.$toolchain/flutter_embedding_release-1.0.0-sb.$toolchain.jar",
+            "sha256": "da72c7aeae3ee1bcd7cba47953f245982f66ba357cd0fbfab24336c3ae49498d",
+            "size": 263
+          },
+          {
+            "path": "download.flutter.io/io/flutter/flutter_embedding_release/1.0.0-sb.$toolchain/flutter_embedding_release-1.0.0-sb.$toolchain.pom",
+            "sha256": "0e72ffe4810a81bc712e02304380bd9eafa7973311fb925119c2876cae28373b",
+            "size": 951
+          },
+          {
+            "path": "flutter_infra_release/flutter/$engine/dart-sdk-darwin-arm64.zip",
+            "sha256": "a0bf912efd4db04b6dba619d5fe7ca6444098ededbbbdbc81be28879ae5ca7ee",
+            "size": 1514,
+            "member_index_sha256": "bd966be245f1339664242b5b658e8983a63cfe57ed068cf64b415739de3d77ed"
+          },
+          {
+            "path": "tools/bootstrap-packages.zip",
+            "sha256": "bc918b1953273492e2b184e7df5198d792f52a7e675ee4c08728a12cf547dc49",
+            "size": 2510,
+            "member_index_sha256": "bdf57ef3c6fe21e8ee9d79c755b0cbee7f4aa14a31e525f068c39df96c3b0b4d"
+          },
+          {
+            "path": "tools/bootstrap-sources.zip",
+            "sha256": "8743e6f5e96f8ca6fcd4b0ebbef9cf8c289e3cc8fa65e5c8c2978800cf4d1c24",
+            "size": 116277,
+            "member_index_sha256": "8f5282b46871c7c88369d27c77a811dc1b4230b4a7b644bd39ee2df108a3c86c"
+          },
+          {
+            "path": "tools/patch-darwin-arm64.zip",
+            "sha256": "a73dc8d667310140452167f52b593d5e76b67f201acf6c05e5e7c0f139367d72",
+            "size": 240,
+            "member_index_sha256": "509f6463da5085f443c5ba9263ace5584b2c8e1a73ad1a285627d24c0c98dcf5"
+          }
+        ],
+        "catalog_log": "p2-producer/shared-fixtures-managed-lock-graph/store/shorebird/toolchains/ab3196b9ae7838e58fed64639cff8510143e877060f324952f0fd30323078850/artifact-catalog.v4.json"
+      }
+    ],
+    "tests": [
+      {
+        "suite": "Legacy bootstrap Bash and PowerShell regression matrix",
+        "passed": 18,
+        "exit_code": 0,
+        "log": "p2-bootstrap/legacy-bootstrap-final-v2.log"
+      },
+      {
+        "suite": "Managed installer and Bash launch",
+        "command": "scripts/test_p2_dart_sdk_bootstrap.sh <fixture_directory>",
+        "passed": 11,
+        "skipped": 2,
+        "exit_code": 0,
+        "log": "p2-bootstrap/install/acl-runtime-roles/p2-managed-shell.log",
+        "coverage": "Both signed archive routes, missing or corrupted inputs, concurrent publication with interruption, repair, permission-policy checks and refusal before Dart starts.",
+        "fixture_directory": "p2-producer/shared-fixtures-managed-lock-graph"
+      },
+      {
+        "suite": "Managed PowerShell with Windows arm64 SDK fixture",
+        "command": "pwsh -NoProfile -File scripts/test_p2_dart_sdk_bootstrap.ps1 -Fixtures <fixture_directory>",
+        "exit_code": 0,
+        "log": "p2-bootstrap/install/acl-runtime-roles/p2-managed-powershell.log",
+        "coverage": "PowerShell verifications on macOS accepted the pinned fixture and refused modified dart.exe, snapshot, package map and a conflicting identity.",
+        "fixture_directory": "p2-producer/shared-fixtures-managed-lock-graph"
+      },
+      {
+        "suite": "Cache-writer OS sandbox and native Dart resource probe",
+        "passed": 2,
+        "exit_code": 0,
+        "log": "p2-bootstrap/install/acl-runtime-roles/p2-optional-sandbox-tests.log",
+        "coverage": "The macOS sandbox denied protected entry, parent and Gradle state writes, allowed cache operations, and let real Dart import an installed locked dependency and read its resource with network denied."
+      },
+      {
+        "suite": "Native Windows ACL",
+        "passed": 0,
+        "skipped": 2,
+        "exit_code": 0,
+        "log": "p2-bootstrap/install/acl-runtime-roles/windows-acl-tests.log",
+        "skip_reason": "Both cases require native Windows ACL APIs."
+      }
+    ],
+    "regenerated_after_root_lock_correction": {
+      "evidence_class": "synthetic artifact fixture generation",
+      "manifest": "p2-full-install/final/refrozen-signed-fixtures/fixtures.json",
+      "profiles": {
+        "hardened": {
+          "toolchain_id": "sha256:152a99ee9e27a11344caca89bafff6309ce8eb0c73d3942a648d9c87c391b7d7",
+          "catalog_sha256": "2b88f65f763db77384b1753ea77f90e641af65116e50022bdf711f4166c1036a"
+        },
+        "hardened-diversified": {
+          "toolchain_id": "sha256:ab3196b9ae7838e58fed64639cff8510143e877060f324952f0fd30323078850",
+          "catalog_sha256": "c4fb17a404c039a1048081253c57ca8445851bee595e41cf98a3ff4197d1a0ee"
+        }
+      }
+    }
+  },
+  "locked_dependency_graph": {
+    "evidence_class": "native Dart package import and resource checks with the full prior source graphs and cache/network denial",
+    "cli_revision": "800a5ba133ac540b9d8b2e760956a4fd6468314e",
+    "flutter_revision": "3fa44668afd4b15a828b459ad1d1307363ad6f4d",
+    "cli_lock_sha256": "52dbaf51d7f890de600126dea0940662c9eed19c2e662b92e5a60dedbb42f7e7",
+    "flutter_lock_sha256": "31f4e1c613843e7d2c4cb3182cbe48f215efd11c42d1d8d57d74e72a8b0535ad",
+    "cli_packages": 111,
+    "flutter_packages": 103,
+    "dependency_archive_sha256": "bf08b06af4a6d3b25b91f79fa387e44f8f4164a783a272e9f3efe7003c87b32b",
+    "dependency_archive_members": 19625,
+    "logs": [
+      "p2-tooling-bundles/full-graphs/retry-1/run.jsonl",
+      "p2-tooling-bundles/full-graphs/retry-1/summary.json"
+    ]
+  },
+  "flutter_cli_and_gradle": {
+    "evidence_class": "focused source tests, real host Gradle builds with fixture dependencies and native Dart subprocess checks",
+    "test_counts": "Runs overlap. Each result describes its own run.",
+    "tests": [
+      {
+        "suite": "Flutter Shorebird catalog resolver",
+        "passed": 37,
+        "exit_code": 0,
+        "log": "p2-flutter/test-artifact-catalog-accepted.log"
+      },
+      {
+        "suite": "Flutter member index",
+        "passed": 2,
+        "exit_code": 0,
+        "log": "p2-flutter/test-artifact-members-final.log"
+      },
+      {
+        "suite": "Flutter cache",
+        "passed": 60,
+        "skipped": 2,
+        "exit_code": 0,
+        "log": "p2-flutter/test-cache-final.log"
+      },
+      {
+        "suite": "Flutter Darwin framework",
+        "passed": 45,
+        "exit_code": 0,
+        "log": "p2-flutter/test-darwin-framework-final.log"
+      },
+      {
+        "suite": "Flutter doctor",
+        "passed": 40,
+        "exit_code": 0,
+        "log": "p2-flutter/test-doctor-final.log"
+      },
+      {
+        "suite": "Flutter runner",
+        "passed": 17,
+        "exit_code": 0,
+        "log": "p2-flutter/test-runner-final-retry.log"
+      },
+      {
+        "suite": "CLI signed tools, cache and security profile",
+        "passed": 107,
+        "exit_code": 0,
+        "log": "p2-cli-tools/dart-test-final.log"
+      },
+      {
+        "suite": "CLI bootstrap, environment and Flutter selection",
+        "passed": 207,
+        "exit_code": 0,
+        "log": "p2-bootstrap/cli-dart-focused-post-format-final-v2.log"
+      },
+      {
+        "suite": "CLI preview and pruning",
+        "passed": 174,
+        "exit_code": 0,
+        "log": "p2-preview/dart-test-review-fix-final.log"
+      },
+      {
+        "suite": "CLI preview channel parity",
+        "passed": 123,
+        "exit_code": 0,
+        "log": "p2-preview/dart-test-channel-parity.log"
+      },
+      {
+        "suite": "Flutter Android Gradle tooling",
+        "passed": 531,
+        "exit_code": 0,
+        "log": "p2-final-gradle-dart/retry-clean/flutter-gradle-tests.log"
+      },
+      {
+        "suite": "Flutter forced Android Maven cache",
+        "passed": 3,
+        "exit_code": 0,
+        "log": "p2-final-gradle-dart/retry-clean/flutter-cache-test.log"
+      },
+      {
+        "suite": "Flutter create usage",
+        "passed": 6,
+        "exit_code": 0,
+        "log": "p2-final-gradle-dart/retry-clean/flutter-create-usage-test.log"
+      },
+      {
+        "suite": "Flutter KGP compatibility diagnostic",
+        "passed": 11,
+        "exit_code": 0,
+        "logs": [
+          "p2-final-gradle-dart/kgp-diagnostic/focused-test.log",
+          "p2-final-gradle-dart/kgp-diagnostic/analyze-retry.log"
+        ],
+        "test_file": "test/general.shard/project_test.dart",
+        "test_group": "java gradle agp compatibility"
+      },
+      {
+        "suite": "Flutter Gradle plugin Kotlin compilation and tests",
+        "exit_code": 0,
+        "tool": "Gradle 9.1.0 with Java 21.0.13",
+        "log": "p2-gradle/kotlin-locked-entry/compile-test.log",
+        "passed": 192,
+        "tasks": [
+          "compileKotlin",
+          "test"
+        ]
+      },
+      {
+        "suite": "Flutter Material fonts route, catalog resolver and cache",
+        "passed": 105,
+        "skipped": 2,
+        "exit_code": 0,
+        "log": "/private/tmp/p2_material_fonts_route_tests_final2.log"
+      }
+    ],
+    "gradle_resolution_fixture": {
+      "evidence_class": "real Gradle wrapper and dependency resolution with a fixture resolver and controlled jar/POM files",
+      "success_cases": [
+        "Canonical and diversified full identities",
+        "Offline warm and configuration-cache reuse",
+        "Warm filesystem Maven repository",
+        "Settings-preferred repositories",
+        "Online and offline precache",
+        "AAR plugin and publication"
+      ],
+      "expected_exit_1": [
+        "Offline local-file tamper",
+        "Unexpected release version",
+        "Unknown release module",
+        "Missing release module"
+      ],
+      "log": "p2-gradle/stub-fixture-final-retry-run.log",
+      "command": "python3 flutter/packages/flutter_tools/gradle/shorebird_android_maven_test.py --wrapper testapps/license_flavor_patch_test/android/gradlew --output /private/tmp/shorebird-hardening-20261202/p2-gradle/stub-fixture-final-retry",
+      "environment": "Gradle 9.1.0, Java 21.0.13, GRADLE_USER_HOME=/private/tmp/shorebird-hardening-20261202/p2-gradle/gradle-user-home",
+      "exit_code": 0,
+      "notes": "The isolated daemon reported a nonfatal FSEvents exception."
+    },
+    "flutter_and_cli_runtime_fixtures": {
+      "evidence_class": "native Dart runs real resolver and CLI source against loopback stores and fixture bytes",
+      "same_engine_profile_runs": {
+        "hardened": {
+          "catalog_sha256": "636d8d47f3482ca9dd81129831ce43b06b8de8b776ffe1447129c665df89d919",
+          "patch_archive_sha256": "a3e756ad6b2ae5be9ca9ad751e73a2a58831df61de81dbe892eec61a25b349c7",
+          "patch_executable_sha256": "8965ada9255f741a06706f51e1f9b21885a57345038328714819a0e2136fa807"
+        },
+        "hardened-diversified": {
+          "catalog_sha256": "c50936c3e892c9d860370982c9d2aa7f91f94ae1e20a543d973259925d1acbc0",
+          "patch_archive_sha256": "a73dc8d667310140452167f52b593d5e76b67f201acf6c05e5e7c0f139367d72",
+          "patch_executable_sha256": "436fb1c080a98b8ec9cbdc9307570be2c6d80416486419d1d5d8e3d408c0957c"
+        }
+      },
+      "coverage": "Official requests used the pinned upstream engine. Custom requests used full toolchain IDs. Warm offline patch and Maven repairs made no additional fixture-origin requests. Probes also exercised missing or wrong-profile catalogs, shared extraction, SDK executable binding, generated podspec and the P1 trust-only dispatch.",
+      "logs": [
+        "p2-flutter/live-universal-retry/requests.json",
+        "p2-flutter/live-universal-retry/commands",
+        "p2-flutter/live-cli-patch/requests.json",
+        "p2-flutter/live-cli-patch/cold.json",
+        "p2-flutter/live-cli-patch/offline-tamper-at-cli-entry.json",
+        "p2-flutter/live-cli-patch/offline-interruption-recovery.json",
+        "p2-flutter/live-managed-cache-retry2/requests.json",
+        "p2-flutter/live-managed-cache-retry2/redirected-cache-refusal.json",
+        "p2-flutter/live-p1-trust-only/0.json",
+        "p2-flutter/live-p1-trust-only/1.json"
+      ],
+      "controlled_origin_requests": {
+        "resolver_and_podspec": {
+          "custom": 44,
+          "official": 4
+        },
+        "cli_patch": {
+          "custom": 4,
+          "official": 0
+        },
+        "managed_cache_mapping": {
+          "custom": 16,
+          "official": 2
+        }
+      }
+    },
+    "gradle_signed_maven_fixture": {
+      "evidence_class": "real Gradle wrapper and checkout Flutter Dart resolver behind a fixture wrapper with two signed catalogs",
+      "result": "Both profiles resolved all signed release JARs and POMs, repeated offline, repaired a warm local file and refused a missing signed JAR.",
+      "logs": [
+        "p2-gradle/signed-fixture-run.log",
+        "p2-gradle/signed-fixture/hardened-verified-digests.json",
+        "p2-gradle/signed-fixture/hardened-diversified-verified-digests.json"
+      ]
+    },
+    "gradle_include_build_fixture": {
+      "evidence_class": "native Kotlin build of installed-layout Gradle source with a fixture resolver",
+      "result": "Ordinary settings selected the public SDK and compiled the included plugin. Repeating after changing an obsolete cache entry completed successfully.",
+      "logs": [
+        "p2-gradle/direct-installed-entry-20261202T043000Z/installed-gradle-paths.json",
+        "p2-gradle/direct-installed-entry-20261202T043000Z/installed-settings.log",
+        "p2-gradle/direct-installed-entry-20261202T043000Z/installed-cache-tamper.log"
+      ]
+    }
+  },
+  "reviews": [
+    "CLI signed-tool responses and evidence binding",
+    "CLI preview identity and exact updater YAML interpretation",
+    "Producer build provenance, sanitized GN policy proof and archive member closure",
+    "Authenticated source and dependency closure",
+    "Bootstrap protected/writable roles and Windows DACL source behavior",
+    "Flutter catalog and resolver, cache mapping and universal-host routes",
+    "Gradle repository enforcement and installed entry",
+    "Managed runtime harness banner, exact installed launch paths and prerequisite assertions",
+    "Exact source-pinned official Material fonts route, offline verified cache recovery and completed official Android fixture archive set",
+    "Exact tracked Flutter root lock source export, producer admission and installer graph check"
+  ],
+  "final_managed_runtime": {
+    "evidence_class": "native macOS arm64 installation and execution with controlled trust and local fixture origins",
+    "core_result": "passed",
+    "harness_exit_code": 0,
+    "host": "darwin-arm64",
+    "selection": {
+      "toolchain_id": "sha256:216a0ddeeede8325741962bd743a09e32442a2578f2eaea460b0075f63c18a5f",
+      "catalog_sha256": "8f5485466ab03c30603291f5c75b245dc3ff7a94a3370805618573cf583f700e",
+      "security_profile": "hardened",
+      "engine_revision": "44a553c3b3c7797c7f0f20961d46a8b17e06444c",
+      "upstream_engine_revision": "cf636b1dfb818dd6a3ff16e390e93b1a036969c8"
+    },
+    "provenance": {
+      "native_sdk": "Existing trusted local SDK repackaged for this fixture",
+      "dart_version": "Dart SDK version: 3.14.0-edge.89615fb4377fe0fbb2f2cee972566995fb5f51d8 (main) (Thu Aug 20 06:14:22 2026 +0800) on \"macos_arm64\"",
+      "installed_dart_executable": {
+        "sha256": "4c671264e444d361fa083fe1ebeb39a82b878ad59158c8b78f7cffb0153c9599",
+        "size": 4116512
+      },
+      "source_and_dependencies": "Authenticated frozen CLI and Flutter sources and the measured locked package archive.",
+      "auxiliary_artifacts": "Synthetic patch, engine, Maven and non-native SDK artifacts",
+      "trust": "Independently provisioned selection and disposable fixture signer roles."
+    },
+    "signed_archives": [
+      {
+        "path": "tools/bootstrap-sources.zip",
+        "sha256": "adcdb8dbe8fac72c298d884344efeb835cda6ee25c2ce85f0ab79aa3fd2ebbf5",
+        "size": 9389344,
+        "index": {
+          "sha256": "704a2df58f662f8d5541cb1844c7cbad7bac9227d08b3f2a24b006dfe6c43f28",
+          "size": 432422
+        },
+        "verified_member_count": 3021
+      },
+      {
+        "path": "tools/bootstrap-packages.zip",
+        "sha256": "bf08b06af4a6d3b25b91f79fa387e44f8f4164a783a272e9f3efe7003c87b32b",
+        "size": 50623813,
+        "index": {
+          "sha256": "62a93c6e6545a5eb7f54e28a9b4048ea274e2d77da81476edea450bf0c34ba37",
+          "size": 2735011
+        },
+        "verified_member_count": 19625
+      },
+      {
+        "path": "flutter_infra_release/flutter/$engine/dart-sdk-darwin-arm64.zip",
+        "sha256": "cfa608912a9e1019198c29058ed81e60d3deefed77bd8bbe51fc2fede0490107",
+        "size": 271905085,
+        "index": {
+          "sha256": "643a8761ac26083a818f5a122878e306b3a314178e59a6e1ee98ad86c75f3b6e",
+          "size": 137412
+        },
+        "verified_member_count": 1047
+      },
+      {
+        "path": "tools/patch-darwin-arm64.zip",
+        "sha256": "466ec052cedcbe4ad8985d97f1a143b6a8e229ef34928c39694a3780cbc31ce8",
+        "size": 171,
+        "index": {
+          "sha256": "b6cd00c9656dbc71bdfd24678257d6e284ad9cd1f6fc1b7a7dfa1c6102a27ff7",
+          "size": 76
+        }
+      },
+      {
+        "path": "flutter_infra_release/flutter/$engine/flutter_patched_sdk_product.zip",
+        "sha256": "62b35712812723bd16a65526b9126fbd11ea9380a563d814d4adc5c7b5fa41de",
+        "size": 285,
+        "index": {
+          "sha256": "7b3cd3f67330cf297eb1c684af5fe5a1bc3b6ec70652352b4e04c47c17e7b3d7",
+          "size": 119
+        }
+      }
+    ],
+    "installed_root": "/private/tmp/shorebird-hardening-20261202/p2-full-install/final/run-7/managed installation/216a0ddeeede8325741962bd743a09e32442a2578f2eaea460b0075f63c18a5f/darwin-arm64",
+    "installed_entries": {
+      "public_cli": "bin/shorebird",
+      "public_flutter": "flutter/bin/flutter",
+      "public_dart": "flutter/bin/dart",
+      "sdk": "flutter/bin/cache/dart-sdk"
+    },
+    "package_configs": {
+      "cli": ".dart_tool/package_config.json",
+      "flutter": "flutter/packages/flutter_tools/.dart_tool/package_config.json"
+    },
+    "verified_patch_executable": {
+      "path": "flutter/bin/cache/shorebird/installed/216a0ddeeede8325741962bd743a09e32442a2578f2eaea460b0075f63c18a5f/8f5485466ab03c30603291f5c75b245dc3ff7a94a3370805618573cf583f700e/darwin-arm64/tools/735b9e8bfe57c254ae4b37ae1ad9caf7559ee8a1eab2bef9202a1be84a55c73d/466ec052cedcbe4ad8985d97f1a143b6a8e229ef34928c39694a3780cbc31ce8/patch",
+      "sha256": "1a24150b74768961fd6ff62720342afae1d421797c2cb15dc16f7c2218b2769b",
+      "size": 63
+    },
+    "verified_engine_member": {
+      "path": "flutter/bin/cache/shorebird/installed/216a0ddeeede8325741962bd743a09e32442a2578f2eaea460b0075f63c18a5f/8f5485466ab03c30603291f5c75b245dc3ff7a94a3370805618573cf583f700e/darwin-arm64/tools/9b3ece112ba692e0c7bd3068981e7504aa0df09de5bf68f11ca50db164a15c08/62b35712812723bd16a65526b9126fbd11ea9380a563d814d4adc5c7b5fa41de/flutter_patched_sdk_product/platform_strong.dill",
+      "sha256": "756399d04e113d33f0dade72d68c32358ec6171bffb35a2ecf3ce66d3f378e6e",
+      "size": 91
+    },
+    "controlled_origin_requests": {
+      "core_total": 74,
+      "core_count_by_origin_and_status": {
+        "custom-install": {
+          "200": 8
+        },
+        "custom-runtime": {
+          "200": 12
+        },
+        "official-runtime": {
+          "200": 36,
+          "404": 18
+        }
+      },
+      "cold_install_requests": 8,
+      "offline_requests": 0,
+      "pub_decoy_requests": 0,
+      "offline_conditions": "OS network denial for offline tool execution and installation. Gradle offline mode with controlled origin counting for warm dependency resolution.",
+      "android_count_by_origin_and_status": {
+        "custom-runtime": {
+          "200": 6
+        },
+        "official-runtime": {
+          "200": 9
+        }
+      },
+      "full_total": 89,
+      "official_not_found": "18 optional .sha1 probes. The resolution completed with verified bytes."
+    },
+    "core_checks": [
+      "Cold network install fetched the catalog, signature, source and package archives and native SDK by identity. The compatibility proxy port was closed. Bundled offline reinstall made no requests.",
+      "Public CLI, Flutter and Dart launched from the installed tree with their pinned package maps. Actual CLI and Flutter package imports and Flutter resource access worked with an empty ambient Pub cache under OS network denial.",
+      "Changed obsolete cache and Git contents and poisoned hosted and Git Pub entries had no effect on version launches.",
+      "The public hidden resolver and CLI PatchExecutable recovered modified engine and patch members from verified bytes before running the selected fixture patch.",
+      "The real ReleaseCommand launched the installed Flutter trust-only preflight and exercised valid and tampered delegations before protected build work.",
+      "Direct Gradle used ordinary Android settings and the public SDK, compiled the installed included-build plugin, fetched official-compatible JAR/POM files at the upstream revision, resolved the signed custom closure and repaired a tampered local POM on the offline retry.",
+      "Installed Flutter precache invoked host Gradle with its generated project. The OS sandbox refused cache-writer changes to both temporary Gradle scripts. The command removed the scripts after use.",
+      "Altered CLI source, Flutter source, Flutter dependency, redirected package configuration, changed SDK executable or snapshot and extra owned package member each exited 2 before Dart dispatch."
+    ],
+    "expected_refusal_exits": {
+      "refuse-shorebird-source": 2,
+      "refuse-flutter-source": 2,
+      "refuse-flutter-dependency": 2,
+      "refuse-redirected-config": 2,
+      "refuse-sdk-executable": 2,
+      "refuse-sdk-snapshot": 2,
+      "refuse-extra-package-member": 2
+    },
+    "gradle": {
+      "version": "9.1.0",
+      "included_settings": "flutter/packages/flutter_tools/gradle/settings.gradle.kts",
+      "included_build_sha256": "84df8ffdf0f0e32f6272cc3ec6c93d0dceddee953480818fbea5000a87f30a58",
+      "included_plugin_classes": {
+        "FlutterAppPluginLoaderPlugin.class": {
+          "sha256": "3915ceaa3bc5417e46ecbadefe531efde08803508175482455cba08204ea57eb",
+          "size": 7552
+        }
+      },
+      "selected_jars": {
+        "arm64_v8a_release-1.0.0-sb.216a0ddeeede8325741962bd743a09e32442a2578f2eaea460b0075f63c18a5f.jar": {
+          "sha256": "16c96a67b04dbf6e428c4e73838259bf0d3e0387b370157b4e01a4e0bcb42c3e",
+          "size": 243
+        },
+        "armeabi_v7a_release-1.0.0-sb.216a0ddeeede8325741962bd743a09e32442a2578f2eaea460b0075f63c18a5f.jar": {
+          "sha256": "7e71763d4f459a04699264f7ee8f6a805a47559d19043811aceeb0ad897ba15b",
+          "size": 245
+        },
+        "flutter_embedding_profile-1.0.0-cf636b1dfb818dd6a3ff16e390e93b1a036969c8.jar": {
+          "sha256": "63a0b4d96d1bd329273fd1d164bb5daec44bab4c3060f426d26892a2ca2eced0",
+          "size": 224
+        },
+        "flutter_embedding_release-1.0.0-sb.216a0ddeeede8325741962bd743a09e32442a2578f2eaea460b0075f63c18a5f.jar": {
+          "sha256": "4358752849599bf53fb208034bd018ba3ed5d8481b7e73d0b03fbad9f36d9886",
+          "size": 251
+        },
+        "x86_64_release-1.0.0-sb.216a0ddeeede8325741962bd743a09e32442a2578f2eaea460b0075f63c18a5f.jar": {
+          "sha256": "97818e25119a301355ebaf9a4f4f5d9fdbd8059d20240b4f50a4775994bbd3ea",
+          "size": 240
+        }
+      },
+      "verified_release_maven_file_count": 8
+    },
+    "precache_scripts": {
+      "settings.gradle": {
+        "sha256": "0053732c750316734d8be630726f55e0b9f888f107faab1b96f4e82f46db7496",
+        "cache_writer_write": "denied"
+      },
+      "build.gradle": {
+        "sha256": "376a5df4b536af39416cb741b9f462fa43edef4a7e8efe6bc86f362685500e08",
+        "cache_writer_write": "denied"
+      }
+    },
+    "cache_writer_boundary": "macOS sandbox path permissions on one fixture account",
+    "logs": {
+      "installation.json": "p2-full-install/final/run-7/installation.json",
+      "runtime.json": "p2-full-install/final/run-7/runtime.json",
+      "gradle.json": "p2-full-install/final/run-7/gradle.json",
+      "precache.json": "p2-full-install/final/run-7/precache.json",
+      "commands.jsonl": "p2-full-install/final/run-7/commands.jsonl",
+      "requests.jsonl": "p2-full-install/final/run-7/requests.jsonl",
+      "android-plugin.json": "p2-full-install/final/run-7/android-plugin.json"
+    },
+    "android_plugin": {
+      "android_sdk": "/Users/tonylu/Library/Android/sdk",
+      "lockfile": "/private/tmp/shorebird-hardening-20261202/p2-full-install/final/run-7/managed android app/android/app/gradle.lockfile",
+      "lockfile_content": {
+        "sha256": "c8542643d69ca0593b1ef996b64ca16d547f5702507f02f9c32e4e7f6c1c65dd",
+        "size": 44925
+      },
+      "native_gradle": "/private/tmp/shorebird-hardening-20261202/p2-full-install/prep/gradle-9.3.1/gradle-9.3.1/bin/gradle",
+      "official_create_inputs": {
+        "flutter_infra_release/flutter/fonts/3012db47f3130e62f7cc0beabff968a33cbec8d8/fonts.zip": {
+          "sha256": "e56fa8e9bb4589fde964be3de451f3e5b251e4a1eafb1dc98d94add034dd5a86",
+          "size": 2306678
+        },
+        "flutter_infra_release/ios-usb-dependencies/arm64_x86_64/ios-deploy/7a29ab0b6d611f2bf5de4b6f929a82a091866307/ios-deploy.zip": {
+          "sha256": "bdf617ac854a8db4902ef44d780688e98ef18ffc4d06db41af02f085c328c089",
+          "size": 133663
+        },
+        "flutter_infra_release/ios-usb-dependencies/arm64_x86_64/libimobiledevice/0bf0f9e941c85d06ce4b5909d7a61b3a4f2a6a05/libimobiledevice.zip": {
+          "sha256": "366410275af4d7f68defcb98a3997c83863f3e31c0345490ce62159f92260b47",
+          "size": 318370
+        },
+        "flutter_infra_release/ios-usb-dependencies/arm64_x86_64/libimobiledeviceglue/050ff3bf8fdab6ce53a2ddc6ae49b11b1c02a168/libimobiledeviceglue.zip": {
+          "sha256": "04d4fdea8ca09135ab27cc638adff0ee2693e61d72901a92ef71023f2f55dba6",
+          "size": 80742
+        },
+        "flutter_infra_release/ios-usb-dependencies/arm64_x86_64/libplist/cf5897a71ea412ea2aeb1e2f6b5ea74d4fabfd8c/libplist.zip": {
+          "sha256": "fd4909cfa7ea4367732fe745ff9c794ed42c9f1bd4042a1e6ec4c9bcf08e2861",
+          "size": 115599
+        },
+        "flutter_infra_release/ios-usb-dependencies/arm64_x86_64/libusbmuxd/19d6bec393c9f9b31ccb090059f59268da32e281/libusbmuxd.zip": {
+          "sha256": "0a1d11f950f8b140cbbd365768039028648018dcbe095f4eb6ba0366f3f0d605",
+          "size": 70226
+        },
+        "flutter_infra_release/ios-usb-dependencies/arm64_x86_64/openssl/22dbb176deef7d9a80f5c94f57a4b518ea935f50/openssl.zip": {
+          "sha256": "f760b25a2c72b4244bd3c1ea90e866239fa3376eff3c23fe1e70504bd4615719",
+          "size": 4055190
+        }
+      },
+      "public_sdk": "/private/tmp/shorebird-hardening-20261202/p2-full-install/final/run-7/managed installation/216a0ddeeede8325741962bd743a09e32442a2578f2eaea460b0075f63c18a5f/darwin-arm64/flutter",
+      "official_fixture_input_provenance": "Canonical official Material fonts and six iOS USB archives transported by the local official fixture origin.",
+      "create_exit_code": 0,
+      "generate_lockfiles_exit_code": 0,
+      "flutter_root_pubspec_lock": {
+        "path": "flutter/pubspec.lock",
+        "sha256": "3d87e1af1544de8682105570ed0e8e8744bd200846a35665242fe17724d88068",
+        "size": 40379
+      },
+      "flutter_dependency_lock_entries": 12
+    },
+    "harness_invocation_log": "p2-full-install/final/run-7/top-level.invocation.txt",
+    "environment": {
+      "python": "3.15.1 with PyYAML 6.0.4",
+      "java": "Homebrew 21.0.13.0.3",
+      "gradle_resolver_and_precache": "9.1.0",
+      "gradle_android_create_configuration": "9.3.1",
+      "android_gradle_plugin": "9.1.0"
+    },
+    "harness_exit_log": "p2-full-install/final/run-7/top-level.exit",
+    "harness_progress_log": "p2-full-install/final/run-7/top-level.stdout",
+    "harness_progress_log_provenance": "Reconstructed from the 36 command records. The checker observed the top-level exit directly.",
+    "harness_invocation": "PYTHONDONTWRITEBYTECODE=1 /private/tmp/shorebird-hardening-20261202/p2-full-install/final/python-env/bin/python scripts/verify_managed_toolchain_runtime.py --output /private/tmp/shorebird-hardening-20261202/p2-full-install/final/run-7 --workspace-revision d5290be874f1f305e2a9ba45b9dd7ee9bc0d1fd3 --cli-revision e28d37ae5797853c25f68b711c9e4d67fadd7997 --flutter-revision 179d8be4f59d5e08d721db3b832150845feebf02 --flutter-version 3.47.8 --graph-summary /private/tmp/shorebird-hardening-20261202/p2-tooling-bundles/full-graphs/retry-1/summary.json --dependency-zip /private/tmp/shorebird-hardening-20261202/p2-tooling-bundles/full-graphs/retry-1/bootstrap-packages.zip --dependency-sha256 bf08b06af4a6d3b25b91f79fa387e44f8f4164a783a272e9f3efe7003c87b32b --flutter-lock flutter/packages/flutter_tools/pubspec.lock --dart-sdk flutter/bin/cache/dart-sdk --native-sdk-archive /private/tmp/shorebird-hardening-20261202/p2-full-install/prep/dart-sdk-native.zip --native-sdk-sha256 cfa608912a9e1019198c29058ed81e60d3deefed77bd8bbe51fc2fede0490107 --gradle /private/tmp/shorebird-hardening-20261202/p2-full-install/final/gradle-home/wrapper/dists/gradle-9.1.0-all/7wzd0jkjit61aq2p43wpjgij9/gradle-9.1.0/bin/gradle --gradle-user-home /private/tmp/shorebird-hardening-20261202/p2-full-install/final/gradle-home --java-home /opt/homebrew/Cellar/openjdk@21/21.0.13.0.3/libexec/openjdk.jdk/Contents/Home --android-sdk /Users/tonylu/Library/Android/sdk --android-gradle /private/tmp/shorebird-hardening-20261202/p2-full-install/prep/gradle-9.3.1/gradle-9.3.1/bin/gradle --material-fonts-zip /private/tmp/shorebird-hardening-20261202/p2-full-install/prep/material-fonts/fonts.zip --material-fonts-sha256 e56fa8e9bb4589fde964be3de451f3e5b251e4a1eafb1dc98d94add034dd5a86 --ios-usb-manifest /private/tmp/shorebird-hardening-20261202/p2-full-install/prep/ios-usb-full/manifest.json",
+    "cleanup": "The checker reported no active isolated Gradle, harness or origin processes."
+  },
+  "outstanding_evidence": [
+    "Native Windows batch, Windows PowerShell and PowerShell Core dispatch, native ACL behavior, argument and exit propagation, and full-identity paths longer than 260 characters.",
+    "A managed installation exercised using distinct installer, cache-writer and Gradle runtime accounts or the deployment immutable-volume boundary. The macOS OS sandbox exercises path permissions using one fixture account.",
+    "Native managed installation on Linux and remaining host architectures, and real CocoaPods execution.",
+    "Production signer custody, authenticated CI producer outputs for policy-bearing engines and matching host SDK archives, published production pins and immutable operator publication.",
+    "Android APK build or signing, distributed packages, installed-app authenticity and device lifecycle. Device and installed-app checks belong to P3 and P6."
+  ],
+  "managed_runtime_checkpoint_run_5": {
+    "evidence_class": "native macOS arm64 installation and execution with controlled trust and local fixture origins",
+    "core_result": "passed",
+    "input_workspace": "eae2c264ce19c332a096bc3233c3077f232f9d77",
+    "input_flutter": "42d3f53874153b18e46dfbf0666140451c3dae67",
+    "input_harness": "819c01736683b077e6e5448ba17ce0b519209a43",
+    "selection": {
+      "toolchain_id": "sha256:72d46e4cf7cbd90b6fc1a4b272914eeca041e327dc480e017c145caf68d2ae4b",
+      "catalog_sha256": "ccca616cf51f3a6dacc48796d54e13c6e9e0f628d6fc53a023cfa391de8c3fa3",
+      "security_profile": "hardened",
+      "engine_revision": "44a553c3b3c7797c7f0f20961d46a8b17e06444c",
+      "upstream_engine_revision": "cf636b1dfb818dd6a3ff16e390e93b1a036969c8"
+    },
+    "controlled_origin_requests": {
+      "core_total": 38,
+      "core_counts": {
+        "custom-install": 8,
+        "custom-runtime": 12,
+        "official-runtime": 18
+      },
+      "cold_install_requests": 8,
+      "offline_requests": 0,
+      "pub_decoy_requests": 0,
+      "offline_conditions": "OS network denial for offline tool execution and installation. Gradle offline mode with controlled origin counting for warm dependency resolution."
+    },
+    "harness_exit_code": 1,
+    "additional_android_probe": {
+      "name": "public-flutter-create-android",
+      "exit_code": 1,
+      "result": "Managed flutter create called MaterialFonts.updateInner after universal engine preparation. The resolver treated the tracked fonts archive as an engine-revision route and rejected the pinned fonts revision before downloading it. The check stopped before Android Gradle configuration.",
+      "stderr": "p2-full-install/final/run-5/commands/public-flutter-create-android.stderr",
+      "rejected_route": "flutter_infra_release/flutter/fonts/3012db47f3130e62f7cc0beabff968a33cbec8d8/fonts.zip"
+    },
+    "logs": {
+      "installation.json": "p2-full-install/final/run-5/installation.json",
+      "runtime.json": "p2-full-install/final/run-5/runtime.json",
+      "gradle.json": "p2-full-install/final/run-5/gradle.json",
+      "precache.json": "p2-full-install/final/run-5/precache.json",
+      "commands.jsonl": "p2-full-install/final/run-5/commands.jsonl",
+      "requests.jsonl": "p2-full-install/final/run-5/requests.jsonl"
+    }
+  },
+  "managed_runtime_checkpoint_run_6": {
+    "input_workspace": "82b2d7a72bc82ab5ac5ac52dd86392d70b86cbb2",
+    "input_flutter": "179d8be4f59d5e08d721db3b832150845feebf02",
+    "input_cli": "e28d37ae5797853c25f68b711c9e4d67fadd7997",
+    "core_result": "passed",
+    "core_request_counts": {
+      "custom-install": 8,
+      "custom-runtime": 12,
+      "official-runtime": 54
+    },
+    "toolchain_id": "sha256:4e11013918b66f7c41bfcf81424f4ff025df6dc54eeff0e030afa6bf3a476c8e",
+    "catalog_sha256": "2bcc1a00aee2da361c29bee83de9efdaa6cc563f8530ec06508e2927fab0cfa8",
+    "harness_exit_code": 1,
+    "additional_android_probe": {
+      "name": "public-flutter-create-android",
+      "exit_code": 1,
+      "result": "Creation fetched the official Material fonts and six host USB fixture archives successfully. Flutter then read the root pubspec.lock even under --no-pub. The authenticated source export omitted that tracked file, so Android Gradle configuration did not run.",
+      "omitted_flutter_root_lock_sha256": "3d87e1af1544de8682105570ed0e8e8744bd200846a35665242fe17724d88068",
+      "stderr": "p2-full-install/final/run-6/commands/public-flutter-create-android.stderr"
+    },
+    "logs": {
+      "installation.json": "p2-full-install/final/run-6/installation.json",
+      "runtime.json": "p2-full-install/final/run-6/runtime.json",
+      "gradle.json": "p2-full-install/final/run-6/gradle.json",
+      "precache.json": "p2-full-install/final/run-6/precache.json",
+      "commands.jsonl": "p2-full-install/final/run-6/commands.jsonl",
+      "requests.jsonl": "p2-full-install/final/run-6/requests.jsonl"
+    },
+    "android_configuration_diagnostic": {
+      "evidence_class": "standalone configuration check on a copy of the partially generated app",
+      "result": "Real Android Gradle Plugin 9.1.0 and Gradle 9.3.1 ran generateLockfiles --write-locks with the exact installed resolver, recorded signed custom dependencies, and left the protected installation digest unchanged.",
+      "exit_code": 0,
+      "log": "p2-full-install/final/android-diagnostic/diagnostic.json"
+    }
+  },
+  "acceptance_scope": "macOS arm64 managed installation and native runtime with controlled trust, and signed cross-platform fixtures. Deployment and production evidence remains open."
+}
