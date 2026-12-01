@@ -670,19 +670,58 @@ tasks.register('resolveGraph', Sync) {{
     }))
 
 
+def stage_official_create_inputs(args, output, install):
+    internal = install / 'flutter/bin/internal'
+    fonts_route = (internal / 'material_fonts.version').read_text().strip()
+    require(re.fullmatch(r'flutter_infra_release/flutter/fonts/[a-f0-9]{40}/fonts\.zip', fonts_route),
+            'The installed Material Fonts input is not a portable official cache route')
+    fonts = output / fonts_route
+    fonts.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(args.material_fonts_zip, fonts)
+    fonts_digest = digest(fonts)
+    require(fonts_digest['sha256'] == args.material_fonts_sha256,
+            'Material Fonts fixture bytes differ from the supplied SHA-256')
+    inputs = {fonts_route: fonts_digest}
+    if sys.platform == 'darwin':
+        expected_usb = set()
+        for name in ('libimobiledevice', 'libusbmuxd', 'libplist', 'openssl', 'libimobiledeviceglue', 'ios-deploy'):
+            version = (internal / f'{name}.version').read_text().strip()
+            require(re.fullmatch(r'[a-f0-9]{40}', version), f'Invalid installed iOS USB version for {name}')
+            expected_usb.add(f'flutter_infra_release/ios-usb-dependencies/arm64_x86_64/{name}/{version}/{name}.zip')
+        usb = json.loads(args.ios_usb_manifest.read_text())
+        require(isinstance(usb, dict) and usb.keys() == expected_usb,
+                'Official iOS USB fixture manifest differs from the installed version inputs')
+        for route, pin in sorted(usb.items()):
+            path = output / route
+            path.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(args.ios_usb_manifest.parent / route, path)
+            require(digest(path) == pin, f'Official iOS USB fixture bytes differ for {route}')
+            inputs[route] = pin
+    return inputs
+
+
 def android_plugin_gate(args, run, install, environment):
     if args.android_sdk is None:
         return 'Unrun. No complete host Android SDK and pinned Gradle input was supplied.'
     flutter = install / 'flutter/bin/flutter'
+    official_inputs = stage_official_create_inputs(args, run.output / 'official', install)
     project = run.output / 'managed android app'
     environment = {
         **environment, 'ANDROID_HOME': str(args.android_sdk), 'JAVA_HOME': str(args.java_home),
         'GRADLE_USER_HOME': str(args.gradle_user_home),
     }
+    start = len(run.requests)
     run.command('public-flutter-create-android', [
         flutter, '--no-version-check', 'create', '--platforms=android', '--no-pub',
         '--project-name=managed_runtime_app', project,
     ], env=environment)
+    requests = run.requests[start:]
+    official_gets = {request['path'] for request in requests if
+                     request['origin'] == 'official-runtime' and request['method'] == 'GET' and request['status'] == 200}
+    expected = {'/' + route for route in official_inputs}
+    require(expected <= official_gets and not expected.intersection(routes(run, 'custom-runtime', start)),
+            f'Flutter create did not fetch the source-pinned inputs exclusively from its official origin: '
+            f'{sorted(expected - official_gets)}')
     android = project / 'android'
     require((android / 'app/build.gradle.kts').is_file(), 'Create did not emit the Android app Gradle project')
     put(android / 'local.properties', f'sdk.dir={args.android_sdk}\nflutter.sdk={install / "flutter"}\n')
@@ -703,6 +742,7 @@ def android_plugin_gate(args, run, install, environment):
     put(run.output / 'android-plugin.json', canonical_json({
         'android_sdk': str(args.android_sdk), 'native_gradle': str(args.android_gradle),
         'lockfile': str(lock), 'lockfile_content': digest(lock), 'public_sdk': str(install / 'flutter'),
+        'official_create_inputs': official_inputs,
     }))
     return 'Configured the native Android Gradle plugin and wrote dependency locks'
 
@@ -916,12 +956,19 @@ def main():
     parser.add_argument('--native-sdk-sha256')
     parser.add_argument('--android-sdk', type=lambda value: Path(value).resolve())
     parser.add_argument('--android-gradle', type=lambda value: Path(value).resolve())
+    parser.add_argument('--material-fonts-zip', type=lambda value: Path(value).resolve())
+    parser.add_argument('--material-fonts-sha256')
+    parser.add_argument('--ios-usb-manifest', type=lambda value: Path(value).resolve(),
+                        help='measured official iOS USB fixture manifest for macOS universal create')
     args = parser.parse_args()
     try:
         require(bool(args.native_sdk_archive) == bool(args.native_sdk_sha256),
                 'Provide both the prepared native SDK archive and its SHA-256')
-        require(bool(args.android_sdk) == bool(args.android_gradle),
-                'Provide both an existing Android SDK and the source-pinned Gradle executable')
+        android_inputs = (args.android_sdk, args.android_gradle, args.material_fonts_zip, args.material_fonts_sha256)
+        require(all(android_inputs) or not any(android_inputs),
+                'Provide the host Android SDK, pinned Gradle, and measured official Material Fonts ZIP together')
+        require(sys.platform != 'darwin' or bool(args.android_sdk) == bool(args.ios_usb_manifest),
+                'On macOS provide the official iOS USB fixture manifest together with the Android inputs')
         bundles._locked_packages(args.flutter_lock)
         args.output.mkdir(parents=True)
         host = bundles._sdk_host()
