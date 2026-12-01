@@ -1,5 +1,7 @@
 # Updater protection, optional VM diversification, and official Flutter sources
 
+The [December 2 implementation contract](HARDENING_IMPLEMENTATION_CONTRACT.md) governs new releases and supersedes this plan's legacy compatibility and production-default assumptions. Standard hardened admission is the default. VM diversification requires explicit opt-in. P0 and P1 passed their local gates. P2 through P6 still have open gates under the December contract. The dated stage results below retain their original scope and evidence. See the [December 2 validation receipt](validation/hardening-p1-20261202.json).
+
 Date: 2026-11-08 (Asia/Shanghai). Status: **P0–P3 delivered 2026-11-09**
 (see the P0–P3 rows in §8 and `HARDENING_CONTRACTS.md` §7–9); **P4 delivered
 client-side 2026-11-09** (contract v2, `HARDENING_CONTRACTS.md` §10), its

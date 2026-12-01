@@ -1,0 +1,148 @@
+{
+  "date": "2026-12-02",
+  "record": "P0 baseline and P1 release admission and transport",
+  "status": "passed_local_gate",
+  "inputs": {
+    "workspace_base": "dd028e4f31211ac327ac2341970430bba814d738",
+    "p0_baseline": {
+      "dart": "172acb5",
+      "flutter": "019837f",
+      "shorebird": "9754876",
+      "shorebird_server": "7b6187b",
+      "updater": "2657121",
+      "depot_tools": "e154c8e"
+    },
+    "p1_source": {
+      "flutter": "3fa44668afd4b15a828b459ad1d1307363ad6f4d",
+      "flutter_trust_preflight": "bc64987bc635e396247d7bea687535d1a505e479",
+      "shorebird": "800a5ba133ac540b9d8b2e760956a4fd6468314e",
+      "updater": "93f7fba590657b207084fce524a7c76c9dc89e3b"
+    },
+    "logs_directory": "/private/tmp/shorebird-hardening-20261202"
+  },
+  "p0": {
+    "status": "passed_local_gate",
+    "evidence_class": "static source checks and local tests",
+    "active_engine_pins_and_symlinks": "matched Dart and updater sources",
+    "initial_static_workflow_run_blocks_checked": 384,
+    "tests": [
+      {
+        "command": "python3 scripts/test_hardening_contracts.py -v",
+        "passed": 28,
+        "skipped": 1,
+        "skip_reason": "Optional jsonschema comparison. The dependency was absent.",
+        "log": "p0/contracts.log"
+      },
+      {
+        "command": "python3 scripts/test_diversification_profile.py -v",
+        "passed": 14,
+        "log": "p0/diversification-golden.log"
+      },
+      {
+        "command": "python3 scripts/test_inventory_release_binaries.py -v",
+        "passed": 13
+      }
+    ],
+    "contract_examples_validated": [1, 2, 3]
+  },
+  "p1": {
+    "status": "passed_local_gate",
+    "reviews": {
+      "result": "passed",
+      "coverage": [
+        "Hardened default and explicit interpreter diversification",
+        "Updater raw URI and header error redaction, bounded streaming and resume, distinct native and interpreter caps, FIFO and symlink protection, retryable timeouts",
+        "CLI HTTPS enforcement, authentication scoped to its origin, sensitive URL redaction, anonymous presigned storage, upload retry and 2 GiB bounded downloads with atomic cache publication"
+      ]
+    },
+    "tests": [
+      {
+        "suite": "Updater",
+        "command": "cargo test -p updater --locked -- --test-threads=1",
+        "environment": "macOS, Rust 1.97",
+        "passed": 486,
+        "ignored": 1,
+        "log": "p1-updater/cargo-test-final-corrections.log"
+      },
+      {
+        "suite": "Flutter trust-only runner",
+        "passed": 17,
+        "log": "p1-cli/Flutter-runner-test-final.log"
+      },
+      {
+        "suite": "Flutter Shorebird tool suites",
+        "passed": 73,
+        "log": "p1-cli/Flutter-runner-prior-shorebird-suites.log"
+      },
+      {
+        "suite": "Seven focused CLI suites",
+        "environment": "Dart 3.13.5",
+        "passed": 621,
+        "log": "p1-presigned-downloads/final-fixture-fix/test.log"
+      },
+      {
+        "suite": "CLI CodePush",
+        "passed": 246,
+        "expected_skipped": 1,
+        "log": "p1-cli-transport/artifact-list-full-test.log"
+      },
+      {
+        "suite": "CLI Auth",
+        "passed": 266,
+        "log": "p1-cli-transport/review-cli-auth-tests.log"
+      },
+      {
+        "suite": "Earlier CLI admission run including release, patch, releaser and security profile",
+        "passed": 370,
+        "log": "p1-cli/dart-test-publication.log"
+      }
+    ],
+    "test_counts": "CLI suites overlap. Each result belongs to its own run.",
+    "cold_split_preflight": {
+      "evidence_class": "local integration with fixture trust",
+      "entry_point": "Production ReleaseCommand and ShorebirdProcess to the pinned Flutter source dispatcher",
+      "prerequisites": "Installed Dart 3.14 edge and disposable release trust material",
+      "signer_executable_present": false,
+      "artifact_refresh_observed": false,
+      "valid": {
+        "result": "Reached cache entry point",
+        "cache_calls": 1,
+        "api_calls": 0,
+        "build_calls": 0,
+        "log": "p1-cli/logs/final-valid-3fa44668.log"
+      },
+      "tampered_delegation": {
+        "result": "trust_unverified",
+        "release_exit_code": 78,
+        "cache_calls": 0,
+        "api_calls": 0,
+        "build_calls": 0,
+        "log": "p1-cli/logs/final-invalid-3fa44668.log"
+      }
+    },
+    "workspace_gate": {
+      "evidence_class": "static source checks",
+      "command": "scripts/verify_ci_workflow.sh",
+      "environment": "Ruby 2.6.10 and Python 3.15.1",
+      "exit_code": 0,
+      "static_workflow_run_blocks_checked": 384,
+      "workflow_yaml_and_artifact_contract": "passed",
+      "active_pins": "Flutter DEPS Dart and updater, CLI Flutter and engine matched",
+      "diff_and_submodule_state": "Root and nested diff checks passed. Recursive submodules were clean at the time of the check.",
+      "logs": [
+        "p1-workspace/verify_ci_workflow.log",
+        "p1-workspace/diff-and-clean.log",
+        "p1-workspace/environment.txt"
+      ]
+    },
+    "outstanding_evidence": [
+      "Live TLS and redirect behavior",
+      "Native engine execution and device validation",
+      "Distributed packages and production signing custody"
+    ]
+  },
+  "carry_forward": {
+    "P2": "Check readiness and cleanup of extracted artifacts for non-Android preview. Complete signed catalog, cache identity and origin enforcement.",
+    "P4": "Redact interactive login and revoke errors. Reject intermediate development roots in production trust histories."
+  }
+}
