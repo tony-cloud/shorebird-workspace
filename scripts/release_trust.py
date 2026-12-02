@@ -42,6 +42,7 @@ import datetime as dt
 import hashlib
 import json
 from pathlib import Path
+from functools import lru_cache
 import re
 import sys
 from typing import Any
@@ -50,7 +51,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from artifact_catalog import (  # noqa: E402
     SIGNATURE_DOMAIN as CATALOG_SIGNATURE_DOMAIN,
     CatalogError,
+    _L,
     _decompress,
+    _equal,
+    _mul,
     ed25519_public_key,
     ed25519_sign,
     ed25519_verify,
@@ -79,6 +83,15 @@ ROLE_DOMAINS = {
     'build-manifest': MANIFEST_DOMAIN,
     'artifact-catalog': CATALOG_SIGNATURE_DOMAIN,
 }
+UPDATE_DELEGATION_DOMAIN = b'open-shorebird.update-delegation-signature.v3:'
+PATCH_ARTIFACT_DOMAIN = b'open-shorebird.patch-artifact-signature.v3:'
+ONLINE_SELECTION_DOMAIN = b'open-shorebird.online-selection-signature.v3:'
+SIGNER_DOMAINS = {
+    **{role: (domain,) for role, domain in ROLE_DOMAINS.items()},
+    'root': (ROOT_DOMAIN, DELEGATIONS_DOMAIN, UPDATE_DELEGATION_DOMAIN),
+    'patch-artifact': (PATCH_ARTIFACT_DOMAIN,),
+    'online-selection': (ONLINE_SELECTION_DOMAIN,),
+}
 MAX_ROOT_CHAIN = 16
 MAX_KEYS = 32
 MAX_BUNDLE_BYTES = 32 * 1024
@@ -88,6 +101,14 @@ TIME_PATTERN = re.compile(r'^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$')
 # production verification and production engine builds refuse any root that
 # contains it.
 DEVELOPMENT_ROOT_KEYS = (TESTDATA / 'root-1.DEVELOPMENT-ONLY.pem',)
+SELECTION_V3_DEVELOPMENT_ROOT_IDS = frozenset({
+    'sha256:bef60c6fb8ed0cee372bf3f5dee7a81e6ef562f6bddabdbb0612a04d087d5be5',
+    'sha256:7302c152e1883da63648525844fff567c61a4f0542f6b7948ca2e10d4f2a986d',
+    'sha256:157f2b10ae226c8018d84b362337ebac589b3d8c3e5ebf56e301a895760b08e8',
+    'sha256:aea5e3ecea9aa2528a221cde9b78b93fe5cc1bac58ae2ca5c7b2323c4038718a',
+    'sha256:f966fc50ffde3e77aac041c4ecd7d049b9b3b0ef56740f365bb029b3a8a436bd',
+    'sha256:4ecffcf1d02a6468e1f016e9c2507ca54d29830e803d1bf3052b6e22d47077a3',
+})
 
 
 class TrustError(ValueError):
@@ -99,7 +120,7 @@ class TrustError(ValueError):
 
 
 def development_root_key_ids() -> set[str]:
-    return {key_id(load_public_key(path)) for path in DEVELOPMENT_ROOT_KEYS}
+    return set(SELECTION_V3_DEVELOPMENT_ROOT_IDS) | {key_id(load_public_key(path)) for path in DEVELOPMENT_ROOT_KEYS}
 
 
 def development_root_public_keys() -> set[str]:
@@ -178,11 +199,25 @@ def open_envelope(document: Any, what: str) -> tuple[bytes, list[tuple[str, byte
     return payload, signatures
 
 
-def count_valid(domain: bytes, payload: bytes, signatures: list[tuple[str, bytes]], keys: dict[str, bytes]) -> int:
+@lru_cache(maxsize=1024)
+def strict_ed25519_point(raw: bytes) -> bool:
+    """Accept canonical, nonidentity points in the prime-order subgroup."""
+    point = _decompress(raw)
+    identity = (0, 1, 1, 0)
+    return point is not None and not _equal(point, identity) and _equal(_mul(_L, point), identity)
+
+
+def strict_ed25519_verify(public: bytes, message: bytes, signature: bytes) -> bool:
+    return (len(signature) == 64 and strict_ed25519_point(public)
+            and strict_ed25519_point(signature[:32]) and ed25519_verify(public, message, signature))
+
+
+def count_valid(domain: bytes, payload: bytes, signatures: list[tuple[str, bytes]], keys: dict[str, bytes],
+                *, strict: bool = False) -> int:
     """Distinct authorized keys whose signature verifies. Others are ignored (TUF)."""
     message = signed_message(domain, payload)
-    return sum(1 for kid, signature in signatures
-               if kid in keys and ed25519_verify(keys[kid], message, signature))
+    verify = strict_ed25519_verify if strict else ed25519_verify
+    return sum(1 for kid, signature in signatures if kid in keys and verify(keys[kid], message, signature))
 
 
 # ---------------------------------------------------------------------------
@@ -267,12 +302,13 @@ def validate_payload(document: Any, kind: str) -> list[str]:
 
 class VerifiedTrust:
     def __init__(self, root: dict, root_payload: bytes, delegations: dict, delegations_payload: bytes,
-                 chain_root_key_ids: set[str]):
+                 chain_root_key_ids: set[str], root_history: list[bytes]):
         self.root = root
         self.root_payload = root_payload
         self.delegations = delegations
         self.delegations_payload = delegations_payload
         self.chain_root_key_ids = frozenset(chain_root_key_ids)
+        self.root_history = tuple(root_history)
 
     @property
     def root_key_ids(self) -> set[str]:
@@ -307,7 +343,8 @@ class VerifiedTrust:
 
 
 def verify_bundle(bundle: Any, pinned_root: bytes, min_delegations_version: int = 1, *,
-                  at: str | None = None, production: bool = False) -> VerifiedTrust:
+                  at: str | None = None, production: bool = False,
+                  strict_history: bool = False) -> VerifiedTrust:
     """Verifies `bundle` (bytes or a parsed document) against the compiled pin.
 
     `at` adds the checks only tooling makes (expiry and validity windows):
@@ -323,6 +360,7 @@ def verify_bundle(bundle: Any, pinned_root: bytes, min_delegations_version: int 
     root = parse_payload(pinned_root, 'release-root')
     chain_root_key_ids = {key['key_id'] for key in root['keys']}
     root_payload = pinned_root
+    root_history = [pinned_root]
     schema = _schema('release-trust.v2.schema.json')
     errors = schema_errors(bundle, schema, schema)
     if errors:
@@ -334,33 +372,47 @@ def verify_bundle(bundle: Any, pinned_root: bytes, min_delegations_version: int 
         candidate = parse_payload(payload, 'release-root')
         chain_root_key_ids.update(key['key_id'] for key in candidate['keys'])
         if candidate['version'] <= root['version']:
+            if strict_history and (
+                index != 0 or payload != pinned_root
+                or count_valid(ROOT_DOMAIN, payload, signatures, _keys(root['keys'], 'root'),
+                               strict=True) < root['threshold']
+            ):
+                raise TrustError('trust_unverified', 'invalid pinned root envelope or repeated root version')
             continue
         if candidate['version'] != root['version'] + 1:
             raise TrustError('trust_unverified', f'root version {candidate["version"]} does not follow '
                                                  f'{root["version"]}')
         old_keys = _keys(root['keys'], 'root')
         new_keys = _keys(candidate['keys'], 'root')
-        if (count_valid(ROOT_DOMAIN, payload, signatures, old_keys) < root['threshold']
-                or count_valid(ROOT_DOMAIN, payload, signatures, new_keys) < candidate['threshold']):
+        if (count_valid(ROOT_DOMAIN, payload, signatures, old_keys, strict=strict_history) < root['threshold']
+                or count_valid(ROOT_DOMAIN, payload, signatures, new_keys,
+                               strict=strict_history) < candidate['threshold']):
             raise TrustError('trust_unverified', f'root version {candidate["version"]} is not signed by '
                                                  'thresholds of both the previous and its own keys')
         root, root_payload = candidate, payload
+        root_history.append(payload)
     payload, signatures = open_envelope(bundle['delegations'], 'delegations')
     delegations = parse_payload(payload, 'release-delegations')
     if delegations['root_version'] != root['version']:
         raise TrustError('trust_unverified', f'delegations are for root version {delegations["root_version"]}, '
                                              f'the chain ends at {root["version"]}')
-    if count_valid(DELEGATIONS_DOMAIN, payload, signatures, _keys(root['keys'], 'root')) < root['threshold']:
+    if count_valid(DELEGATIONS_DOMAIN, payload, signatures, _keys(root['keys'], 'root'),
+                   strict=strict_history) < root['threshold']:
         raise TrustError('trust_unverified', 'delegations are not signed by a threshold of root keys')
     if delegations['version'] < min_delegations_version:
         raise TrustError('trust_rollback', f'delegations version {delegations["version"]} is below the '
                                            f'compiled minimum {min_delegations_version}')
-    root_ids = {key['key_id'] for key in root['keys']}
+    root_ids = chain_root_key_ids if strict_history else {key['key_id'] for key in root['keys']}
     for role in ROLES:
         for entry in delegations['roles'][role]:
             if entry['key_id'] in root_ids:
                 raise TrustError('trust_malformed', f'{entry["key_id"]} is both a root key and a {role} key')
-    trust = VerifiedTrust(root, root_payload, delegations, payload, chain_root_key_ids)
+    if strict_history:
+        points = [k['public_key'] for raw in root_history for k in parse_payload(raw, 'release-root')['keys']]
+        points += [k['public_key'] for entries in delegations['roles'].values() for k in entries]
+        if any(not strict_ed25519_point(_b64decode(point, 'public_key')) for point in points):
+            raise TrustError('trust_unverified', 'invalid or weak Ed25519 public key')
+    trust = VerifiedTrust(root, root_payload, delegations, payload, chain_root_key_ids, root_history)
     if at is not None:
         moment = parse_time(at)
         if moment >= parse_time(root['expires_at']):
@@ -393,10 +445,16 @@ def root_payload(keys: list[bytes], *, version: int, threshold: int, expires_at:
 
 
 def sign_root(payload: dict, seeds: list[bytes], previous: dict | None = None,
-              previous_seeds: list[bytes] = ()) -> dict:
+              previous_seeds: list[bytes] = (), *, at: str | None = None) -> dict:
     errors = validate_payload(payload, 'release-root')
     if errors:
         raise TrustError('trust_malformed', '; '.join(errors))
+    if at is not None:
+        moment = parse_time(at)
+        if moment >= parse_time(payload['expires_at']) or (
+            previous is not None and moment >= parse_time(previous['expires_at'])
+        ):
+            raise TrustError('trust_expired', 'root signing requires unexpired roots')
     own = {key['key_id'] for key in payload['keys']}
     signers = list(seeds)
     if previous is None:
@@ -512,10 +570,16 @@ def _sign_command(args: argparse.Namespace) -> int:
     if args.key_id != key_id(public):
         print(f'error: this signer holds {key_id(public)}, not {args.key_id}', file=sys.stderr)
         return 2
-    message = args.message.encode('ascii')
-    domain = ROLE_DOMAINS[args.role]
-    if not message.startswith(domain) or not re.fullmatch(rb'[0-9a-f]{64}', message[len(domain):]):
-        print(f'error: a {args.role} key signs only {domain.decode()}<sha256 hex> messages', file=sys.stderr)
+    message = args.message.encode('utf-8')
+    requested_role = args.role or args.signer_role or 'build-manifest'
+    if ((args.signer_role is None and requested_role not in ROLE_DOMAINS)
+            or (args.signer_role is not None and requested_role != args.signer_role)):
+        print('error: the requested role does not match an independently configured signer role', file=sys.stderr)
+        return 3
+    domains = SIGNER_DOMAINS[requested_role]
+    if not any(message.startswith(domain) and re.fullmatch(rb'[0-9a-f]{64}', message[len(domain):])
+               for domain in domains):
+        print(f'error: message is outside the {requested_role} signer domain allowlist', file=sys.stderr)
         return 3
     sys.stdout.write(base64.b64encode(ed25519_sign(seed, message)).decode('ascii') + '\n')
     return 0
@@ -569,7 +633,9 @@ def main(argv: list[str] | None = None) -> int:
 
     sign = sub.add_parser('sign', help='reference external signer backed by a PEM key')
     sign.add_argument('--key', type=Path, required=True)
-    sign.add_argument('--role', choices=ROLES, default='build-manifest')
+    sign.add_argument('--role', choices=SIGNER_DOMAINS)
+    sign.add_argument('--signer-role', choices=SIGNER_DOMAINS,
+                      help='configure the fixed signer role before passing protocol request arguments')
     sign.add_argument('--key-id', required=True)
     sign.add_argument('--message', required=True, help='the ASCII message to sign (domain + sha256 hex)')
 
@@ -586,7 +652,8 @@ def main(argv: list[str] | None = None) -> int:
             if args.previous:
                 data, _ = open_envelope(_load(args.previous), str(args.previous))
                 previous = parse_payload(data, 'release-root')
-            document = sign_root(payload, seeds, previous, [load_private_seed(p) for p in args.previous_key])
+            document = sign_root(payload, seeds, previous, [load_private_seed(p) for p in args.previous_key],
+                                 at=now_text())
             _write(args.output, document)
             print(f'{args.output}: release root version {args.version}')
         elif args.command == 'delegate':

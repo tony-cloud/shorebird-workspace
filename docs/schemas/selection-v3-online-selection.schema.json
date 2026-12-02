@@ -1,0 +1,6 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/tony-cloud/shorebird-workspace/docs/schemas/selection-v3-online-selection.schema.json",
+  "title": "Open Shorebird online-selection, selection protocol 3",
+  "$ref": "selection-v3-wire.schema.json#/$defs/online-selection"
+}

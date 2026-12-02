@@ -411,7 +411,7 @@ def sign_root_version(store: Store, *, version: int, root_keys: list[dict], thre
                               expires_at=expires)
     previous = store.root_payload(version - 1) if version > 1 else None
     document = rt.sign_root(payload, [store.seed(k) for k in root_keys], previous,
-                            [store.seed(k) for k in previous_keys])
+                            [store.seed(k) for k in previous_keys], at=time_text(now()))
     path = store.trust_path(f'root.v{version}.json')
     if path.exists():
         raise ProvisionError(f'{path} already exists; it is never re-signed')
@@ -580,7 +580,9 @@ def command_rotate(args: argparse.Namespace) -> int:
         if not 1 <= threshold <= count:
             raise ProvisionError(f'--threshold must be 1..{count}')
         root_expires = args.root_expires or years_from_now(ROOT_YEARS)
-        rt.parse_time(root_expires)
+        at = now()
+        if at >= rt.parse_time(root_expires) or at >= rt.parse_time(state['root']['expires_at']):
+            raise ProvisionError('root rotation requires unexpired previous and new roots')
         new_keys = [store.create_key('root') for _ in range(count)]
         version = state['root']['version'] + 1
         sign_root_version(store, version=version, root_keys=new_keys, threshold=threshold, expires=root_expires,
@@ -680,6 +682,19 @@ def compute_pins(store: Store) -> dict:
 
 def server_public_keys(store: Store) -> list[str]:
     return [k['public_key'] for k in store.keys(SERVER_ROLE)]
+
+
+def command_selection_v3_trust(args: argparse.Namespace) -> int:
+    """Export current public authority starting at the independently configured pin."""
+    store = Store.open(args.private_dir, create=False, mode=None)
+    root = store.state['root']
+    chain = [store.root_envelope(version) for version in range(root['pinned_version'], root['version'] + 1)]
+    document = rt.bundle(chain, store.delegations_envelope())
+    data = rt.canonical_json(document)
+    rt.verify_bundle(data, store.pin_bytes(), at=time_text(now()), production=store.production,
+                     strict_history=True)
+    atomic_write(args.output, data)
+    return 0
 
 
 def gn_text(pins: dict) -> str:
@@ -1535,6 +1550,9 @@ def main(argv: list[str] | None = None) -> int:
         command = sub.add_parser(name, parents=[common], help='check private dir, repository pins and GitHub')
         command.add_argument('--skip-repo', action='store_true', help='do not check the repository pins')
     sub.add_parser('env', parents=[common], help='print build-machine environment lines')
+    export = sub.add_parser('selection-v3-trust', parents=[common],
+                            help='export the current trust chain from the configured pin')
+    export.add_argument('--output', type=Path, required=True)
     release = sub.add_parser('server-release', parents=[common],
                              help='build signed server updates for every platform; --publish releases them')
     release.add_argument('--development', action='store_true',
@@ -1564,6 +1582,8 @@ def main(argv: list[str] | None = None) -> int:
             return command_sync(args)
         if args.command == 'env':
             return command_env(args)
+        if args.command == 'selection-v3-trust':
+            return command_selection_v3_trust(args)
         if args.command == 'server-release':
             return command_server_release(args)
         return command_status(args, strict=args.command == 'verify')

@@ -1,0 +1,6 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/tony-cloud/shorebird-workspace/docs/schemas/selection-v3-update-delegation.schema.json",
+  "title": "Open Shorebird update-delegation, selection protocol 3",
+  "$ref": "selection-v3-wire.schema.json#/$defs/update-delegation"
+}
