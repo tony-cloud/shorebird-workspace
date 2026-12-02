@@ -1,0 +1,690 @@
+{
+  "date": "2026-12-02",
+  "completed_on": "2026-12-03",
+  "record": "P3 installed engine and policy admission",
+  "status": "passed_local_gate",
+  "contract": "docs/HARDENING_IMPLEMENTATION_CONTRACT.md#p3-bind-the-installed-engine-and-policy-to-deployment-trust",
+  "design": "docs/HARDENING_P3_IMPLEMENTATION.md",
+  "inputs": {
+    "checkout_heads_before_p3_source_pins": {
+      "workspace": "a0759795677b32a39eab15614de5e63ef640a9ec",
+      "dart": "839054e060cdeb1b5ece11d10be9a1f1dfa2c105",
+      "flutter": "179d8be4f59d5e08d721db3b832150845feebf02",
+      "shorebird": "e28d37ae5797853c25f68b711c9e4d67fadd7997",
+      "updater": "93f7fba590657b207084fce524a7c76c9dc89e3b",
+      "shorebird_server": "7b6187b2a8bbf241bdbe63a6dd6c22494b0b23fe"
+    },
+    "source": {
+      "workspace": "bd6bcb773fde39a079e8dd2464285f807d832361",
+      "dart": "839054e060cdeb1b5ece11d10be9a1f1dfa2c105",
+      "flutter": "fda41a25a6aa871774fb43b2ab0a132a226bb8fd",
+      "shorebird": "c7f8dc5964b0550737d1c332d5254318f209dc40",
+      "updater": "0322c538c27e690f77d707f788d6e0d85330671c",
+      "shorebird_server": "7b6187b2a8bbf241bdbe63a6dd6c22494b0b23fe"
+    },
+    "first_p3_source_pins": {
+      "workspace": "f5463664a099ccb28a147a1fed3b147055a3cd17",
+      "flutter": "52b45206e07df75b0efd4bb672436fee051dd164",
+      "shorebird": "733670dbf5e9ac9affe93aa7115639a2ccef1fe7",
+      "updater": "c4a2ebc9605ac25737b0d576dae17c45e4d26a11",
+      "dart": "839054e060cdeb1b5ece11d10be9a1f1dfa2c105"
+    },
+    "native_compilation_fix_pins": {
+      "workspace": "ff62afb1e8ca786cbee8caedf6c0b557480a6445",
+      "flutter": "e2f8c17d3d37321cd6de44a69ea442dae190fbc7",
+      "shorebird": "1877fd875a95124a93707d25bddc879ee6d38527",
+      "updater": "c4a2ebc9605ac25737b0d576dae17c45e4d26a11"
+    },
+    "source_freeze": "Packaging and updater owners reviewed and tested the P3 code before the first P3 source pins. Subsequent pins added per-attempt engine isolation, Windows fixture changes, the cold-boot accounting regression and common native fixture corrections. The December 3 common gate pins added the exact-profile controls, CI verifier and test assertions. The Cocoa follow-ups added Objective-C nullability annotations and preserved logical signed resource paths for Security.framework.",
+    "host": "macOS 26.7.2 arm64, Darwin 25.6.0",
+    "logs_directory": "/private/tmp/shorebird-hardening-20261202",
+    "deployment_policy_fixture": "testdata/p3_deployment_trust.json"
+  },
+  "source_pins_and_contracts": {
+    "status": "passed",
+    "evidence_class": "source pin and workflow verification with focused Python tests",
+    "workspace_revision": "f5463664a099ccb28a147a1fed3b147055a3cd17",
+    "final_pin_recheck": {
+      "status": "passed",
+      "workspace_revision": "bd6bcb773fde39a079e8dd2464285f807d832361",
+      "result": "The logical resource-path correction pins matched across workspace gitlinks, Flutter DEPS and engine symlinks, CLI pins, shared deployment fixtures and the revision-only SDK lock.",
+      "source_log": "/private/tmp/shorebird-hardening-20261202/p3-final-source-gate/source-pins-resourcefix.log",
+      "cli_toolchain_pin_tests": {
+        "command": "/opt/homebrew/bin/python3.15 scripts/test_cli_toolchain_pins.py -v",
+        "passed": 6,
+        "exit_code": 0,
+        "log": "/private/tmp/shorebird-hardening-20261202/p3-final-source-gate/cli-toolchain-pins-resourcefix.log"
+      },
+      "scope": "The 28 contract tests plus one optional skip and the 382 workflow checks were run at the earlier b678b6e pins."
+    },
+    "cocoa_header_pin_recheck": {
+      "status": "passed",
+      "workspace_revision": "74640144ab78b4fd6fb926efca12d0469e332f14",
+      "result": "The Cocoa header correction pins matched across workspace gitlinks, Flutter DEPS and engine symlinks, CLI pins, shared deployment fixtures and the revision-only SDK lock.",
+      "source_log": "/private/tmp/shorebird-hardening-20261202/p3-final-source-gate/source-pins-cocoa-refresh.log",
+      "cli_toolchain_pin_tests": {
+        "command": "/opt/homebrew/bin/python3.15 scripts/test_cli_toolchain_pins.py -v",
+        "passed": 6,
+        "exit_code": 0,
+        "log": "/private/tmp/shorebird-hardening-20261202/p3-final-source-gate/cli-toolchain-pins-cocoa-refresh.log"
+      },
+      "scope": "The 28 contract tests plus one optional skip and the 382 workflow checks were run at the previous pins."
+    },
+    "previous_pin_recheck": {
+      "status": "passed",
+      "workspace_revision": "b678b6eef7a8e1b3b8b5613c28df90f64e1caec6",
+      "result": "Workspace gitlinks, active checkouts, Flutter DEPS and symlinks, CLI pins, the shared fixture and the revision-only SDK lock all matched.",
+      "source_log": "/private/tmp/shorebird-hardening-20261202/p3-final-source-gate/source-pins.log",
+      "checks": [
+        {
+          "command": "/opt/homebrew/bin/python3.15 scripts/test_hardening_contracts.py -v",
+          "total": 29,
+          "passed": 28,
+          "skipped": 1,
+          "skip_reason": "The optional jsonschema comparison requires the jsonschema package.",
+          "exit_code": 0,
+          "log": "/private/tmp/shorebird-hardening-20261202/p3-final-source-gate/hardening-contracts.log"
+        },
+        {
+          "command": "/opt/homebrew/bin/python3.15 scripts/test_cli_toolchain_pins.py -v",
+          "passed": 6,
+          "exit_code": 0,
+          "log": "/private/tmp/shorebird-hardening-20261202/p3-final-source-gate/cli-toolchain-pins.log"
+        },
+        {
+          "command": "scripts/verify_ci_workflow.sh",
+          "static_workflow_run_blocks_checked": 382,
+          "exit_code": 0,
+          "log": "/private/tmp/shorebird-hardening-20261202/p3-final-source-gate/workflow-contract.log"
+        }
+      ]
+    },
+    "environment_log": "/private/tmp/shorebird-hardening-20261202/p3-source-pins/environment.txt",
+    "result": "Active HEADs match the workspace gitlinks. Flutter DEPS and engine symlinks select the intended Dart and updater. CLI Flutter and engine pins agree, and the workspace and Flutter deployment fixtures match byte for byte. The pinned SDK lock remains unpublished, revision-only, with zero archive entries.",
+    "logs": [
+      "/private/tmp/shorebird-hardening-20261202/p3-source-pins/active-source-pins.log",
+      "/private/tmp/shorebird-hardening-20261202/p3-source-pins/dart-sdk-lock-python315.log",
+      "/private/tmp/shorebird-hardening-20261202/p3-source-pins/open-infrastructure-defaults.log"
+    ],
+    "checks": [
+      {
+        "command": "scripts/verify_ci_workflow.sh",
+        "static_workflow_run_blocks_checked": 382,
+        "exit_code": 0,
+        "log": "/private/tmp/shorebird-hardening-20261202/p3-source-pins/workflow-contract.log"
+      },
+      {
+        "command": "/opt/homebrew/bin/python3.15 scripts/test_hardening_contracts.py -v",
+        "passed": 28,
+        "skipped": 1,
+        "skip_reason": "The optional jsonschema comparison requires the jsonschema package.",
+        "exit_code": 0,
+        "log": "/private/tmp/shorebird-hardening-20261202/p3-source-pins/hardening-contracts-python315.log"
+      },
+      {
+        "command": "/opt/homebrew/bin/python3.15 scripts/test_cli_toolchain_pins.py -v",
+        "python": "3.15.1",
+        "passed": 6,
+        "exit_code": 0,
+        "log": "/private/tmp/shorebird-hardening-20261202/p3-source-pins/cli-toolchain-pins-homebrew-python315.log",
+        "retry": "Xcode Python 3.9.6 could not run the archive test because its tarfile API lacks extraction filters. The rerun used Homebrew Python 3.15.1."
+      }
+    ]
+  },
+  "packaging_and_cli": {
+    "status": "passed",
+    "evidence_class": "focused Flutter and CLI tool tests and portable Linux final-host runner fixture tests",
+    "tests": [
+      {
+        "suite": "Flutter Shorebird manifest, release artifact and related tool tests",
+        "working_directory": "flutter/packages/flutter_tools",
+        "command": "dart test test/general.shard/shorebird/shorebird_build_manifest_test.dart test/general.shard/shorebird/shorebird_release_artifact_test.dart test/general.shard/shorebird/shorebird_yaml_test.dart test/general.shard/shorebird/shorebird_native_selection_test.dart",
+        "passed": 113,
+        "exit_code": 0,
+        "log": "/private/tmp/p3-flutter-final-runner-shell-focused-tests.log"
+      },
+      {
+        "suite": "Linux final-host runner parser and execution policy",
+        "working_directory": "flutter/packages/flutter_tools",
+        "command": "python3 test/general.shard/shorebird/shorebird_linux_deployment_test.py",
+        "passed": 5,
+        "exit_code": 0,
+        "log": "/private/tmp/p3-flutter-final-runner-shell-python-tests-cleanup.log"
+      },
+      {
+        "suite": "Shorebird CLI profile, release, patch and related tests",
+        "working_directory": "shorebird/packages/shorebird_cli",
+        "command": "dart test test/src/security_profile_test.dart test/src/commands/release/release_command_test.dart test/src/commands/patch/patch_command_test.dart test/src/artifact_builder/artifact_builder_test.dart",
+        "passed": 460,
+        "exit_code": 0,
+        "log": "/private/tmp/p3-cli-shorebird-remediation-tests-final2.log"
+      }
+    ],
+    "static_checks": {
+      "format": "clean",
+      "analysis": "clean",
+      "analysis_logs": [
+        "/private/tmp/p3-flutter-shorebird-remediation-analyze-final5.log",
+        "/private/tmp/p3-flutter-final-runner-shell-analyze-cleanup.log",
+        "/private/tmp/p3-cli-shorebird-remediation-analyze-final2.log"
+      ]
+    },
+    "source_references": [
+      "flutter/packages/flutter_tools/test/general.shard/shorebird/shorebird_build_manifest_test.dart",
+      "flutter/packages/flutter_tools/test/general.shard/shorebird/shorebird_release_artifact_test.dart"
+    ],
+    "coverage": [
+      "Shared deployment signer policy and manifest shape, expected ABI and loader paths, complete Android artifacts versus explicit splits, and component versus final-host report stages.",
+      "Component admission verifies signed release records. The final host owns engine and deployment verification. A Play AAB upload signer leaves the installed APK signer pending.",
+      "Source review accepted direct Java invocation of the SDK apksigner JAR on Windows. The JAR reported version 0.9 under Java on macOS.",
+      "Source review accepted Linux runner PT_INTERP validation, effective execution checks and inspection of the same retained executable descriptor."
+    ],
+    "cli_test_sdk": "Cached Dart 3.14.0-edge.89615fb4377fe0fbb2f2cee972566995fb5f51d8. The CLI wrapper could not bootstrap against unpublished SDK pins; the P2 managed-bootstrap gate was not rerun."
+  },
+  "updater": {
+    "status": "passed",
+    "build_profile": "Default legacy compile profile with SHOREBIRD_SECURITY_PROFILE unset. The admission tests exercise hardened signed policy fixtures.",
+    "tools": {
+      "rust_and_cargo": "1.97.0",
+      "target": "aarch64-apple-darwin",
+      "darwin": "25.6.0"
+    },
+    "focused_engine_abi": {
+      "status": "passed",
+      "evidence_class": "updater C ABI tests with controlled signed policy, loader and identity fixtures",
+      "command": "cargo +1.97.0 test -p updater --locked installed_yaml_tests -- --test-threads=1",
+      "passed": 15,
+      "exit_code": 0,
+      "log": "/private/tmp/shorebird-hardening-20261202/p3-updater/mac-sealed-resource-final-installed-yaml.log",
+      "coverage": "Raw policy before options, scope and repeats at all C initializers, signed v2 route enforcement, typed root failures, sticky refusal across concurrent grants, retained source identity, and repair with installation data preserved."
+    },
+    "full_suite": {
+      "status": "passed",
+      "date": "2026-12-03",
+      "evidence_class": "macOS arm64 updater suite including signed logical resource path coverage",
+      "tested_source": "Updater dbead6f16caee0d3c654201380b5ccd768b3c80e plus the reviewed library/src/package_identity.rs resource path changes.",
+      "committed_as": "0322c538c27e690f77d707f788d6e0d85330671c",
+      "post_run_source_blob": "f7ef7514c176cf78367c9914e0b7294379448bd0",
+      "source_provenance": "The source owner froze the tested changes before the run. The frozen bytes were committed during the run. The clean post-run worktree file matched the committed blob. The checker did not capture a pre-run hash.",
+      "command": "cargo +1.97.0 test -p updater --locked -- --test-threads=1",
+      "passed": 510,
+      "ignored": 1,
+      "ignored_test": "updater::tests::linked_aot_host_e2e requires separate CLI-produced linked AOT inputs and an explicit ignored-test run.",
+      "failed": 0,
+      "exit_code": 0,
+      "log": "/private/tmp/shorebird-hardening-20261203/p3-updater/full-suite.log",
+      "warnings": "The Linux deployment-enrollment error variants are unused on this target."
+    },
+    "cold_boot_full_suite": {
+      "status": "passed",
+      "evidence_class": "macOS arm64 updater test suite including the cold-boot accounting regression",
+      "tested_source": "Updater c4a2ebc9605ac25737b0d576dae17c45e4d26a11 plus the new tests in library/src/c_api/installed_yaml_tests.rs, subsequently committed as dbead6f16caee0d3c654201380b5ccd768b3c80e.",
+      "command": "rustup run 1.97.0 cargo test -p updater --locked -- --test-threads=1",
+      "target_directory": "/private/tmp/shorebird-hardening-20261202/p3-updater/p3-persisted-v2-focused-target",
+      "passed": 509,
+      "ignored": 1,
+      "ignored_test": "updater::tests::linked_aot_host_e2e requires separate CLI-produced linked AOT inputs and an explicit ignored-test run.",
+      "failed": 0,
+      "exit_code": 0,
+      "log": "/private/tmp/shorebird-hardening-20261202/p3-updater/p3-persisted-v2-full.log"
+    },
+    "first_p3_full_suite": {
+      "status": "passed",
+      "evidence_class": "macOS arm64 updater test suite",
+      "command": "cargo +1.97.0 test -p updater --locked -- --test-threads=1",
+      "passed": 507,
+      "ignored": 1,
+      "ignored_test": "updater::tests::linked_aot_host_e2e requires separate CLI-produced linked AOT inputs and an explicit ignored-test run.",
+      "failed": 0,
+      "exit_code": 0,
+      "log": "/private/tmp/shorebird-hardening-20261202/p3-updater/mac-sealed-resource-final-full-native.log"
+    },
+    "macos_static_resources": {
+      "status": "passed",
+      "evidence_class": "package identity unit tests and native macOS Security.framework calls with an ad-hoc signed local app",
+      "command": "cargo +1.97.0 test -p updater --locked package_identity:: -- --test-threads=1",
+      "passed": 5,
+      "exit_code": 0,
+      "log": "/private/tmp/shorebird-hardening-20261202/p3-updater/mac-sealed-resource-final-package-identity.log",
+      "coverage": "The intact bundle passed static verification. A change to a sealed resource left dynamic validity intact and failed static verification with a typed refusal. The Apple team requirement refused the ad-hoc runner."
+    },
+    "private_abi_and_header": {
+      "status": "passed",
+      "evidence_class": "macOS arm64 release library symbol inspection and C11/C++17 header compile checks",
+      "private_declarations": 15,
+      "engine_static_private_symbols": 15,
+      "default_dylib_private_symbols": 0,
+      "all_features_dylib_private_symbols": 0,
+      "symbol_tool": "LLVM 23 nm",
+      "warnings": "macOS builds reported that the Linux deployment-enrollment error variants were unused on that target.",
+      "artifacts": [
+        "/private/tmp/shorebird-hardening-20261202/p3-updater/mac-sealed-resource-static-target/aarch64-apple-darwin/release/libupdater.a",
+        "/private/tmp/shorebird-hardening-20261202/p3-updater/mac-sealed-resource-default-target/aarch64-apple-darwin/release/libupdater.dylib",
+        "/private/tmp/shorebird-hardening-20261202/p3-updater/mac-sealed-resource-all-features-target/aarch64-apple-darwin/release/libupdater.dylib"
+      ]
+    },
+    "cold_boot_accounting_regression": {
+      "status": "passed",
+      "evidence_class": "updater signed policy and patch fixture with a real cold-process reopen of retained state",
+      "tested_source": "Updater c4a2ebc9605ac25737b0d576dae17c45e4d26a11 plus the new tests in library/src/c_api/installed_yaml_tests.rs, subsequently committed as dbead6f16caee0d3c654201380b5ccd768b3c80e.",
+      "command": "rustup run 1.97.0 cargo test -p updater --locked c_api::installed_yaml_tests::persisted_v2_boot -- --test-threads=1 --nocapture",
+      "target_directory": "/private/tmp/shorebird-hardening-20261202/p3-updater/p3-persisted-v2-focused-target",
+      "passed": 2,
+      "child_process_passed": 1,
+      "exit_code": 0,
+      "log": "/private/tmp/shorebird-hardening-20261202/p3-updater/p3-persisted-v2-focused-retry2.log",
+      "coverage": "The ABI authorized and committed the signed v2 patch, refused a second attempt with an incorrect scope, and accepted the first attempt's successful launch report. A child process reopened the retained state, selected PATCH 1 with the same digest and installation identity, and confirmed that app data was retained and the patch remained eligible. A separate sticky integrity case vetoed new source and reporting operations.",
+      "scope": "The tests use disposable keys, a synthetic deployment observer and interpreter fixture bytes. The native engine gate covers ownership of per-attempt loader and reporting grants."
+    },
+    "test_counts": "The full run with 510 passes supersedes the earlier runs with 509 and 507 passes. The focused C ABI, package identity and cold-boot runs repeat cases in the full updater suite."
+  },
+  "linux_updater": {
+    "status": "passed_cross_compile",
+    "evidence_class": "Linux x86_64 cross compilation on macOS arm64, including Linux test code",
+    "tools": {
+      "rust": "1.97.0",
+      "zig": "0.17.1"
+    },
+    "source": "Scratch source synced from the P3 updater worktree, including final admission.rs cfg and formatting changes.",
+    "checks": [
+      {
+        "command": "cargo +1.97.0 rustc -p updater --locked --lib --crate-type staticlib --target x86_64-unknown-linux-gnu -- --cfg shorebird_engine_static",
+        "exit_code": 0,
+        "log": "/private/tmp/updater-linux-postcfg-staticlib-1202.log",
+        "artifact": "/private/tmp/updater-linux-zig-target-rerun-1202/x86_64-unknown-linux-gnu/debug/libupdater.a"
+      },
+      {
+        "command": "cargo +1.97.0 check -p updater --locked --tests --target x86_64-unknown-linux-gnu",
+        "exit_code": 0,
+        "log": "/private/tmp/updater-linux-postcfg-tests-1202.log"
+      }
+    ]
+  },
+  "source_review": {
+    "status": "accepted",
+    "evidence_class": "source review",
+    "scope": "Core admission review and follow-up review of the per-attempt isolation changes. The Windows fixture's source and compiled VERSIONINFO resource were accepted separately.",
+    "coverage": [
+      "Raw admission precedes route and scope checks. Sticky integrity refusal blocks subsequent key, patch and source grants.",
+      "A fallback requires the original retained AOT identity. Dual-mode hosts decline startup after admission failure.",
+      "macOS private installed-resource proof follows the selected owner and resource seals. The export filters cover 15 engine-private interfaces.",
+      "Private attempt handles carry admitted identity to loader and reporting callbacks. An ordinary rejected attempt cannot take over a committed source or cancel an earlier admitted engine's launch accounting."
+    ],
+    "source_references": [
+      "flutter/engine/src/flutter/shell/common/shorebird/shorebird.cc",
+      "flutter/engine/src/flutter/shell/common/shorebird/private_admission_darwin.lst",
+      "flutter/engine/src/flutter/shell/common/shorebird/private_admission_elf.map",
+      "flutter/engine/src/flutter/shell/platform/darwin/macos/framework/Source/FlutterEngine.mm",
+      "updater/library/src/integrity.rs",
+      "updater/library/src/package_identity.rs"
+    ]
+  },
+  "macos_common_native": {
+    "status": "passed",
+    "evidence_class": "native macOS hardened arm64 release engine tests",
+    "target": "shorebird_unittests",
+    "tested_workspace": "b678b6eef7a8e1b3b8b5613c28df90f64e1caec6",
+    "tested_flutter": "e024f8c10c1038cb93f7ac2da738ccc18848b246",
+    "tested_updater": "dbead6f16caee0d3c654201380b5ccd768b3c80e",
+    "source_state": "/private/tmp/shorebird-hardening-20261202/p3-native-host/source-state-final-exact-profile-pins.txt",
+    "attempt_isolation": "The suite exercised per-attempt handles, ordinary checked refusal and retry, retained bundled and prepared sources, and sticky refusal.",
+    "output_directory": "flutter/engine/src/out/macos_release_arm64_p3_native_host_20261202",
+    "profile": "hardened using the canonical development fixture root and development exceptions, SDK 27, full LTO",
+    "toolchain_id": "sha256:41ad394c2b2b645ca51863878bbf70752bf565b188bfcb003de5e1c84ff3c03c",
+    "build": {
+      "exit_code": 0,
+      "arguments": "flutter/engine/src/out/macos_release_arm64_p3_native_host_20261202/args.gn",
+      "gn_command": "/private/tmp/shorebird-hardening-20261202/p3-native-host/gn-command-final-exact-profile-pins.txt",
+      "configuration": "/private/tmp/shorebird-hardening-20261202/p3-native-host/toolchain-security-final-exact-profile.json",
+      "log": "/private/tmp/shorebird-hardening-20261202/p3-native-host/build-final-exact-profile-pins.log",
+      "shorebird_unittests_sha256": "de34a1d286c9ba818c31b24ea00f853bf49ea47e04540042f05fea736f4e9f7d",
+      "libupdater_a_sha256": "c05365f5e7b22d89716bd821d3e1e99f517a72d39ceb5aec60c953d8d374e4cc",
+      "libupdater_a_private_symbols": 15,
+      "libupdater_a_symbol_log": "/private/tmp/shorebird-hardening-20261202/p3-native-host/updater-static-defined-symbols-final-exact-profile.txt"
+    },
+    "test": {
+      "passed": 168,
+      "failed": 0,
+      "skipped": 0,
+      "exit_code": 0,
+      "command_and_environment": "/private/tmp/shorebird-hardening-20261202/p3-native-host/test-final-exact-profile-command.txt",
+      "log": "/private/tmp/shorebird-hardening-20261202/p3-native-host/shorebird-hardened-final-exact-profile-tests.log",
+      "xml": "/private/tmp/shorebird-hardening-20261202/p3-native-host/shorebird-hardened-final-exact-profile.xml",
+      "test_list": "/private/tmp/shorebird-hardening-20261202/p3-native-host/shorebird-hardened-final-exact-profile-list.txt",
+      "inventory_validation_log": "/private/tmp/shorebird-hardening-20261202/p3-native-host/validation-final-exact-profile.log"
+    },
+    "hardened_validator": {
+      "status": "passed",
+      "result": "The common and hardened CI inventory validators accepted the new 168-case XML. The canonical hardened engine/updater profile match and linked Rust mismatch refusal before policy both passed.",
+      "log": "/private/tmp/shorebird-hardening-20261202/p3-native-host/validation-final-exact-profile.log",
+      "source_side_checks": "Before the pause, 19 Python tests, the full Ruby check and source review passed for the revised validator and native control tests.",
+      "workspace_revision": "b678b6eef7a8e1b3b8b5613c28df90f64e1caec6",
+      "flutter_revision": "e024f8c10c1038cb93f7ac2da738ccc18848b246",
+      "old_inventory_negative": {
+        "status": "passed",
+        "date": "2026-12-03",
+        "result": "The revised shorebird-hardened validator refused the older 166-case inventory because it lacks CanonicalHardenedEngineAndRustProfilesMatch and EngineProfileMismatchRefusesBeforePolicy.",
+        "log": "/private/tmp/shorebird-hardening-20261202/p3-native-host/verifier-old166-expected-reject.log"
+      }
+    },
+    "build_environment": {
+      "compiler_path": "/private/tmp/shorebird-hardening-20261202/p3-installed-lld-check/bin",
+      "toolchains": "Metal",
+      "metal_toolchain": "27A266a",
+      "metal_toolchain_id": "com.apple.dt.toolchain.Metal.32023.921.5",
+      "metal_toolchain_asset": "389a215aea89fda945178f9fb8bcdc6aa0e20570",
+      "metal_selection": {
+        "wrapper": "/private/tmp/shorebird-hardening-20261202/p3-metal-selection/xcrun",
+        "wrapper_sha256": "89239709bd28655c072765ae6855d7094d602ae271c8cf17841f4cac8f02512a",
+        "metal_binary_sha256": "ac3dcce4f331e301def076a2280c973c978f72e6622f8576eb3f7c34d1486dd6",
+        "sdk": "macOS SDK 27.0, build 26A425",
+        "behavior": "The local wrapper dispatches the exact macOS metal command directly to the installed official Metal compiler with SDKROOT set from the system xcrun. It preserves the shader arguments and forwards other calls to the system xcrun.",
+        "shader_smoke": "The exact framebuffer shader action produced a Metal library and symbols from the generated inputs. This run needed native permissions for Metal's per-user Clang module cache.",
+        "logs": [
+          "/private/tmp/shorebird-hardening-20261202/p3-native-host/xcrun-sdk-selection-probes.log",
+          "/private/tmp/shorebird-hardening-20261202/p3-native-host/xcode-show-component-escalated.log"
+        ]
+      },
+      "linker": "LLD 23.1.5 from Rust 1.100.1, with Clang 23 retained",
+      "wrapper_sha256": "9093f9c538d21e0e314fbb938c54eef8e870fa57b695b4c2feda30ae9c1927e4",
+      "gcc_ld_sha256": "ee71ee849251934ddb5e6fca1532d5c7522802ab42a6381d75aaa1bf9b1c6043",
+      "rust_lld_sha256": "46bde9e42657f742f3d7fae9f261057ad0bfd2b3055ba37ae02089a80c2200fc",
+      "scope": "The local linker and Metal selection overrides apply to the macOS host gate. The default pinned production build remains unverified."
+    },
+    "earlier_build_failures": [
+      "The prior linker rejected the SDK 27 arm64e.x1-macos target.",
+      "The default xcrun returned the XcodeDefault Metal launcher, which reported a missing Metal toolchain even after installation of the official component.",
+      "After the shader probe passed, compilation reported an unused non-Android result. The updated source annotates that result with [[maybe_unused]] while keeping the call and Android consumption in place."
+    ],
+    "earlier_passing_test_run": {
+      "workspace_revision": "50d1655e569f7b92f9f4c746d37d9851ee5b3b1a",
+      "flutter_revision": "37be92eff43bb1fb1e5c06b3578681f6f37b1139",
+      "updater_revision": "dbead6f16caee0d3c654201380b5ccd768b3c80e",
+      "toolchain_id": "sha256:49d75c072a0b15b4df87ab2ab41d6409df92d23f02a80a56255f8e4828ba885e",
+      "passed": 166,
+      "failed": 0,
+      "skipped": 0,
+      "shorebird_unittests_sha256": "fcd2f86faf60a85d23880f8121c6705bddd6b1088eecfee6c5bd431e93651eef",
+      "libupdater_a_sha256": "833510ba858db7b4f557ac0337ad1dcb7e44d68d9b9d0bc99899761c3521323f",
+      "build_log": "/private/tmp/shorebird-hardening-20261202/p3-native-host/build-final-testfix-pins.log",
+      "log": "/private/tmp/shorebird-hardening-20261202/p3-native-host/shorebird-hardened-final-testfix-tests.log",
+      "xml": "/private/tmp/shorebird-hardening-20261202/p3-native-host/shorebird-hardened-final-testfix.xml",
+      "inventory_validation_log": "/private/tmp/shorebird-hardening-20261202/p3-native-host/validation-common-inventory.log",
+      "hardened_validation_log": "/private/tmp/shorebird-hardening-20261202/p3-native-host/validation-final-testfix.log",
+      "notes": "The common inventory validator passed. The then-current hardened validator refused the run because it could not find the expected profile mismatch text."
+    },
+    "earlier_test_run": {
+      "status": "failed",
+      "workspace_revision": "8d570a03f7942d1657da4261ecf0ba3de2f8b5dd",
+      "flutter_revision": "893223b8d5912acc806b6c91692e29d2d7422a5d",
+      "shorebird_revision": "5ca1dfe95397bff7ce649c39fa76d780259d5bd6",
+      "updater_revision": "dbead6f16caee0d3c654201380b5ccd768b3c80e",
+      "total": 166,
+      "passed": 164,
+      "failed": 2,
+      "log": "/private/tmp/shorebird-hardening-20261202/p3-native-host/shorebird-hardened-final-reviewed-pins-tests.log",
+      "xml": "/private/tmp/shorebird-hardening-20261202/p3-native-host/shorebird-hardened-final-reviewed-pins.xml",
+      "notes": "All eight new attempt tests and the prepared-source regression passed. The corrected tests obtain a fresh attempt after a rejected handle and use mock admission for synthetic marker YAML. Production code is unchanged from this checkpoint."
+    }
+  },
+  "macos_shell_native": {
+    "status": "passed",
+    "evidence_class": "native macOS Shell startup and attempt isolation gate",
+    "target": "//flutter/shell/common:shell_unittests",
+    "output_directory": "flutter/engine/src/out/macos_release_arm64_p3_native_host_20261202",
+    "tested_workspace": "50d1655e569f7b92f9f4c746d37d9851ee5b3b1a",
+    "tested_flutter": "37be92eff43bb1fb1e5c06b3578681f6f37b1139",
+    "tested_updater": "dbead6f16caee0d3c654201380b5ccd768b3c80e",
+    "profile": "macOS arm64 Release with the official GN build setting, hardened development root and exceptions, SDK 27, full LTO, and the scoped Metal and LLD selections.",
+    "build": {
+      "exit_code": 0,
+      "jobs": 4,
+      "binary_sha256": "cbd75294412df4b20e8d51950df228020132f9c04d5b07b0ad270c30ecb629dd",
+      "log": "/private/tmp/shorebird-hardening-20261202/p3-shell/shell-unittests-ninja-resume-20261203.log"
+    },
+    "test": {
+      "filters": [
+        "ShellTest.RefusedCheckedStartupCannotBorrowLiveVMSnapshots",
+        "ShellTest.EngineRootIsolateLaunchesDontTakeVMDataSettings"
+      ],
+      "passed": 2,
+      "failed": 0,
+      "errors": 0,
+      "skipped": 0,
+      "disabled": 0,
+      "exit_code": 0,
+      "log": "/private/tmp/shorebird-hardening-20261202/p3-shell/shell-refusal-tests-host-20261203.log",
+      "xml": "/private/tmp/shorebird-hardening-20261202/p3-shell/shell-refusal-tests-host-20261203.xml",
+      "xml_sha256": "46f0219e3584125f70cac30b9c83ef7da35c7a3bdda179eb8967b1e816c9ac91",
+      "retry": "The sandboxed run exited 134 during Metal Skia context creation before reaching assertions. The same tests passed with host GPU access."
+    },
+    "interrupted_attempt": {
+      "status": "intentionally_interrupted",
+      "paused_on": "2026-12-02",
+      "session_id": 78762,
+      "exit_code": 130,
+      "resumed_on": "2026-12-03",
+      "result": "The user paused while the Shell gate was running. The checker resumed with exclusive use of the same output directory. The interrupted attempt yielded no completed gate result."
+    }
+  },
+  "macos_cocoa_native": {
+    "status": "passed",
+    "evidence_class": "native Cocoa embedder, bundled Mach-O and ELF patch fixtures, and framework export inspection",
+    "target": "flutter_desktop_darwin_unittests",
+    "tested_workspace": "bd6bcb773fde39a079e8dd2464285f807d832361",
+    "tested_flutter": "fda41a25a6aa871774fb43b2ab0a132a226bb8fd",
+    "tested_updater": "0322c538c27e690f77d707f788d6e0d85330671c",
+    "output_directory": "flutter/engine/src/out/macos_release_arm64_p3_native_host_20261202",
+    "profile": "Official GN arm64 Release setting, hardened with development root and exceptions, SDK 27 and full LTO.",
+    "toolchain_id": "sha256:992b7ab2eb442b229c8831d2ba4610775dabc71bc181b1138e7e4aea222bbab2",
+    "profile_artifact": "/private/tmp/shorebird-hardening-20261202/p3-macos-embedder/toolchain-security-resource-fix.json",
+    "build": {
+      "targets": [
+        "flutter/shell/platform/darwin/macos:flutter_desktop_darwin_unittests",
+        "flutter/shell/platform/darwin/macos:flutter_framework"
+      ],
+      "actions_completed": 8,
+      "exit_code": 0,
+      "log": "/private/tmp/shorebird-hardening-20261202/p3-macos-embedder/cocoa-resource-fix-build.log",
+      "cocoa_unittests_sha256": "b552139856357e9f92df75d0b828af3182320921f03e5793f96d6511b924c3fd"
+    },
+    "test": {
+      "passed": 9,
+      "failed": 0,
+      "skipped": 0,
+      "exit_code": 0,
+      "log": "/private/tmp/shorebird-hardening-20261202/p3-macos-embedder/cocoa-resource-fix-tests.log",
+      "xml": "/private/tmp/shorebird-hardening-20261202/p3-macos-embedder/cocoa-resource-fix.xml",
+      "coverage": "Six focused Cocoa engine tests and three FlutterDartProject tests passed. The engine tests loaded real generated AOT Mach-O BASE bytes, repeated a separate ELF PATCH, and verified the ad-hoc signed resource ownership fixture using the logical resource path."
+    },
+    "framework_exports": {
+      "status": "passed",
+      "symbols_examined": 288,
+      "darwin_private_patterns_checked": 12,
+      "private_pattern_matches": 0,
+      "public_key_provider_symbols_present": 2,
+      "framework_sha256": "9a665b1d4a83a6739e2b81af11fb0776931ab74284ee92a660d4ae7c15a2250c",
+      "log": "/private/tmp/shorebird-hardening-20261202/p3-macos-embedder/framework-exports-resource-fix.txt"
+    },
+    "earlier_build_failure": {
+      "workspace_revision": "b678b6eef7a8e1b3b8b5613c28df90f64e1caec6",
+      "flutter_revision": "e024f8c10c1038cb93f7ac2da738ccc18848b246",
+      "result": "At action 4584 of 4649, the compiler required nullability annotations on four NSString resolver parameter declarations. The rerun used the _Nullable correction.",
+      "log": "/private/tmp/shorebird-hardening-20261202/p3-macos-embedder/cocoa-framework-build-retry1.log"
+    },
+    "sealed_resource_failure_checkpoint": {
+      "status": "failed",
+      "workspace_revision": "74640144ab78b4fd6fb926efca12d0469e332f14",
+      "flutter_revision": "ad84c126cdd2d998161b210a2a2aa50547757ca0",
+      "shorebird_revision": "e529f963f28a010ffceb89d5af069e8d3c8b8cd2",
+      "updater_revision": "dbead6f16caee0d3c654201380b5ccd768b3c80e",
+      "build": {
+        "targets": [
+          "flutter/shell/platform/darwin/macos:flutter_desktop_darwin_unittests",
+          "flutter/shell/platform/darwin/macos:flutter_framework"
+        ],
+        "jobs": 2,
+        "actions_completed": 69,
+        "exit_code": 0,
+        "log": "/private/tmp/shorebird-hardening-20261202/p3-macos-embedder/cocoa-framework-build-retry2.log"
+      },
+      "test": {
+        "total": 9,
+        "passed": 8,
+        "failed": 1,
+        "exit_code": 1,
+        "failed_test": "FlutterEngineTest.HardenedMacOSHostVerifiesOwnedSealedResources",
+        "failure": "Security.framework accepted the logical Resources path in the signed owner and rejected the canonical Versions/A/Resources spelling supplied by the resolver.",
+        "coverage": "The real bundled Mach-O load and retained AOT repeat passed, as did the separate real ELF patch fixture repeat, early refusal, foreign path and host rejection, and three FlutterDartProject tests. The ad-hoc signed resource ownership control failed.",
+        "log": "/private/tmp/shorebird-hardening-20261202/p3-macos-embedder/cocoa-tests-8of9-checkpoint.log",
+        "log_sha256": "4307f703e33d46ec3c00eb852e47349eb538ed369af2886813c67413da0db838",
+        "xml": "/private/tmp/shorebird-hardening-20261202/p3-macos-embedder/cocoa-8of9-checkpoint.xml",
+        "xml_sha256": "9c7ad96f06d0dcd03c7ea5a2e6e9e6dd9577193a6e543fc32391cb7c01b7c75a"
+      },
+      "fixtures": {
+        "bundled_aot_macho_sha256": "04be0888c052e9915bf23c36ad5232a6550df1ef3a3f9d0a6d5d05711b298521",
+        "patch_elf_sha256": "1fadad26e4583b725cb60575ad0c75c8f18265716413fd005b5b5dd5526c53a5",
+        "signed_resource_yaml_sha256": "df07d3e3ccb3ec8630210228852ee8bb58e5d7eaec524645243dceaf071a29f5",
+        "signed_resource_scope_sha256": "3350357118995aa375df7f14328aa55ca896ff400957460c8365b6fa5c7cc587"
+      },
+      "framework_exports": {
+        "status": "passed",
+        "symbols_examined": 288,
+        "darwin_private_patterns_checked": 12,
+        "private_pattern_matches": 0,
+        "public_key_provider_symbols_present": 2,
+        "framework_sha256": "1a4c9564999adfdc76e6acdee62097dce1c3d3abf101ad46d32a3eb079fd962d",
+        "log": "/private/tmp/shorebird-hardening-20261202/p3-macos-embedder/framework-exports-8of9-checkpoint.txt",
+        "log_sha256": "8768c12bf2c23ae77663cd82e9ac4d79881099c2a9cb0fdcd1da4bf436f128f3"
+      }
+    }
+  },
+  "android_signer_adapter_debug_checkpoint": {
+    "status": "passed",
+    "evidence_class": "Android arm64 debug embedding build and host JVM Robolectric tests",
+    "target": "android_jar and FlutterJNITest",
+    "working_directory": "flutter/engine/src",
+    "output_directory": "flutter/engine/src/out/android_debug_unopt_arm64",
+    "profile": "Android arm64 debug, unoptimized, GN native unit-test targets disabled.",
+    "api_levels": [
+      24,
+      28
+    ],
+    "tested_workspace": "f5463664a099ccb28a147a1fed3b147055a3cd17",
+    "tested_flutter": "52b45206e07df75b0efd4bb672436fee051dd164",
+    "tested_updater": "c4a2ebc9605ac25737b0d576dae17c45e4d26a11",
+    "build": {
+      "command": "ninja -C out/android_debug_unopt_arm64 -j4 flutter/shell/platform/android:android_jar",
+      "exit_code": 0,
+      "final_pin_recheck": "ninja -C out/android_debug_unopt_arm64 -j1 flutter/shell/platform/android:android_jar exited 0 with no work.",
+      "log": "flutter/engine/src/out/p3_android_signer_gate_logs/android_jar-build.log",
+      "flutter_jni_java_sha256": "2110402a20b8ee95fd2c9a47605cc5397b37a48b4d4b6263369666b157c0fc83",
+      "flutter_jni_test_java_sha256": "ade35b49eff98e4781e436e0a2757f7b901e3e12c14a610a8106ed9181f7ba1d",
+      "android_jar_sha256": "79bdd7b331f6b68100e3651b825092475330b6cca6e1bbc8573b9cd9655acd21",
+      "libflutter_so_sha256": "b12051f222c6b8face44af02eab8f3e1886ac136b774ef54460242b09e7c3a75"
+    },
+    "exports": {
+      "status": "passed",
+      "evidence_class": "linked AArch64 ELF library dynamic export inspection",
+      "artifact": "flutter/engine/src/out/android_debug_unopt_arm64/libflutter.so",
+      "elf_build_id": "a4e3abc3ef51c308f3ddc7e030c52957d863ce6f",
+      "sha256": "b12051f222c6b8face44af02eab8f3e1886ac136b774ef54460242b09e7c3a75",
+      "private_interfaces_checked": 15,
+      "private_interfaces_exported": 0,
+      "required_public_key_provider_symbols_exported": 2,
+      "tools": "Android NDK 28.2.13676358 llvm-readelf and llvm-nm",
+      "log": "/private/tmp/shorebird-hardening-20261202/p3-android-exports/export-check.log",
+      "input_digests": "/private/tmp/shorebird-hardening-20261202/p3-android-exports/input-digests.log",
+      "scope": "The checked inputs and binary had identical precheck and postcheck hashes during the concurrent source pin update."
+    },
+    "test": {
+      "command": "testing/run_tests.py --type=java --java-filter=io.flutter.embedding.engine.FlutterJNITest --android-variant=android_debug_unopt_arm64",
+      "passed": 16,
+      "failed": 0,
+      "errors": 0,
+      "skipped": 0,
+      "exit_code": 0,
+      "log": "flutter/engine/src/out/p3_android_signer_gate_logs/FlutterJNITest.log",
+      "xml": "flutter/engine/src/out/android_debug_unopt_arm64/robolectric_tests/build/test-results/testDebugUnitTest/TEST-io.flutter.embedding.engine.FlutterJNITest.xml",
+      "coverage": "API 24 installed signatures, API 28 multi-signer current signatures without history, and exact raw asset bytes."
+    },
+    "environment_recovery": "The local LLD override handled the SDK 27 linker input, a Python 3.12 shim supplied the removed pipes module, and a workspace-local JVM user.home isolated Robolectric from an external cache lock.",
+    "scope": "The JVM tests simulate PackageManager behavior. Installed Android deployment signer evidence and on-device startup remain pending."
+  },
+  "android_signer_adapter": {
+    "status": "passed_build_and_jvm",
+    "evidence_class": "hardened Android arm64 debug build, native test cross compilation, linked ELF export inspection and host JVM Robolectric tests",
+    "tested_workspace": "50d1655e569f7b92f9f4c746d37d9851ee5b3b1a",
+    "tested_flutter": "37be92eff43bb1fb1e5c06b3578681f6f37b1139",
+    "tested_updater": "dbead6f16caee0d3c654201380b5ccd768b3c80e",
+    "profile": "Hardened arm64 debug, unoptimized, unstripped, no LTO, with the development-only fixture root and development exceptions.",
+    "toolchain_id": "sha256:49d75c072a0b15b4df87ab2ab41d6409df92d23f02a80a56255f8e4828ba885e",
+    "output_directory": "flutter/engine/src/out/android_debug_unopt_arm64_p3_hardened_20261202",
+    "run_manifest": "flutter/engine/src/out/p3_android_hardened_gate/run-manifest.txt",
+    "build": {
+      "target": "android_jar",
+      "exit_code": 0,
+      "final_pin_recheck": "Exit 0, no work.",
+      "log": "flutter/engine/src/out/p3_android_hardened_gate_logs/android_jar-build-retry.log",
+      "final_pin_recheck_log": "flutter/engine/src/out/p3_android_hardened_gate/final-pin-incremental-recheck.log",
+      "common_test_edit_recheck_log": "flutter/engine/src/out/p3_android_hardened_gate/current-worktree-incremental-recheck.log",
+      "common_test_edit_recheck": "Both Android targets reported no work after common test-only edits outside their Ninja target graphs.",
+      "flutter_jar_sha256": "fd3d101d0cf3a0dc584a06f46c874cb17da3a17bcc4778a1f5d5e2040c33452b",
+      "flutter_embedding_debug_jar_sha256": "5835b5fd4450334abf6a92fe6ef90b22d1eb027bea7496c4ff99fff36d0b279f",
+      "libflutter_so_sha256": "a916c766ed397dda1430eeaba722a9f550cd821250f118ae59707c51b6811e3c"
+    },
+    "native_tests": {
+      "target": "flutter_shell_native_unittests",
+      "status": "passed_cross_compile",
+      "exit_code": 0,
+      "log": "flutter/engine/src/out/p3_android_hardened_gate/android_holder_native_test-build.log",
+      "device_execution": "Not run. An Android device was unavailable."
+    },
+    "jvm_test": {
+      "suite": "FlutterJNITest",
+      "api_levels": [
+        24,
+        28
+      ],
+      "passed": 16,
+      "failed": 0,
+      "errors": 0,
+      "skipped": 0,
+      "exit_code": 0,
+      "log": "flutter/engine/src/out/p3_android_hardened_gate/FlutterJNITest.log",
+      "xml": "flutter/engine/src/out/android_debug_unopt_arm64_p3_hardened_20261202/robolectric_tests/build/test-results/testDebugUnitTest/TEST-io.flutter.embedding.engine.FlutterJNITest.xml",
+      "coverage": "Simulated PackageManager current signer observation and exact raw asset bytes."
+    },
+    "exports": {
+      "status": "passed",
+      "elf_build_id": "ec30bef11d872f4f2236731ad7c175d8f8fc7526",
+      "private_interfaces_checked": 15,
+      "private_interfaces_exported": 0,
+      "required_public_key_provider_symbols_exported": 2,
+      "log": "flutter/engine/src/out/p3_android_hardened_gate/export-check.log"
+    },
+    "environment_recovery": "Python 3.15 lacks pipes. The successful rerun used a local Python 3.12.11 shim, the local linker selection recorded in the native host gate, and an output-local JVM home."
+  },
+  "windows_aot_fixture": {
+    "status": "resource_cross_compile_passed",
+    "evidence_class": "Windows test executable VERSIONINFO cross compilation and object inspection on macOS",
+    "working_directory": "flutter",
+    "tools": "LLVM 22.1.8 llvm-rc, llvm-cvtres and llvm-readobj",
+    "resource_command": "llvm-rc /FO /private/tmp/windows-fixture.pvhZaD/windows_unittests.res engine/src/flutter/shell/platform/windows/shorebird_flutter_windows_unittests.rc",
+    "object_command": "llvm-cvtres /machine:x64 /out:/private/tmp/windows-fixture.pvhZaD/windows_unittests.obj /private/tmp/windows-fixture.pvhZaD/windows_unittests.res",
+    "exit_code": 0,
+    "artifacts": [
+      "/private/tmp/windows-fixture.pvhZaD/windows_unittests.res",
+      "/private/tmp/windows-fixture.pvhZaD/windows_unittests.obj"
+    ],
+    "coverage": "The COFF object contains a valid VERSIONINFO resource with ProductVersion 1.2.3+4, language 1033 and translation 0x0409/1252.",
+    "source_checks": "Apple clang-format 21 dry run and git diff --check passed. On December 3, the checker repeated those checks after three assertions that refused startup leaves the bundled base uncommitted.",
+    "native_gate": "Windows release-AOT flutter_windows_unittests.exe with the ShorebirdFlutterWindowsEngineTest.* filter remains pending."
+  },
+  "distribution_evidence_pending": [
+    "Developer ID and Mac App Store positive admission, signed iOS distribution, Windows Authenticode on Windows, and OS-verified signers from installed Android packages on devices.",
+    "Target-native Linux with authenticated enrollment, actual app credentials and protected installation.",
+    "Final distributed installs, Play re-signing and production signing custody.",
+    "Protection against concurrent replacement of macOS installed bundle objects during validation and load. The macOS deployment rule uses Apple nested designated-requirement equivalence rather than an exact per-release CDHash."
+  ]
+}
