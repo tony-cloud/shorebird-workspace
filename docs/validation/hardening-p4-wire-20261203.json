@@ -1,0 +1,94 @@
+{
+  "date": "2026-12-03",
+  "completed_on": "2026-12-03",
+  "record": "P4 selection protocol 3 shared wire gate",
+  "status": "passed_local_wire_gate",
+  "p4_status": "open",
+  "evidence_class": "Python reference verification and deterministic development-only fixtures",
+  "contract": "docs/HARDENING_IMPLEMENTATION_CONTRACT.md#p4-separate-selection-executable-approval-and-key-provisioning",
+  "design": "docs/HARDENING_P4_IMPLEMENTATION.md",
+  "inputs": {
+    "source": {
+      "workspace": "4ee2695a3b665e65082c6fdc71cc7adc2d307628"
+    },
+    "source_freeze": "The final rerun used the frozen wire sources and fixtures recorded in the workspace commit.",
+    "host": "Darwin 25.6.0 arm64",
+    "runtime": {
+      "python": "3.13.7",
+      "executable": "/private/tmp/shorebird-wire-gate-20261203/bin/python",
+      "dependencies": {
+        "PyYAML": "6.0.4",
+        "cryptography": "51.0.0",
+        "jsonschema": "4.26.0"
+      }
+    },
+    "logs_directory": "/private/tmp/shorebird-wire-final-20261203-rerun/"
+  },
+  "corpus": {
+    "manifest": "testdata/selection-v3/manifest.json",
+    "manifest_sha256": "4fbc1c781bd5b6ec3fe81d1f56efe14e36b3908fae13c4313ece968a330ca634",
+    "cases": 219,
+    "hashed_files": 259,
+    "total_files_including_manifest": 260,
+    "evidence_class": "DEVELOPMENT-ONLY reference wire fixtures",
+    "result": "Temporary regeneration matched the manifest and all listed bytes. The gate checked file digests, exact signing messages, authenticated negative cases, and generated schemas using Draft 2020-12 validation."
+  },
+  "checks": [
+    {
+      "command": "/private/tmp/shorebird-wire-gate-20261203/bin/python scripts/test_release_trust.py -v",
+      "total": 13,
+      "passed": 13,
+      "skipped": 0,
+      "exit_code": 0,
+      "log": "/private/tmp/shorebird-wire-final-20261203-rerun/test_release_trust.log"
+    },
+    {
+      "command": "/private/tmp/shorebird-wire-gate-20261203/bin/python scripts/test_hardening_contracts.py -v",
+      "total": 29,
+      "passed": 29,
+      "skipped": 0,
+      "exit_code": 0,
+      "log": "/private/tmp/shorebird-wire-final-20261203-rerun/test_hardening_contracts.log"
+    },
+    {
+      "command": "/private/tmp/shorebird-wire-gate-20261203/bin/python scripts/test_provision_release_keys.py -v",
+      "total": 32,
+      "passed": 32,
+      "skipped": 0,
+      "exit_code": 0,
+      "log": "/private/tmp/shorebird-wire-final-20261203-rerun/test_provision_release_keys.log"
+    },
+    {
+      "command": "/private/tmp/shorebird-wire-gate-20261203/bin/python scripts/test_selection_v3.py -v",
+      "total": 11,
+      "passed": 11,
+      "skipped": 0,
+      "exit_code": 0,
+      "log": "/private/tmp/shorebird-wire-final-20261203-rerun/test_selection_v3.log"
+    },
+    {
+      "command": "git diff --check",
+      "exit_code": 0,
+      "log": "/private/tmp/shorebird-wire-final-20261203-rerun/git-diff-check.log"
+    }
+  ],
+  "test_totals": {
+    "total": 85,
+    "passed": 85,
+    "failed": 0,
+    "skipped": 0
+  },
+  "review_fixes": [
+    "The P3 package verifier enforces literal auto_update booleans, the platform architecture matrix, and the signed flat decimal native byte limit. Offline artifact signing checks the admitted YAML and resolved native limit before signing.",
+    "The reference external signer applies an independently configured role and domain allowlist. The authority verifier rejects current build and catalog delegates that the cumulative list revokes. Historical packaged proofs remain verifiable.",
+    "An identical authority retry checks any supplied package association against the stored IDs. The stable descriptor verifier accepts authenticated finite BASE descriptors. The service assignment policy still requires free, unbounded BASE.",
+    "The corpus isolates wrong-variant approval, checks the digest of bytes produced by reconstruction, and selects the epoch floor from the signed target and installation hash. An authenticated possession proof exercises changed entitlement in the reference model.",
+    "The installation binding PUT retains its exact versionless shape. The final fixture correction quotes the release build ID in YAML and uses otherwise valid JSON to exercise the oversize control-response limit."
+  ],
+  "remaining_p4_evidence": [
+    "Consumer mirrors and cross-language agreement in Go, Dart, and Rust.",
+    "Stock CLI publication, independent final-archive verification of real packages, and compiled native and interpreter activation.",
+    "Actual SQLite and PostgreSQL authority transactions, storage immutability, challenge consumption, concurrency, and crash recovery.",
+    "OS-backed enrollment and key storage, TLS, full online-to-offline lifecycle, and production signer custody."
+  ]
+}
