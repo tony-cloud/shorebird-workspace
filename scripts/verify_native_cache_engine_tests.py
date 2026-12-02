@@ -44,7 +44,8 @@ WINDOWS_ENGINE_TESTS = frozenset({
     "ShorebirdFlutterWindowsEngineTest.PreparedMemoryRunsAndLaterEnginesCannotMixBase",
     "ShorebirdFlutterWindowsEngineTest.RefusedMemoryBeginsBaseBeforeLoadingIt",
     "ShorebirdFlutterWindowsEngineTest.FailedPreparationNeverLoadsBundledOrLegacyCode",
-    "ShorebirdFlutterWindowsEngineTest.CompiledV2MetadataOrScopeFailureCannotLoadUnpreparedBase",
+    "ShorebirdFlutterWindowsEngineTest.CompiledV2WithoutScopeCannotLoadUnpreparedBase",
+    "ShorebirdFlutterWindowsEngineTest.MalformedPreparedPolicyNeverPreparesOrLoadsCode",
     "ShorebirdFlutterWindowsEngineTest.FailedPreparedConfigurationNeverPreparesOrLoadsCode",
 })
 
@@ -255,8 +256,16 @@ class ValidatorTests(unittest.TestCase):
 
     def test_windows_adapter_requires_exact_executed_controls(self):
         self.write(self.report(WINDOWS_ENGINE_TESTS))
-        self.assertEqual(validate_report(self.path, WINDOWS_ENGINE_TESTS), 5)
-        for names in (set(), WINDOWS_ENGINE_TESTS - {min(WINDOWS_ENGINE_TESTS)}, WINDOWS_ENGINE_TESTS | {"ShorebirdFlutterWindowsEngineTest.Unrequested"}, embedder_tests("windows")):
+        self.assertEqual(validate_report(self.path, WINDOWS_ENGINE_TESTS), 6)
+        for control in (
+            "CompiledV2WithoutScopeCannotLoadUnpreparedBase",
+            "MalformedPreparedPolicyNeverPreparesOrLoadsCode",
+        ):
+            required = f"ShorebirdFlutterWindowsEngineTest.{control}"
+            self.write(self.report(WINDOWS_ENGINE_TESTS - {required}))
+            with self.subTest(control=control), self.assertRaisesRegex(ValueError, control):
+                validate_report(self.path, WINDOWS_ENGINE_TESTS)
+        for names in (set(), WINDOWS_ENGINE_TESTS | {"ShorebirdFlutterWindowsEngineTest.Unrequested"}, embedder_tests("windows")):
             self.write(self.report(names))
             with self.subTest(names=names), self.assertRaises(ValueError):
                 validate_report(self.path, WINDOWS_ENGINE_TESTS)

@@ -3098,7 +3098,14 @@ assert!(native_cache_validator.include?('choices=("linux", "windows"), default="
   assert!(build_run.include?('flutter/shell/platform/windows:flutter_windows_unittests'), 'Windows engine must build the actual native Windows adapter tests')
   assert!(test_run.include?('test -s "$out/icudtl.dat"') && test_run.include?('test -s "$out/gen/flutter/shell/platform/windows/assets/app_elf_snapshot.so"') && test_run.include?('rm -f "$results/windows.xml"') && test_run.include?("str(out / 'flutter_windows_unittests.exe')") && test_run.index('rm -f "$results/windows.xml"') < test_run.index("str(out / 'flutter_windows_unittests.exe')") && test_run.include?("'--gtest_filter=ShorebirdFlutterWindowsEngineTest.*'") && test_run.include?(%q{f'--gtest_output=xml:{results / "windows.xml"}'}) && test_run.include?('cwd=out, timeout=120, check=True') && test_run.include?('--windows-xml "$results/windows.xml"'), 'Windows adapter tests must use the actual release fixture and output cwd, discard stale XML, enforce a process deadline and validate the fresh report')
   windows_adapter_source = read_repo_file(repo_root, 'flutter/engine/src/flutter/shell/platform/windows/shorebird_flutter_windows_engine_unittests.cc')
-  %w[PreparedMemoryRunsAndLaterEnginesCannotMixBase RefusedMemoryBeginsBaseBeforeLoadingIt FailedPreparationNeverLoadsBundledOrLegacyCode CompiledV2MetadataOrScopeFailureCannotLoadUnpreparedBase FailedPreparedConfigurationNeverPreparesOrLoadsCode].each do |control|
+  %w[
+    PreparedMemoryRunsAndLaterEnginesCannotMixBase
+    RefusedMemoryBeginsBaseBeforeLoadingIt
+    FailedPreparationNeverLoadsBundledOrLegacyCode
+    CompiledV2WithoutScopeCannotLoadUnpreparedBase
+    MalformedPreparedPolicyNeverPreparesOrLoadsCode
+    FailedPreparedConfigurationNeverPreparesOrLoadsCode
+  ].each do |control|
     assert!(native_cache_validator.include?("ShorebirdFlutterWindowsEngineTest.#{control}") && windows_adapter_source.match?(/TEST_F\s*\(\s*ShorebirdFlutterWindowsEngineTest\s*,\s*#{Regexp.escape(control)}\s*\)/), "Windows adapter must execute and strictly validate its real native control: #{control}")
   end
   updater = steps.index { |step| step['name'] == 'Run Windows updater tests' }
@@ -3872,11 +3879,13 @@ assert!(hardened_args.dig('env', 'SUITE') == '${{ matrix.suite }}' && hardened_a
   hardened_args['run'].include?('verify-args flutter/engine/src/out/macos_release_${{ matrix.arch }}/args.gn') &&
   hardened_args['run'].include?('toolchain-security --output artifacts/macos-interpreter-tests/toolchain_security.json'),
   'the hardened leg must verify its args.gn and publish its toolchain_security.json as evidence')
-assert!(macos_run.include?('shorebird | shorebird-hardened)') && macos_validator.include?('REQUIRED["shorebird-hardened"]') &&
-  macos_validator.include?("differs from the engine's hardened;") &&
+hardened_controls = macos_validator[/^REQUIRED\["shorebird-hardened"\] = REQUIRED\["shorebird"\] \| \{\n(.*?)^\}/m, 1].to_s
+assert!(macos_run.include?('shorebird | shorebird-hardened)') &&
+  hardened_controls.include?('"UpdaterSecurityProfile.CanonicalHardenedEngineAndRustProfilesMatch"') &&
+  hardened_controls.include?('"ShorebirdHardenedAdmissionDeathTest.EngineProfileMismatchRefusesBeforePolicy"') &&
   macos_verify_run.include?('suites="$suites shorebird-hardened"') &&
   macos_verify_run.include?('test -s "macos-test-evidence/arm64/toolchain_security.json"'),
-  'the hardened leg must execute and validate the complete shorebird inventory plus the hardened controls, proven hardened by its log')
+  'the hardened leg must validate the full shorebird inventory, exact linked profiles, and typed mismatch refusal')
 [
   'python3 -m py_compile scripts/hardened_toolchain.py scripts/test_hardened_toolchain.py scripts/hardened_lifecycle.py scripts/test_hardened_lifecycle.py',
   'python3 scripts/test_hardened_toolchain.py -v',
