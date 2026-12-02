@@ -1,0 +1,235 @@
+[
+  {
+    "name": "android signer set",
+    "platform": "android",
+    "declaration": "android-installed-signers",
+    "development_exceptions": false,
+    "package_identity": {
+      "android_signing_cert_sha256": [
+        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+      ],
+      "apple_team_ids": []
+    },
+    "valid": true
+  },
+  {
+    "name": "missing Android pins",
+    "platform": "android",
+    "declaration": "android-installed-signers",
+    "development_exceptions": false,
+    "package_identity": {
+      "android_signing_cert_sha256": [],
+      "apple_team_ids": []
+    },
+    "valid": false
+  },
+  {
+    "name": "Android pins must be lowercase",
+    "platform": "android",
+    "declaration": "android-installed-signers",
+    "development_exceptions": false,
+    "package_identity": {
+      "android_signing_cert_sha256": [
+        "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+      ],
+      "apple_team_ids": []
+    },
+    "valid": false
+  },
+  {
+    "name": "foreign Apple pin",
+    "platform": "android",
+    "declaration": "android-installed-signers",
+    "development_exceptions": false,
+    "package_identity": {
+      "android_signing_cert_sha256": [
+        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      ],
+      "apple_team_ids": [
+        "ABCD123456"
+      ]
+    },
+    "valid": false
+  },
+  {
+    "name": "macOS team",
+    "platform": "macos",
+    "declaration": "macos-team",
+    "development_exceptions": false,
+    "package_identity": {
+      "android_signing_cert_sha256": [],
+      "apple_team_ids": [
+        "ABCD123456"
+      ]
+    },
+    "valid": true
+  },
+  {
+    "name": "missing macOS team",
+    "platform": "macos",
+    "declaration": "macos-team",
+    "development_exceptions": false,
+    "package_identity": {
+      "android_signing_cert_sha256": [],
+      "apple_team_ids": []
+    },
+    "valid": false
+  },
+  {
+    "name": "Windows engine signer",
+    "platform": "windows",
+    "declaration": "windows-authenticode-engine",
+    "development_exceptions": false,
+    "package_identity": {
+      "android_signing_cert_sha256": [],
+      "apple_team_ids": [],
+      "windows_signing_cert_sha256": [
+        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      ]
+    },
+    "valid": true
+  },
+  {
+    "name": "missing Windows pins",
+    "platform": "windows",
+    "declaration": "windows-authenticode-engine",
+    "development_exceptions": false,
+    "package_identity": {
+      "android_signing_cert_sha256": [],
+      "apple_team_ids": []
+    },
+    "valid": false
+  },
+  {
+    "name": "empty Windows pins",
+    "platform": "windows",
+    "declaration": "windows-authenticode-engine",
+    "development_exceptions": false,
+    "package_identity": {
+      "android_signing_cert_sha256": [],
+      "apple_team_ids": [],
+      "windows_signing_cert_sha256": []
+    },
+    "valid": false
+  },
+  {
+    "name": "iOS distribution",
+    "platform": "ios",
+    "declaration": "ios-signed-distribution",
+    "development_exceptions": false,
+    "package_identity": {
+      "android_signing_cert_sha256": [],
+      "apple_team_ids": []
+    },
+    "valid": true
+  },
+  {
+    "name": "iOS with a team pin",
+    "platform": "ios",
+    "declaration": "ios-signed-distribution",
+    "development_exceptions": false,
+    "package_identity": {
+      "android_signing_cert_sha256": [],
+      "apple_team_ids": [
+        "ABCD123456"
+      ]
+    },
+    "valid": false
+  },
+  {
+    "name": "Linux deployment",
+    "platform": "linux",
+    "declaration": "linux-protected-deployment",
+    "development_exceptions": false,
+    "package_identity": {
+      "android_signing_cert_sha256": [],
+      "apple_team_ids": []
+    },
+    "valid": true
+  },
+  {
+    "name": "Linux with a Windows pin",
+    "platform": "linux",
+    "declaration": "linux-protected-deployment",
+    "development_exceptions": false,
+    "package_identity": {
+      "android_signing_cert_sha256": [],
+      "apple_team_ids": [],
+      "windows_signing_cert_sha256": [
+        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      ]
+    },
+    "valid": false
+  },
+  {
+    "name": "foreign trust declaration",
+    "platform": "ios",
+    "declaration": "linux-protected-deployment",
+    "development_exceptions": false,
+    "package_identity": {
+      "android_signing_cert_sha256": [],
+      "apple_team_ids": []
+    },
+    "valid": false
+  },
+  {
+    "name": "missing declaration",
+    "platform": "linux",
+    "declaration": null,
+    "development_exceptions": false,
+    "package_identity": {
+      "android_signing_cert_sha256": [],
+      "apple_team_ids": []
+    },
+    "valid": false
+  },
+  {
+    "name": "non-scalar declaration",
+    "platform": "linux",
+    "declaration": [
+      "linux-protected-deployment"
+    ],
+    "development_exceptions": false,
+    "package_identity": {
+      "android_signing_cert_sha256": [],
+      "apple_team_ids": []
+    },
+    "valid": false
+  },
+  {
+    "name": "development fixture",
+    "platform": "android",
+    "declaration": "development-fixture",
+    "development_exceptions": true,
+    "package_identity": {
+      "android_signing_cert_sha256": [],
+      "apple_team_ids": []
+    },
+    "valid": true
+  },
+  {
+    "name": "development fixture with pins",
+    "platform": "android",
+    "declaration": "development-fixture",
+    "development_exceptions": true,
+    "package_identity": {
+      "android_signing_cert_sha256": [
+        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      ],
+      "apple_team_ids": []
+    },
+    "valid": false
+  },
+  {
+    "name": "development fixture in production",
+    "platform": "android",
+    "declaration": "development-fixture",
+    "development_exceptions": false,
+    "package_identity": {
+      "android_signing_cert_sha256": [],
+      "apple_team_ids": []
+    },
+    "valid": false
+  }
+]
