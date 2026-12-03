@@ -1,0 +1,112 @@
+{
+  "date": "2026-12-04",
+  "record": "P4 DaliMaster Apple signing checkpoint",
+  "status": "ios_signing_checkpoint_passed",
+  "p4_status": "open",
+  "contract": "docs/HARDENING_IMPLEMENTATION_CONTRACT.md#p4-separate-selection-executable-approval-and-key-provisioning",
+  "checkpoint": "docs/HARDENING_P4_DALIMASTER_SIGNING.md",
+  "retained_records": [
+    "docs/validation/hardening-p4-wire-20261203.json",
+    "docs/validation/hardening-p4-resume-20261203.json"
+  ],
+  "source": {
+    "workspace_baseline": "594505efc12ef89a2b5102acf938d74bc16e2c66",
+    "flutter_baseline": "8066167016071373923e0b0ccc23f08c1f49dfc9",
+    "shorebird_cli_baseline": "08efe792cda8b51da49147d26a5fc3136371b374",
+    "flutter_provisioning_milestone": "a87e68743879fba6b1b6e0d7cf3d68573f1c7ba2",
+    "shorebird_cli_pin_milestone": "fe4ec652e4fd5183b34be8a76e9a137dc9de66ff",
+    "helper": "flutter/packages/flutter_tools/lib/src/shorebird/shorebird_apple_provisioning.dart",
+    "tested_helper_sha256": "36678eb5be0f2d532c1f994546841a5e659284cdec7cf13bbf3a0655913b747d",
+    "dalimaster": {
+      "head": "4e515e0e02ec3fbd00beec6cab15c76bbf0682a8",
+      "dirty": false,
+      "bundle_identifier": "org.tonycloud.dalimaster.dalimaster",
+      "team_identifier": "43FN6K7B4C"
+    }
+  },
+  "validation": {
+    "ios_signature": {
+      "evidence_class": "strict Apple code-signature verification on a privately re-signed copy of an existing iOS Ad Hoc distribution export",
+      "receipt": "/private/tmp/dm_apple_signing_validation/RESULT_RECEIPT.md",
+      "environment": "Xcode 27.0",
+      "input_ipa_in_dalimaster_checkout": "build/ios/AdHoc/dalimaster.ipa",
+      "input_ipa_sha256": "4120b01d372c453000c30178e6e0fbfe965bf4843c7d09650b7b7bf835acc717",
+      "signer_class": "Apple Distribution",
+      "metadata_key": "ShorebirdInstallationKeyAccessGroup",
+      "sealed_metadata_matches_signed_application_identifier": true,
+      "outer_signed_entitlements_match_original": true,
+      "outer_embedded_profile_bytes_match_original": true,
+      "driverkit_file_bytes_match_original": true,
+      "driverkit_signed_entitlements_match_original": true,
+      "driverkit_cdhash_matches_original": true,
+      "verification_command": "codesign --verify --strict <bundle>",
+      "strict_verification": {
+        "original_outer": "passed",
+        "original_driverkit": "passed",
+        "resigned_outer": "passed",
+        "preserved_driverkit": "passed",
+        "roundtrip_outer": "passed",
+        "roundtrip_driverkit": "passed"
+      },
+      "verification_logs": {
+        "original_outer": "/private/tmp/dm_apple_signing_validation/original-verify.log",
+        "original_driverkit": "/private/tmp/dm_apple_signing_validation/driver-verify.log",
+        "resigned_outer": "/private/tmp/dm_apple_signing_validation/final-outer-verify.log",
+        "preserved_driverkit": "/private/tmp/dm_apple_signing_validation/final-driver-verify.log",
+        "roundtrip_outer": "/private/tmp/dm_apple_signing_validation/roundtrip-outer-verify.log",
+        "roundtrip_driverkit": "/private/tmp/dm_apple_signing_validation/roundtrip-driver-verify.log"
+      },
+      "resigned_app": "/private/tmp/dm_apple_signing_validation/test-signed/Payload/Runner.app",
+      "repacked_ipa": "/private/tmp/dm_apple_signing_validation/dalimaster-test-signed.ipa",
+      "repacked_ipa_sha256": "b142b7b1e55652bdeaa4340d6a0f9ee8e683bff61dc7db7dda7025472655cba2"
+    },
+    "ios_profile": {
+      "evidence_class": "production Flutter tools provisioning helper against the real Apple-issued embedded profile and actual outer signing certificate evidence",
+      "trust_anchors": "production Apple anchors",
+      "environment": "workspace Dart 3.14.0-edge with the existing Flutter tools package config",
+      "command_template": "<workspace-dart> --packages=<flutter-tools-package-config> <private-harness> <private-signed-app>/embedded.mobileprovision <private-extracted-leaf-certificate-der>",
+      "helper_entry_point": "verifyShorebirdAppleProvisioning",
+      "isolated_harness_sha256": "45707adb7948cb938a401bf591f09746364d9a37e7a26d629af8e795ba4cd9b9",
+      "log": "/private/tmp/dm_apple_signing_validation/production-verifier.log",
+      "result": "ios-device-limited-distribution",
+      "signed_xml_and_der_device_lists_match": true,
+      "device_entry_count": 6,
+      "distinct_device_count": 5
+    },
+    "provisioning_fixtures": {
+      "evidence_class": "focused Flutter tools tests including native macOS Security CMS tests with synthetic certificates",
+      "cwd": "flutter/packages/flutter_tools",
+      "environment": "Dart 3.14.0-edge.89615fb on macOS arm64 with the existing Flutter tools package config and package:test 1.31.1",
+      "command": "env -u SHOREBIRD_TEST_APPLE_DEVELOPMENT_PROFILE ../../bin/cache/dart-sdk/bin/dart --packages=.dart_tool/package_config.json /private/tmp/shorebird-hardening-20261203/p4-flutter-first-party-tls-gate/pub-cache/hosted/pub.dev/test-1.31.1/bin/test.dart --reporter expanded test/general.shard/shorebird/shorebird_apple_provisioning_test.dart",
+      "passed": 7,
+      "native_cms_passed": 2,
+      "failed": 0,
+      "exit_code": 0,
+      "log": "/private/tmp/shorebird_apple_provisioning_test.log",
+      "source_review": "accepted"
+    },
+    "macos_signing": {
+      "evidence_class": "inspection of an existing macOS build and available signing inputs",
+      "observed_signer_class": "Apple Development",
+      "embedded_profile_present": false,
+      "unsigned_executable_memory_entitlement": true,
+      "developer_id_application_identity_available": true,
+      "matching_all_device_developer_id_profile_available_at_signing_check": false
+    },
+    "macos_guest": {
+      "evidence_class": "Parallels guest startup and desktop observation with a command-transport probe",
+      "selected_target": "existing Parallels macOS guest",
+      "aqua_desktop_observed": true,
+      "desktop_capture": "/private/tmp/p4-parallels-capture.oiAGoR/vm.png",
+      "guest_tools_installed": false,
+      "command_transport": "prlctl exec",
+      "command_transport_exit_code": 255
+    }
+  },
+  "pending": {
+    "producer": "Produce matching hardened Apple releases and independently verify the actual final signed packages with the final host verifier.",
+    "macos_provisioning": "Obtain and verify a matching all-device Developer ID distribution profile.",
+    "guest_transport": "Establish guest file transfer and command execution or an interactive equivalent in the selected Parallels macOS guest.",
+    "runtime": "Run the compiled P4 host and updater with authenticated Keychain enrollment, provider reopen, release and approved patch, cold and offline use, expiry, and revocation recovery. Record real iOS device and macOS results separately."
+  }
+}
