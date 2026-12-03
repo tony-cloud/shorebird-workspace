@@ -3,9 +3,11 @@
 from datetime import datetime, timedelta
 import hashlib
 import http.client
+import json
 from pathlib import Path
 import socket
 import ssl
+import subprocess
 import tempfile
 import threading
 from types import SimpleNamespace
@@ -83,6 +85,74 @@ class FixtureXcodeTests(unittest.TestCase):
                 apple.remove_fixture_crashlytics_upload(source)
 
 
+class FixturePodfileTests(unittest.TestCase):
+    require_line = "require File.expand_path(File.join('packages', 'flutter_tools', 'bin', 'podhelper'), flutter_root)\n"
+
+    def test_binds_only_the_pinned_load_and_is_idempotent(self):
+        prefix = '# The Podfile will require the Flutter helper.\n'
+        tail = "target 'Runner' do\n  use_frameworks!\n  use_modular_headers!\nend\n"
+        source = prefix + self.require_line + tail
+        result = apple.bind_fixture_podhelper(source)
+        template = apple.ROOT / 'flutter/packages/flutter_tools/templates/cocoapods/Podfile-macos'
+        template_binding = template.read_text().split('selected_flutter_root = flutter_root\n', 1)[1]
+        template_binding = 'selected_flutter_root = flutter_root\n' + template_binding.split('\n\n', 1)[0] + '\n'
+        self.assertEqual(result, prefix + template_binding + tail)
+        self.assertEqual(apple.bind_fixture_podhelper(result), result)
+
+    def test_rejects_ambiguous_unexpected_or_partial_bindings(self):
+        for source in (
+            '',
+            self.require_line * 2,
+            self.require_line + "Kernel.require('pod' + 'helper')\n",
+            self.require_line.replace('require File', 'load File'),
+            self.require_line.replace('flutter_root)', 'selected_flutter_root)'),
+        ):
+            with self.subTest(source=source), self.assertRaisesRegex(apple.AppleError, 'CocoaPods helper load'):
+                apple.bind_fixture_podhelper(source)
+
+    @unittest.skipUnless(Path('/usr/bin/ruby').is_file(), 'requires system Ruby')
+    def test_refuses_foreign_generated_root_before_ruby_loads_its_helper(self):
+        with tempfile.TemporaryDirectory() as directory:
+            work = Path(directory)
+            podfile = work / 'macos/Podfile'
+            generated = podfile.parent / 'Flutter/ephemeral/Flutter-Generated.xcconfig'
+            generated.parent.mkdir(parents=True)
+            body = (
+                'def flutter_root\n'
+                "  settings = File.expand_path('Flutter/ephemeral/Flutter-Generated.xcconfig', __dir__)\n"
+                '  File.foreach(settings) do |line|\n'
+                '    matches = line.match(/FLUTTER_ROOT=(.*)/)\n'
+                '    return matches[1].strip if matches\n'
+                '  end\n'
+                'end\n'
+                + self.require_line
+            )
+            podfile.write_text(apple.bind_fixture_podhelper(body))
+            marker = work / 'helper-ran'
+            admitted, foreign = work / 'admitted', work / 'foreign'
+            for root in (admitted, foreign):
+                helper = root / 'packages/flutter_tools/bin/podhelper.rb'
+                helper.parent.mkdir(parents=True)
+                helper.write_text(f'File.write({json.dumps(str(marker))}, {json.dumps(root.name)})\n')
+
+            def evaluate(root, env):
+                generated.write_text(f'FLUTTER_ROOT={root}\n')
+                return subprocess.run(['/usr/bin/ruby', '--disable-gems', str(podfile)], env=env,
+                                      stdin=subprocess.DEVNULL, capture_output=True, text=True)
+
+            managed = {'SHOREBIRD_MANAGED_FLUTTER_ROOT': str(admitted)}
+            rejected = evaluate(foreign, managed)
+            self.assertNotEqual(rejected.returncode, 0)
+            self.assertIn('The generated FLUTTER_ROOT must match the admitted Apple installation.', rejected.stderr)
+            self.assertFalse(marker.exists())
+            accepted = evaluate(admitted, managed)
+            self.assertEqual(accepted.returncode, 0, accepted.stderr)
+            self.assertEqual(marker.read_text(), 'admitted')
+            unmanaged = evaluate(foreign, {})
+            self.assertEqual(unmanaged.returncode, 0, unmanaged.stderr)
+            self.assertEqual(marker.read_text(), 'foreign')
+
+
 class AppleLifecycleTests(unittest.TestCase):
     def setUp(self):
         self.now = datetime(2026, 12, 4)
@@ -112,12 +182,16 @@ class AppleLifecycleTests(unittest.TestCase):
             inventory.write_bytes(apple.install_toolchain._manifest(
                 root, set(files), mutable=apple.install_toolchain.APPLE_MUTABLE,
             ))
+            volumes = Mock()
+            volumes.read_file.side_effect = lambda path, limit=-1: (path.read_bytes() if limit == -1 else
+                                                                   path.read_bytes()[:limit])
             with patch.object(apple.os, 'getuid', return_value=501), \
                  patch.object(apple.os, 'geteuid', return_value=501) as effective_uid, \
+                 patch.object(apple.BootVolumes, 'live', return_value=volumes), \
                  patch.object(apple.ManagedAppleCache, 'verify_ancestors'), \
                  patch.object(apple.install_toolchain, '_assert_apple_permissions') as permissions:
                 cache = apple.ManagedAppleCache.open(root, 'sha256:' + identity)
-                permissions.assert_called_with(root, 0, 501)
+                permissions.assert_called_with(root, 0, 501, volumes=volumes)
                 self.assertEqual(cache.evidence()['protected_inventory_sha256'], apple.sha256(inventory))
                 (state / 'ordinary-lock').touch()
                 cache.verify()
@@ -125,6 +199,9 @@ class AppleLifecycleTests(unittest.TestCase):
                 with self.assertRaisesRegex(apple.AppleError, 'inventory changed'):
                     cache.verify()
                 (root / 'bin/shorebird').write_bytes(files['bin/shorebird'])
+                with patch.object(volumes, 'read_file', side_effect=apple.AppleVolumeError('wrong opened mount')):
+                    with self.assertRaisesRegex(apple.AppleError, 'wrong opened mount'):
+                        cache.verify()
                 authority.write_bytes(authority.read_bytes().replace(b'501', b'502'))
                 with self.assertRaisesRegex(apple.AppleError, 'inventory changed'):
                     cache.verify()

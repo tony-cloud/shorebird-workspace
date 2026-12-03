@@ -290,7 +290,7 @@ class LocalP4ScopeTest(unittest.TestCase):
 
     @unittest.skipUnless(sys.platform == 'darwin', 'Darwin volume and ACL checks')
     def test_apple_inventory_prunes_only_state_and_rejects_modes_owner_and_acl_drift(self):
-        root = self.root / 'install'
+        root = self.root.resolve() / 'install'
         state = root / installer.APPLE_STATE
         state.mkdir(parents=True, mode=0o700)
         installer._write(root, installer.CACHE_AUTHORITY, b'fixture authority')
@@ -311,7 +311,7 @@ class LocalP4ScopeTest(unittest.TestCase):
         self.assertEqual(installer._manifest(root, names, mutable=installer.APPLE_MUTABLE), expected)
         (root / artifact).write_bytes(b'fake')
         self.assertNotEqual(installer._manifest(root, names, mutable=installer.APPLE_MUTABLE), expected)
-        with self.assertRaisesRegex(installer.InstallError, 'wrong mount or owner'):
+        with self.assertRaisesRegex(installer.InstallError, 'wrong owner'):
             installer._assert_apple_permissions(root, uid, uid + 1)
         state.chmod(0o750)
         with self.assertRaisesRegex(installer.InstallError, 'mode 700'):
@@ -324,12 +324,6 @@ class LocalP4ScopeTest(unittest.TestCase):
         subprocess.run(['/bin/chmod', '+a', 'everyone allow write', str(root / artifact)], check=True)
         with self.assertRaisesRegex(installer.InstallError, 'extended ACL'):
             installer._assert_apple_permissions(root, uid, uid)
-
-    def test_apple_mount_rejects_remote_and_ignored_ownership(self):
-        for flags in (0, 0x00201000):
-            with (self.subTest(flags=flags), mock.patch.object(installer, '_darwin_mount_flags', return_value=flags),
-                  self.assertRaisesRegex(installer.InstallError, 'ownership-enforcing')):
-                installer._assert_apple_mount(self.root)
 
     @unittest.skipUnless(os.name == 'posix', 'Apple account enrollment uses POSIX UIDs')
     def test_apple_enrollment_requires_existing_distinct_nonroot_build_uid(self):

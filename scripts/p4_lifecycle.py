@@ -28,6 +28,7 @@ import urllib.parse
 import uuid
 import zipfile
 
+from apple_boot_data import AppleVolumeError, BootVolumes
 import artifact_catalog as catalog
 import artifact_routes
 import install_toolchain
@@ -85,7 +86,11 @@ def write_json(path, doc):
     write_private(path, wire.canonical_json(doc) + b'\n')
 
 
-def json_file(path, limit=CONTROL_MAX):
+def json_file(path, limit=CONTROL_MAX, *, volumes=None):
+    if volumes is not None:
+        data = volumes.read_file(path, limit + 1)
+        require(len(data) <= limit, 'Expected bounded JSON input')
+        return json.loads(data)
     require(path.is_file() and path.stat().st_size <= limit, 'Expected bounded JSON input')
     return json.loads(path.read_bytes())
 
@@ -167,21 +172,56 @@ def fixture_tls(work):
     return paths
 
 
+@dataclass(frozen=True)
+class AppleOperatorAuthority:
+    cache: apple.ManagedAppleCache
+    selection_sha256: str
+    root_pin: bytes
+    release_bundle: bytes
+
+
 def installed_producer(args, store):
     for name in ('managed_install', 'selection', 'transfer_store', 'signer_trust'):
         if getattr(args, name) is None:
             raise InputRequired('Managed install, independent selection, signer trust and offline transfer store are required')
-    selected = install_toolchain._selection(args.selection)
-    root = args.managed_install.resolve()
-    local = json_file(root / '.shorebird-install/selection.json')
+    apple_authority = None
+    volumes = None
+    if args.runtime == 'interpreter':
+        if args.local_scope is None:
+            raise InputRequired('Supply the independently provisioned --local-scope for the Apple producer')
+        p4_local_scope.require_host(apple.HOST)
+        volumes = BootVolumes.live()
+        root = args.managed_install.absolute()
+        apple.ManagedAppleCache.verify_ancestors(root, volumes)
+        inputs = {'volumes': volumes, 'transfer': args.transfer_store, 'managed_root': root.parent.parent}
+        selection_bytes = p4_local_scope.read_apple_authority(args.selection, 64 * 1024, **inputs)
+        selected = install_toolchain.parse_selection(selection_bytes)
+        scope_bytes = p4_local_scope.read_independent_scope(args.local_scope, installer_uid=0, **inputs)
+        scope = p4_local_scope.parse_scope(scope_bytes)
+        require(scope['scope'] == p4_local_scope.APPLE_SCOPE,
+                'Managed Apple interpreter closure requires its independently supplied protected scope')
+        signer_policy = p4_local_scope.read_apple_authority(args.signer_trust, 64 * 1024, **inputs)
+        bundle = install_toolchain._read(args.trust_dir / 'p4-release-trust.json', 32 * 1024)
+        p4_local_scope.validate_scope_binding(scope, selected, signer_policy, bundle)
+        root_pin = base64.b64decode(selected['release_root'], validate=True)
+        require(root_pin == store.pin_bytes() == install_toolchain._read(args.trust_dir / 'p4-root.json', 64 * 1024),
+                'Producer and disposable release root differ')
+        managed_cache = apple.ManagedAppleCache.open(root, selected['toolchain_id'], volumes=volumes)
+        require_installed_scope(root, scope_bytes, volumes=volumes, inventory=managed_cache.inventory)
+        apple_authority = AppleOperatorAuthority(managed_cache, wire.H(selection_bytes), root_pin, bundle)
+    else:
+        selected = install_toolchain._selection(args.selection)
+        root = args.managed_install.resolve()
+        root_pin = store.pin_bytes()
+    local = json_file(root / '.shorebird-install/selection.json', volumes=volumes)
     require(local == selected, 'Installed closure differs from independent selection')
     floor = selected['min_delegations_version']
     profile = selected['security_profile']
     require(profile == 'hardened' and selected['diversification_profile_id'] is None,
             'This host requires the selected hardened production profile')
-    require(selected['release_root'] == b64(store.pin_bytes()), 'Producer and disposable release root differ')
+    require(selected['release_root'] == b64(root_pin), 'Producer and disposable release root differ')
     internal = root / 'bin/internal'
-    desc = json_file(internal / 'toolchain_security.json')
+    desc = json_file(internal / 'toolchain_security.json', volumes=volumes)
     require(desc['development_exceptions'] is False and all(
         desc.get(key) == selected[key] for key in ('security_profile', 'toolchain_id', 'release_root',
                                                  'min_delegations_version', 'diversification_profile_id')),
@@ -191,39 +231,48 @@ def installed_producer(args, store):
             'Managed producer closure is incomplete')
     if args.runtime == 'native-aot':
         require((root / install_toolchain.GRADLE_STATE).exists(), 'Managed Android Gradle state enrollment required')
-    bundle = install_toolchain._read(args.trust_dir / 'p4-release-trust.json', 32 * 1024)
-    signer_policy = install_toolchain._read(args.signer_trust, 64 * 1024)
-    trust = release_trust.verify_bundle(bundle, store.pin_bytes(), floor,
+        bundle = install_toolchain._read(args.trust_dir / 'p4-release-trust.json', 32 * 1024)
+        signer_policy = install_toolchain._read(args.signer_trust, 64 * 1024)
+    trust = release_trust.verify_bundle(bundle, root_pin, floor,
                                          production=True, strict_history=True,
                                          at=release_trust.now_text())
     relative = Path('shorebird/toolchains') / selected['toolchain_id'].split(':')[1]
     transfer = args.transfer_store / relative
     picked = transfer / install_toolchain.CATALOG
     sig = transfer / (install_toolchain.CATALOG + '.sig')
-    require(digest(picked) == selected['catalog_sha256'] and
-            digest(internal / install_toolchain.CATALOG) == digest(picked) and
-            digest(internal / sig.name) == digest(sig),
-            'Verified store and installed catalog bytes differ')
+    if volumes is None:
+        require(digest(picked) == selected['catalog_sha256'] and
+                digest(internal / install_toolchain.CATALOG) == digest(picked) and
+                digest(internal / sig.name) == digest(sig),
+                'Verified store and installed catalog bytes differ')
+        catalog_bytes, signature = picked.read_bytes(), sig.read_bytes()
+    else:
+        catalog_bytes = install_toolchain._read(picked, 8 * 1024 * 1024)
+        signature = install_toolchain._read(sig, 16 * 1024)
+        require(wire.H(catalog_bytes) == selected['catalog_sha256'] and
+                volumes.read_file(internal / picked.name, len(catalog_bytes) + 1) == catalog_bytes and
+                volumes.read_file(internal / sig.name, len(signature) + 1) == signature,
+                'Verified store and installed catalog bytes differ')
     signed_catalog, _ = catalog.verify_catalog(
-        picked.read_bytes(), sig.read_bytes(), catalog.strict_loads(signer_policy),
+        catalog_bytes, signature, catalog.strict_loads(signer_policy),
         release_trust=trust, profile=profile, engine_revision=selected['engine_revision'],
         upstream_engine_revision=selected['upstream_engine_revision'],
         toolchain_id=selected['toolchain_id'], catalog_sha256=selected['catalog_sha256'],
         diversification_profile_id=selected['diversification_profile_id'],
     )
-    scope = installed_local_scope(root, args.local_scope, args.transfer_store, selected, signer_policy, bundle)
+    if apple_authority is None:
+        scope = installed_local_scope(root, args.local_scope, args.transfer_store, selected, signer_policy, bundle)
     if scope is not None:
         p4_local_scope.require_host(scope['host'])
         p4_local_scope.validate_catalog(signed_catalog, scope)
-        installed_local_record(root, transfer, selected, signed_catalog, scope)
-    if args.runtime == 'interpreter':
-        require(scope is not None and scope['scope'] == p4_local_scope.APPLE_SCOPE,
-                'Managed Apple interpreter closure requires its independently supplied protected scope')
+        inventory = apple_authority.cache.inventory if apple_authority else None
+        installed_local_record(root, transfer, selected, signed_catalog, scope, volumes=volumes, inventory=inventory)
+    if apple_authority is not None:
         require(not os.path.lexists(root / install_toolchain.GRADLE_STATE),
                 'Apple interpreter closure must not carry Android Gradle enrollment')
     elif scope is not None:
         require(scope['scope'] == p4_local_scope.SCOPE, 'Android fixture requires its native managed scope')
-    return root, selected, signed_catalog, scope
+    return root, selected, signed_catalog, scope, apple_authority
 
 
 def installed_local_scope(root, independent_scope, transfer, selected, signer_policy, bundle):
@@ -236,12 +285,22 @@ def installed_local_scope(root, independent_scope, transfer, selected, signer_po
     scope_bytes = p4_local_scope.read_independent_scope(independent_scope, transfer=transfer,
                                                        managed_root=managed_root, installer_uid=root.lstat().st_uid)
     scope = p4_local_scope.parse_scope(scope_bytes)
-    require(scope_path.is_file() and not scope_path.is_symlink() and
-            install_toolchain._read(scope_path, p4_local_scope.MAX_SCOPE) == scope_bytes,
-            'Installed local producer scope differs from the independent scope')
-    require_installed_member(root, p4_local_scope.SCOPE_PATH)
+    require_installed_scope(root, scope_bytes)
     p4_local_scope.validate_scope_binding(scope, selected, signer_policy, bundle)
     return scope
+
+
+def require_installed_scope(root, scope_bytes, *, volumes=None, inventory=None):
+    scope_path = root / p4_local_scope.SCOPE_PATH
+    if volumes is None:
+        require(scope_path.is_file() and not scope_path.is_symlink() and
+                install_toolchain._read(scope_path, p4_local_scope.MAX_SCOPE) == scope_bytes,
+                'Installed local producer scope differs from the independent scope')
+        require_installed_member(root, p4_local_scope.SCOPE_PATH)
+    else:
+        require(volumes.read_file(scope_path, p4_local_scope.MAX_SCOPE + 1) == scope_bytes,
+                'Installed local producer scope differs from the independent scope')
+        require_inventory_snapshot_member(inventory, p4_local_scope.SCOPE_PATH, scope_bytes)
 
 
 def require_installed_member(root, member):
@@ -251,15 +310,27 @@ def require_installed_member(root, member):
                 f'{member} is missing from the managed installation inventory')
 
 
-def installed_local_record(root, transfer, selected, signed_catalog, scope):
+def require_inventory_snapshot_member(inventory, member, data):
+    row = f'F\t{len(data)}\t{wire.H(data)}\t{member}'.encode()
+    require(inventory.splitlines().count(row) == 1, f'{member} is missing from the managed installation inventory')
+
+
+def installed_local_record(root, transfer, selected, signed_catalog, scope, *, volumes=None, inventory=None):
     installed = root / p4_local_scope.RECORD_PATH
     supplied = transfer / p4_local_scope.RECORD_FILE
-    require(staged_artifact_file(installed) and staged_artifact_file(supplied),
+    require(staged_artifact_file(supplied),
             'Local producer record is missing from the managed install or transfer store')
-    record = install_toolchain._read(installed, p4_local_scope.MAX_RECORD)
+    if volumes is None:
+        require(staged_artifact_file(installed), 'Local producer record is missing from the managed install or transfer store')
+        record = install_toolchain._read(installed, p4_local_scope.MAX_RECORD)
+    else:
+        record = volumes.read_file(installed, p4_local_scope.MAX_RECORD + 1)
     require(install_toolchain._read(supplied, p4_local_scope.MAX_RECORD) == record,
             'Local producer record differs between the managed install and transfer store')
-    require_installed_member(root, p4_local_scope.RECORD_PATH)
+    if volumes is None:
+        require_installed_member(root, p4_local_scope.RECORD_PATH)
+    else:
+        require_inventory_snapshot_member(inventory, p4_local_scope.RECORD_PATH, record)
     p4_local_scope.validate_record(record, selected, signed_catalog, scope)
 
 
@@ -987,18 +1058,26 @@ class Lifecycle:
         trust_dir = self.args.trust_dir.resolve()
         require(not provision.git_work_tree_containing(trust_dir), 'Private trust belongs outside Git')
         self.store = provision.Store.open(trust_dir, create=False, mode='production')
-        require((trust_dir / 'p4-root.json').read_bytes() == self.store.pin_bytes(),
-                'Expected the independently prepared disposable root')
-        self.install, self.selected, self.signed_catalog, scope = installed_producer(self.args, self.store)
+        if not self.apple:
+            require((trust_dir / 'p4-root.json').read_bytes() == self.store.pin_bytes(),
+                    'Expected the independently prepared disposable root')
+        self.install, self.selected, self.signed_catalog, scope, authority = installed_producer(self.args, self.store)
         if self.apple:
             if self.args.build_artifact_origin or self.args.official_artifact_origin:
                 raise InputRequired('Run the verify-only Apple closure without Android artifact-origin overrides')
-            self.apple_cache = apple.ManagedAppleCache.open(self.install, self.selected['toolchain_id'])
+            self.apple_cache = authority.cache
+            self.apple_release_root = authority.root_pin
+            self.release_pin_path = self.work / 'admitted-p4-root.json'
+            self.release_trust_path = self.work / 'admitted-p4-release-trust.json'
+            write_private(self.release_pin_path, authority.root_pin)
+            write_private(self.release_trust_path, authority.release_bundle)
             self.receipt['apple_cache_authority'] = self.apple_cache.evidence()
             self.apple.preflight()
             import pwd
             self.env['HOME'] = pwd.getpwuid(os.getuid()).pw_dir
         else:
+            self.release_pin_path = self.store.dir / 'p4-root.json'
+            self.release_trust_path = self.args.trust_dir / 'p4-release-trust.json'
             self.external_artifact_origin = (artifact_origin(self.args.build_artifact_origin)
                                              if self.args.build_artifact_origin else None)
             self.env.update(SHOREBIRD_ORIGIN_MODE='split',
@@ -1019,9 +1098,9 @@ class Lifecycle:
                 'engine_revision', 'upstream_engine_revision', 'dart_sdk_revision',
                 'flutter_revision', 'cli_revision', 'min_delegations_version',
             )},
-            'independent_selection_sha256': digest(self.args.selection),
-            'root_sha256': wire.H(self.store.pin_bytes()),
-            'release_trust_sha256': digest(self.args.trust_dir / 'p4-release-trust.json'),
+            'independent_selection_sha256': authority.selection_sha256 if authority else digest(self.args.selection),
+            'root_sha256': wire.H(self.release_pin()),
+            'release_trust_sha256': wire.H(authority.release_bundle) if authority else digest(self.release_trust_path),
             'fixture_source_sha256': {
                 name: digest(ROOT / name) for name in (
                     'scripts/p4_lifecycle.py', 'scripts/selection_v3.py', 'scripts/selection_v3_issue.py',
@@ -1043,6 +1122,9 @@ class Lifecycle:
                 'head': head.decode().strip(), 'dirty': bool(status),
             }
         self.prepare_service_inputs(self.receipt['workspace_source']['shorebird-server']['head'])
+
+    def release_pin(self):
+        return self.apple_release_root if self.apple else self.store.pin_bytes()
 
     def preflight_android(self):
         if any(getattr(self.args, field_name) is None for field_name in
@@ -1106,7 +1188,13 @@ class Lifecycle:
     def prepare_build_dependencies(self):
         toolchain_id = self.selected['toolchain_id']
         catalog_sha256 = self.selected['catalog_sha256']
-        installed = (self.install / 'bin/internal/shorebird_install.tsv').read_text().strip().split('\t')
+        marker = self.install / 'bin/internal/shorebird_install.tsv'
+        if getattr(self, 'apple', None):
+            marker_data = BootVolumes.live().read_file(marker, 513)
+            require(len(marker_data) <= 512, 'Invalid managed producer host')
+            installed = marker_data.decode().strip().split('\t')
+        else:
+            installed = marker.read_text().strip().split('\t')
         require(len(installed) == 2 and installed[0] == toolchain_id and
                 re.fullmatch(r'(darwin|linux)-(arm64|x64)', installed[1]), 'Invalid managed producer host')
         host = installed[1]
@@ -1264,7 +1352,7 @@ class Lifecycle:
         return {
             'audience': self.origin,
             'apps': {} if app_id is None else {app_id: {
-                'root': b64(self.store.pin_bytes()),
+                'root': b64(self.release_pin()),
                 'minimum_build_delegations': self.selected['min_delegations_version'],
                 'releases': {VERSION: {'online_key_id': self.online_key[0]['key_id'],
                                        'signer': self.online_key[1], **key_source}},
@@ -1318,7 +1406,7 @@ class Lifecycle:
             **self.env, 'SHOREBIRD_HOSTED_URL': self.origin,
             'AUTH_SERVICE_URL': self.origin + '/auth',
             'SHOREBIRD_PUBLICATION_CA_FILE': str(self.tls['update-ca.pem']),
-            'SHOREBIRD_RELEASE_TRUST': str(self.args.trust_dir / 'p4-release-trust.json'),
+            'SHOREBIRD_RELEASE_TRUST': str(self.release_trust_path),
             'SHOREBIRD_TOKEN': 'sb_api_' + self.api.token,
             'SHOREBIRD_BUILD_MANIFEST_SIGNER': json.dumps(signer('build-manifest', self.store.dir / manifest['file'])),
             'SHOREBIRD_BUILD_MANIFEST_SIGNER_KEY_ID': manifest['key_id'],
@@ -1454,7 +1542,7 @@ dependencies:
         if expected is not None:
             require(compiled == expected, 'Compiled patch policy differs from the admitted final host')
         record = wire.verify_package_yaml(
-            compiled, self.store.pin_bytes(), self.authority.release, self.target,
+            compiled, self.release_pin(), self.authority.release, self.target,
             int(time.time()), minimum=self.selected['min_delegations_version'], production=True,
         )
         policy = wire._compiled_yaml(compiled.split(b'\nshorebird_build_manifest: ', 1)[0])
@@ -1473,7 +1561,7 @@ dependencies:
     def authority_sign(self, request_dir, output, *, draft=False):
         prereq = json_file(request_dir / 'preconditions.json')
         command = [
-            PYTHON, ROOT / 'scripts/selection_v3_issue.py', 'issue', '--pin', self.store.dir / 'p4-root.json',
+            PYTHON, ROOT / 'scripts/selection_v3_issue.py', 'issue', '--pin', self.release_pin_path,
             '--trust', request_dir / 'trust.json', '--request', request_dir / 'request.json',
             '--registry-dir', self.work / 'issuer-registry', '--evidence', request_dir / 'evidence.json',
             '--minimum-build-delegations', str(self.selected['min_delegations_version']),
@@ -1493,7 +1581,7 @@ dependencies:
 
     def read_authority(self, previous=None):
         response = self.api.send('GET', self.release_route + '/update-authority')
-        self.authority = wire.verify_authority(response['delegation'], response['trust'], self.store.pin_bytes(),
+        self.authority = wire.verify_authority(response['delegation'], response['trust'], self.release_pin(),
                                                 int(time.time()), previous=previous, production=True, live=True,
                                                 minimum=self.selected['min_delegations_version'])
         require(len(self.authority.targets) == 1, 'Expected one measured live target')
@@ -1580,7 +1668,7 @@ dependencies:
                     self.receipt['dalimaster']['distribution_measurements']['libusb_arm64_cdhash'],
                     'Apple patch changed the signed ARM64 libusb code')
             record = self.apple.verify_comparison(
-                built, self.installed_yaml, self.target, self.authority.release, self.store.pin_bytes(),
+                built, self.installed_yaml, self.target, self.authority.release, self.release_pin(),
                 self.selected['min_delegations_version'],
             )
             self.event('verified-macos-comparison-policy', **record)
@@ -1623,7 +1711,7 @@ dependencies:
         wire.validate('check-response', traffic.selection)
         query = traffic.query['request']
         outer = traffic.selection
-        verified = wire.verify_authority(outer['delegation'], outer['trust'], self.store.pin_bytes(),
+        verified = wire.verify_authority(outer['delegation'], outer['trust'], self.release_pin(),
                                          int(time.time()), production=True, live=True,
                                          minimum=self.selected['min_delegations_version'])
         require(verified.signed.digest == self.authority.signed.digest, 'Device response used unexpected authority')
@@ -1644,7 +1732,7 @@ dependencies:
 
     def authorize_apple_delivery(self, wrapped_query, response):
         query = wrapped_query['request']
-        verified = wire.verify_authority(response['delegation'], response['trust'], self.store.pin_bytes(),
+        verified = wire.verify_authority(response['delegation'], response['trust'], self.release_pin(),
                                          int(time.time()), production=True, live=True,
                                          minimum=self.selected['min_delegations_version'])
         require(verified.signed.digest == self.authority.signed.digest,
@@ -2253,7 +2341,7 @@ def main(argv=None):
         run.run()
     except (InputRequired, apple.AppleInputError) as exc:
         run.receipt.update(reason=str(exc), status='blocked')
-    except (LifecycleError, apple.AppleError) as exc:
+    except (LifecycleError, apple.AppleError, AppleVolumeError) as exc:
         run.status = 'failed'
         run.receipt.update(reason=str(exc), failed_stage=run.phase)
     except KeyboardInterrupt:

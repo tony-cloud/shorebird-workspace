@@ -21,6 +21,7 @@ import urllib.request
 import zipfile
 from pathlib import Path
 
+from apple_boot_data import AppleVolumeError, BootVolumes
 import artifact_catalog as catalog_tools
 import artifact_members as member_tools
 import dart_sdk_lock as sdk_lock
@@ -437,10 +438,12 @@ def _member_row(root: Path, name: str) -> str:
     return f'{kind}\t{size}\t{digest}\t{name}\n'
 
 
-def _fixed_paths(root: Path, *, mutable=MUTABLE):
+def _fixed_paths(root: Path, *, mutable=MUTABLE, volumes: BootVolumes | None = None):
     def fail(error):
         raise error
 
+    if volumes is not None:
+        volumes.require_path(root, directory=True)
     yield '', root, True
     for parent, dirs, files in os.walk(root, followlinks=False, onerror=fail):
         directory = Path(parent)
@@ -448,6 +451,8 @@ def _fixed_paths(root: Path, *, mutable=MUTABLE):
             path = directory / child
             name = path.relative_to(root).as_posix()
             info = path.lstat()
+            if volumes is not None:
+                volumes.require_entry(path, info)
             if name in mutable:
                 _real_directory(path)
                 if child in dirs:
@@ -462,13 +467,13 @@ def _fixed_paths(root: Path, *, mutable=MUTABLE):
                 yield name, path, True
 
 
-def _inventory(root: Path, *, mutable=MUTABLE):
-    return (name for name, _, directory in _fixed_paths(root, mutable=mutable)
+def _inventory(root: Path, *, mutable=MUTABLE, volumes: BootVolumes | None = None):
+    return (name for name, _, directory in _fixed_paths(root, mutable=mutable, volumes=volumes)
             if not directory and name != MANIFEST)
 
 
-def _manifest(root: Path, names: set[str], *, mutable=MUTABLE) -> bytes:
-    fixed = list(_fixed_paths(root, mutable=mutable))
+def _manifest(root: Path, names: set[str], *, mutable=MUTABLE, volumes: BootVolumes | None = None) -> bytes:
+    fixed = list(_fixed_paths(root, mutable=mutable, volumes=volumes))
     actual = {name for name, _, directory in fixed if not directory and name != MANIFEST}
     if actual != names:
         raise InstallError(f'installed member inventory differs: {min(actual ^ names)}')
@@ -682,49 +687,19 @@ def _mac_acl(paths: list[Path]) -> list[str]:
     return entries
 
 
-class _DarwinStatfs(ctypes.Structure):
-    # Darwin's 64-bit struct statfs from sys/mount.h.
-    _fields_ = [
-        ('block_size', ctypes.c_uint32), ('io_size', ctypes.c_int32),
-        ('block_and_file_counts', ctypes.c_uint64 * 5), ('filesystem_id', ctypes.c_int32 * 2),
-        ('owner', ctypes.c_uint32), ('filesystem_type', ctypes.c_uint32), ('flags', ctypes.c_uint32),
-        ('subtype', ctypes.c_uint32), ('type_name', ctypes.c_char * 16), ('mounted_at', ctypes.c_char * 1024),
-        ('mounted_from', ctypes.c_char * 1024), ('extended_flags', ctypes.c_uint32),
-        ('reserved', ctypes.c_uint32 * 7),
-    ]
-
-
-def _darwin_mount_flags(path: Path) -> int:
-    statfs = ctypes.CDLL(None, use_errno=True).statfs
-    statfs.argtypes = (ctypes.c_char_p, ctypes.POINTER(_DarwinStatfs))
-    statfs.restype = ctypes.c_int
-    info = _DarwinStatfs()
-    if statfs(os.fsencode(path), ctypes.byref(info)):
-        error = ctypes.get_errno()
-        raise OSError(error, os.strerror(error), path)
-    return info.flags
-
-
-def _assert_apple_mount(path: Path) -> None:
-    mnt_local = 0x00001000
-    mnt_ignore_ownership = 0x00200000
-    flags = _darwin_mount_flags(path)
-    if not flags & mnt_local or flags & mnt_ignore_ownership:
-        raise InstallError(f'Apple installation requires a local ownership-enforcing volume at {path}')
-
-
-def _assert_apple_permissions(root: Path, installer_uid: int, build_uid: int) -> None:
-    disk = _real_directory(root).st_dev
-    _assert_apple_mount(root)
+def _assert_apple_permissions(root: Path, installer_uid: int, build_uid: int,
+                              *, volumes: BootVolumes | None = None) -> None:
+    if volumes is None:
+        volumes = BootVolumes.live()
     paths = []
     state_seen = False
-    for name, path, directory in _fixed_paths(root, mutable=APPLE_MUTABLE):
+    for name, path, directory in _fixed_paths(root, mutable=APPLE_MUTABLE, volumes=volumes):
         info = path.lstat()
         state = name == APPLE_STATE
         state_seen |= state
         expected_uid = build_uid if state else installer_uid
-        if info.st_dev != disk or info.st_uid != expected_uid:
-            raise InstallError(f'Apple installation has the wrong mount or owner at {path}')
+        if info.st_uid != expected_uid:
+            raise InstallError(f'Apple installation has the wrong owner at {path}')
         paths.append(path)
         if stat.S_ISLNK(info.st_mode):
             continue
@@ -739,8 +714,8 @@ def _assert_apple_permissions(root: Path, installer_uid: int, build_uid: int) ->
         raise InstallError('Apple installation has an extended ACL')
 
 
-def _apple_permissions(stage: Path, build_uid: int) -> None:
-    fixed = list(_fixed_paths(stage, mutable=APPLE_MUTABLE))
+def _apple_permissions(stage: Path, build_uid: int, volumes: BootVolumes) -> None:
+    fixed = list(_fixed_paths(stage, mutable=APPLE_MUTABLE, volumes=volumes))
     regular = [path for _, path, _ in fixed if not path.is_symlink()]
     for index in range(0, len(regular), 128):
         subprocess.run(['/bin/chmod', '-N', *map(str, regular[index:index + 128])], check=True)
@@ -750,7 +725,7 @@ def _apple_permissions(stage: Path, build_uid: int) -> None:
             path.chmod(0o700)
         elif not path.is_symlink():
             path.chmod(0o755 if directory or path.stat().st_mode & 0o111 else 0o644)
-    _assert_apple_permissions(stage, os.geteuid(), build_uid)
+    _assert_apple_permissions(stage, 0, build_uid, volumes=volumes)
 
 
 def _linux_local_filesystem(path: Path) -> None:
@@ -967,7 +942,7 @@ def _swap(stage: Path, destination: Path) -> None:
         raise OSError(ctypes.get_errno(), 'atomic toolchain repair failed')
 
 
-def _local_inputs(args, selection: dict) -> tuple[bytes, bytes, bytes, dict] | None:
+def _local_inputs(args, selection: dict, *, volumes: BootVolumes | None = None) -> tuple[bytes, bytes, bytes, dict] | None:
     scope_path = getattr(args, 'local_scope', None)
     if scope_path is None:
         return None
@@ -975,10 +950,20 @@ def _local_inputs(args, selection: dict) -> tuple[bytes, bytes, bytes, dict] | N
     if args.fixture or not args.offline or args.bundle is None or args.base_url is not None:
         raise InstallError('a local P4 scope requires an offline non-fixture installation from a transfer store')
     scope_bytes = local_p4.read_independent_scope(scope_path, transfer=args.bundle, managed_root=args.managed_root,
-                                                  installer_uid=os.geteuid())
+                                                  installer_uid=os.geteuid(), volumes=volumes)
     scope = local_p4.parse_scope(scope_bytes)
-    signer = _read(args.signer_trust, 64 * 1024)
-    release = _read(args.release_trust, 32 * 1024)
+    if volumes is None:
+        if scope['scope'] == local_p4.APPLE_SCOPE:
+            raise InstallError('the Apple local producer scope requires --apple-build-uid')
+        signer = _read(args.signer_trust, 64 * 1024)
+        release = _read(args.release_trust, 32 * 1024)
+    else:
+        if scope['scope'] != local_p4.APPLE_SCOPE:
+            raise InstallError('--apple-build-uid requires the Apple local producer scope')
+        signer = local_p4.read_apple_authority(args.signer_trust, 64 * 1024, volumes=volumes,
+                                               transfer=args.bundle, managed_root=args.managed_root)
+        release = local_p4.read_apple_authority(args.release_trust, 32 * 1024, volumes=volumes,
+                                                transfer=args.bundle, managed_root=args.managed_root)
     local_p4.validate_scope_binding(scope, selection, signer, release)
     return scope_bytes, signer, release, scope
 
@@ -1082,23 +1067,46 @@ def _apple_runtime_access(args, identity: Path) -> dict:
     return {'schema_version': 1, 'layout': APPLE_LAYOUT, 'build_uid': uid}
 
 
-def _apple_repair_identity(destination: Path, authority: bytes, scope: bytes) -> None:
+def _apple_repair_identity(destination: Path, authority: bytes, scope: bytes, volumes: BootVolumes) -> None:
+    volumes.require_path(destination / '.shorebird-install', directory=True)
     _protect_parent(destination / '.shorebird-install', verify_windows_acl=False)
     for relative, expected in ((CACHE_AUTHORITY, authority), (local_p4.SCOPE_PATH, scope)):
         path = destination / relative
-        info = path.lstat()
-        if (not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o022 or _mac_acl([path])
-            or _read(path, len(expected)) != expected):
+        info = volumes.require_path(path, directory=False)
+        if _mac_acl([path]):
             raise InstallError('Apple repair requires the same protected build UID and producer scope')
+        with volumes.open_file(path, info) as source:
+            if source.read(len(expected) + 1) != expected:
+                raise InstallError('Apple repair requires the same protected build UID and producer scope')
+
+
+def _check_apple_cleanup_tree(root: Path, volumes: BootVolumes) -> None:
+    for _ in _fixed_paths(root, mutable=(), volumes=volumes):
+        pass
 
 
 def install(args) -> Path:
-    selection = _selection(args.selection)
-    local_inputs = _local_inputs(args, selection)
-    apple = local_inputs is not None and local_inputs[3]['scope'] == local_p4.APPLE_SCOPE
-    if not apple:
-        if getattr(args, 'apple_build_uid', None) is not None:
+    apple = getattr(args, 'apple_build_uid', None) is not None
+    volumes = None
+    if apple:
+        local_p4.require_host(args.host)
+        if os.geteuid() != 0:
+            raise InstallError('the Apple installation requires a root installer to enroll the build account')
+        if getattr(args, 'local_scope', None) is None:
             raise InstallError('--apple-build-uid requires the Apple local producer scope')
+        if args.fixture or not args.offline or args.bundle is None or args.base_url is not None:
+            raise InstallError('a local P4 scope requires an offline non-fixture installation from a transfer store')
+        volumes = BootVolumes.live()
+        root = args.managed_root.absolute()
+        volumes.require_path(root, directory=True)
+        _protect_parent(root, verify_windows_acl=False)
+        selection = parse_selection(local_p4.read_apple_authority(
+            args.selection, 64 * 1024, volumes=volumes, transfer=args.bundle, managed_root=root))
+    else:
+        root = _long_path(args.managed_root)
+        selection = _selection(args.selection)
+    local_inputs = _local_inputs(args, selection, volumes=volumes)
+    if not apple:
         if not args.fixture and args.cache_writer is None:
             raise InstallError('provide a distinct cache-writer group ID (POSIX) or SID (Windows)')
         if not args.fixture and os.name != 'nt':
@@ -1107,18 +1115,20 @@ def install(args) -> Path:
                 raise InstallError('provide a non-root cache-writer UID distinct from the installer')
     if args.repair and not args.quiesced:
         raise InstallError('stop all readers of the installation before requesting atomic repair')
-    root = _long_path(args.managed_root)
-    _protect_parent(root, verify_windows_acl=not args.fixture)
-    if apple:
-        scope_parent = _long_path(args.local_scope).parent
-        for parent in {root, *root.parents, scope_parent, *scope_parent.parents}:
-            _assert_apple_mount(parent)
+    if not apple:
+        _protect_parent(root, verify_windows_acl=not args.fixture)
     identity = root / selection['toolchain_id'][7:]
-    identity.mkdir(exist_ok=True)
+    if volumes is not None:
+        try:
+            identity.mkdir()
+        except FileExistsError:
+            pass
+        volumes.require_path(identity, directory=True)
+    else:
+        identity.mkdir(exist_ok=True)
     _protect_parent(identity, verify_windows_acl=not args.fixture)
     destination = identity / args.host
     if apple:
-        _assert_apple_mount(identity)
         authority = _apple_runtime_access(args, identity)
         gradle_state = None
     else:
@@ -1136,6 +1146,8 @@ def install(args) -> Path:
     else:
         os.close(fd)
     lock = lock_file.lstat()
+    if volumes is not None:
+        volumes.require_path(lock_file, directory=False)
     if (not stat.S_ISREG(lock.st_mode)
         or getattr(lock, 'st_file_attributes', 0) & getattr(stat, 'FILE_ATTRIBUTE_REPARSE_POINT', 0)
         or os.name != 'nt' and (lock.st_uid != os.geteuid() or lock.st_mode & 0o077)):
@@ -1145,14 +1157,24 @@ def install(args) -> Path:
     if sys.platform.startswith('linux'):
         _assert_no_posix_acl([lock_file])
     with _destination_lock(lock_file):
+        if volumes is not None and os.path.lexists(destination):
+            volumes.require_path(destination, directory=True)
         for abandoned in identity.glob(f'.{args.host}.stage-*'):
             _real_directory(abandoned)
+            if volumes is not None:
+                volumes.require_path(abandoned, directory=True)
+                _protect_parent(abandoned, verify_windows_acl=False)
+                _check_apple_cleanup_tree(abandoned, volumes)
             shutil.rmtree(abandoned)
         with tempfile.TemporaryDirectory(prefix=f'.{args.host}.stage-', dir=identity) as temp:
             private = Path(temp)
+            if volumes is not None:
+                volumes.require_path(private, directory=True)
             _protect_private_stage(private)
             stage = private / 'install'
             stage.mkdir()
+            if volumes is not None:
+                volumes.require_path(stage, directory=True)
             catalog_path, sig_path = private / CATALOG, private / f'{CATALOG}.sig'
             store.obtain(CATALOG, catalog_path, maximum=8 * 1024 * 1024, expected_sha=selection['catalog_sha256'])
             store.obtain(f'{CATALOG}.sig', sig_path, maximum=16 * 1024)
@@ -1227,14 +1249,17 @@ def install(args) -> Path:
             if local_inputs is not None:
                 _write(stage, local_p4.SCOPE_PATH, scope_bytes)
                 _write(stage, local_p4.RECORD_PATH, local_record)
-            names = set(installed) | set(_inventory(stage, mutable=mutable))
-            data = _manifest(stage, names, mutable=mutable)
+            names = set(installed) | set(_inventory(stage, mutable=mutable, volumes=volumes))
+            data = _manifest(stage, names, mutable=mutable, volumes=volumes)
             _write(stage, MANIFEST, data)
             if apple:
-                _apple_permissions(stage, authority['build_uid'])
+                _apple_permissions(stage, authority['build_uid'], volumes)
             else:
                 _permissions(stage, args.cache_writer, args.gradle_user)
-            if _read(stage / MANIFEST, len(data)) != data or _manifest(stage, names, mutable=mutable) != data:
+            staged_manifest = (volumes.read_file(stage / MANIFEST, len(data) + 1) if volumes is not None else
+                               _read(stage / MANIFEST, len(data)))
+            if (staged_manifest != data or
+                _manifest(stage, names, mutable=mutable, volumes=volumes) != data):
                 raise InstallError('the staged toolchain changed while applying the deployment permissions')
             if not os.path.lexists(destination):
                 stage.rename(destination)
@@ -1242,17 +1267,20 @@ def install(args) -> Path:
                 _real_directory(destination)
                 try:
                     if apple:
-                        _assert_apple_permissions(destination, os.geteuid(), authority['build_uid'])
-                    valid = (_read(destination / MANIFEST, len(data)) == data
-                             and _manifest(destination, names, mutable=mutable) == data
+                        _assert_apple_permissions(destination, 0, authority['build_uid'], volumes=volumes)
+                    published_manifest = (volumes.read_file(destination / MANIFEST, len(data) + 1)
+                                          if volumes is not None else _read(destination / MANIFEST, len(data)))
+                    valid = (published_manifest == data
+                             and _manifest(destination, names, mutable=mutable, volumes=volumes) == data
                              and (apple or _same_permissions(stage, destination)))
-                except (InstallError, OSError):
+                except (AppleVolumeError, InstallError, OSError):
                     valid = False
                 if not valid:
                     if not args.repair:
                         raise InstallError('published installation differs from verified inputs; repair with the installer')
                     if apple:
-                        _apple_repair_identity(destination, authority_bytes, scope_bytes)
+                        _check_apple_cleanup_tree(destination, volumes)
+                        _apple_repair_identity(destination, authority_bytes, scope_bytes, volumes)
                         _swap(stage, destination)
                         return destination
                     previous = destination / '.shorebird-install/selection.json'

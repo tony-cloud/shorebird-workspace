@@ -35,7 +35,7 @@ Keep full Xcode active and the synced engine platform and toolchain paths pointe
 
 ## Install and resolve the signed artifacts
 
-Provision `installer-selection.json`, `local-scope.json`, `signer-trust.json` and `release-trust.json` through the operator's protected path, outside the transfer and installation trees. Use a root installer and enroll an existing non-root build account by numeric UID. Place the installation on a local macOS volume with ownership enabled. The build account needs search access through the ancestors of the managed root.
+Provision `installer-selection.json`, `local-scope.json`, `signer-trust.json` and `release-trust.json` on the running macOS boot Data volume through the operator's root-controlled path, outside the transfer and installation trees. The installation also belongs on boot Data. Use a root installer and enroll an existing non-root build account by numeric UID. The build account needs search access through the ancestors of the managed root. Use real paths such as `/Library/...`, with no symlink aliases. The transfer store, producer build directory, and producer SDK input can use other supported storage.
 
 Prepare a source archive from the reviewed workspace revision as your ordinary account. The installer needs both its local Python modules in `scripts/` and its schemas in `docs/schemas/`.
 
@@ -43,25 +43,204 @@ Prepare a source archive from the reviewed workspace revision as your ordinary a
 git archive --format=tar "$reviewed_revision" scripts docs/schemas > "$installer_source_tar"
 ```
 
-Use a new absolute `$installer_code` directory on a volume that enforces ownership. Its ancestors must be root-owned and grant non-root accounts no write or replacement access through modes or ACLs. Set `$reviewed_archive_sha256` to the digest of the source archive from the review. Verify the root-owned copy before extracting it.
+Use a fresh absolute `$installer_code` path under a root-controlled boot Data directory. Set `$reviewed_archive_sha256` to the digest of the source archive from the review. Run the following from a trusted operator shell. It checks the code parent before creating the directory, verifies the root-owned archive copy before extraction, and checks the staged scripts and the versioned Apple Command Line Tools Python before the first installer import.
 
 ```sh
-/usr/bin/sudo /usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin /bin/sh -eu -c '
-  umask 022
-  /bin/mkdir -m 0755 "$1"
-  /usr/sbin/chown root:wheel "$1"
-  /usr/bin/install -o root -g wheel -m 0444 "$2" "$1/source.tar"
-  printf "%s  %s\n" "$3" "$1/source.tar" | /usr/bin/shasum -a 256 -c -
-  /usr/bin/tar --no-same-owner --no-same-permissions -xf "$1/source.tar" -C "$1"
-' sh "$installer_code" "$installer_source_tar" "$reviewed_archive_sha256"
-```
+/usr/bin/sudo /usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin LC_ALL=C \
+  /bin/sh -eu -s -- "$installer_code" "$installer_source_tar" "$reviewed_archive_sha256" \
+  "$protected_installs" "$operator" "$private_parent/transfer/store" "$build_uid" <<'INSTALL'
+umask 022
+test "$(/usr/bin/uname -m)" = arm64
 
-After the archive verifies and extracts, run the installer with Apple's Python from the protected Command Line Tools installation. The command pins the developer directory and adds only the reviewed snapshot to Python's isolated import path. Keep the interpreter, its standard library and their ancestors under root control.
+boot_mount() {
+  /usr/bin/env -i LC_ALL=C /usr/bin/perl -T -e '
+$ENV{"PATH"} = "/usr/bin:/bin";
 
-```sh
-/usr/bin/sudo /usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin \
-  DEVELOPER_DIR=/Library/Developer/CommandLineTools \
-  /usr/bin/python3 -I -S -B -c '
+sub read_boot_mount {
+    my ($path) = @_;
+    my $buffer = "\0" x 2168;
+    CORE::syscall(345, $path, $buffer) == 0 or die "Cannot inspect Apple mount\n";
+    my ($owner, $flags, $extended) = map { unpack("L", substr($buffer, $_, 4)) } (56, 64, 2136);
+    substr($buffer, 72, 5) eq "apfs\0" && $owner == 0 &&
+        ($flags & 0x1000) && !($flags & 0x200000) or die "Invalid Apple mount\n";
+    return [substr($buffer, 48, 8), $flags, $extended];
+}
+
+sub boot_mounts {
+    $^O eq "darwin" && length(pack("J", 0)) == 8 or die "Unsupported Apple mount layout\n";
+    my $system = read_boot_mount("/");
+    my $data = read_boot_mount("/System/Volumes/Data");
+    ($system->[1] & 0x4001) == 0x4001 && ($data->[2] & 1) && $system->[0] ne $data->[0]
+        or die "Cannot identify the Apple boot mounts\n";
+    return ($system->[0], $data->[0]);
+}
+
+sub require_boot_mount {
+    my ($role, $path, $system, $data) = @_;
+    ($role eq "D" || $role eq "A") && $path =~ m{\A(/[^\x00]*)\z}
+        or die "Invalid Apple mount path\n";
+    $path = $1;
+    $path eq "/" || ($path !~ m{//|/\.\.?(?:/|\z)|/\z}) or die "Invalid Apple mount path\n";
+    my @info = lstat($path);
+    @info && (-d _ || ($role eq "D" && -f _)) or die "Invalid Apple mount object: $path\n";
+    my $mount = read_boot_mount($path);
+    ($mount->[0] eq $data && ($mount->[2] & 1)) ||
+        ($role eq "A" && $mount->[0] eq $system && ($mount->[1] & 0x4001) == 0x4001)
+        or die "Apple path is outside the boot Data volume: $path\n";
+}
+
+sub check_tree_acls {
+    return unless @_;
+    open(my $acl, "-|", "/bin/ls", "-lde", @_) or die "Cannot inspect Python tree permissions\n";
+    while (<$acl>) {
+        /^\s+\d+: .*\ballow\b.*\b(?:write\w*|append|delete\w*|add_file|add_subdirectory|chown)\b/
+            and die "Python tree grants write or replacement access\n";
+    }
+    close($acl) or die "Cannot inspect Python tree permissions\n";
+}
+
+sub check_python_tree {
+    my ($root, @mounts) = @_;
+    require_boot_mount("D", $root, @mounts);
+    my (@pending, @acl, %real, %links);
+    push @pending, $root;
+    while (@pending) {
+        my $path = pop @pending;
+        $path =~ m{\A(/[^\x00]*)\z} or die "Invalid Python tree path\n";
+        $path = $1;
+        my @info = lstat($path);
+        @info && $info[4] == 0 or die "Python tree path must be root-owned: $path\n";
+        push @acl, $path;
+        if (@acl == 128) {
+            check_tree_acls(@acl);
+            @acl = ();
+        }
+        my $kind = $info[2] & 0170000;
+        if ($kind == 0120000) {
+            my $target = readlink($path);
+            defined($target) && $target !~ m{\A/} or die "Expected a relative Python tree link: $path\n";
+            $links{$path} = $target;
+            next;
+        }
+        my $directory = $kind == 0040000;
+        ($directory || $kind == 0100000) && !($info[2] & 0022)
+            or die "Unprotected Python tree path: $path\n";
+        $real{$path} = $directory ? "D" : "F";
+        require_boot_mount("D", $path, @mounts);
+        next unless $directory;
+        opendir(my $dir, $path) or die "Cannot inspect Python tree directory: $path\n";
+        push @pending, map { "$path/$_" } grep { $_ ne "." && $_ ne ".." } readdir($dir);
+        closedir($dir) or die "Cannot inspect Python tree directory: $path\n";
+    }
+    check_tree_acls(@acl);
+    for my $path (keys %links) {
+        my @parts = split(m{/}, substr($path, length($root) + 1));
+        pop @parts;
+        my @target = split(m{/}, $links{$path});
+        my $limit = 40;
+        while (@target) {
+            my $part = shift @target;
+            next if $part eq ".";
+            if ($part eq "..") {
+                @parts or die "Python link leaves its protected tree: $path\n";
+                pop @parts;
+                next;
+            }
+            my $next = join("/", $root, @parts, $part);
+            if (exists $links{$next}) {
+                --$limit or die "Python tree link cycle: $path\n";
+                unshift @target, split(m{/}, $links{$next});
+            } else {
+                $real{$next} && (!@target || $real{$next} eq "D")
+                    or die "Python tree link target is missing: $path\n";
+                push @parts, $part;
+            }
+        }
+    }
+}
+
+@ARGV && @ARGV % 2 == 0 or die "Missing Apple mount paths\n";
+my @mounts = boot_mounts();
+while (@ARGV) {
+    my ($role, $path) = (shift @ARGV, shift @ARGV);
+    if ($role eq "T") {
+        check_python_tree($path, @mounts);
+    } else {
+        require_boot_mount($role, $path, @mounts);
+    }
+}
+' -- "$@"
+}
+
+require_node() (
+  path=$1 role=$2 kind=$3
+  test ! -L "$path"
+  if [ "$kind" = directory ]; then test -d "$path"; else test -f "$path"; fi
+  boot_mount "$role" "$path"
+  owner_mode=$(/usr/bin/stat -f '%u %p' "$path")
+  set -- $owner_mode
+  test "$#" = 2
+  test "$1" = 0
+  case "$2" in ''|*[!0-7]*) exit 1 ;; esac
+  if [ "$((0$2 & 022))" != 0 ]; then
+    test "$role" = A
+    test "$((0$2 & 01000))" != 0
+  fi
+  acl=$(/bin/ls -lde "$path")
+  printf '%s\n' "$acl" | /usr/bin/awk '
+    /^[[:space:]]+[0-9]+: / && / allow / &&
+    /[ ,](write[[:alnum:]_]*|append|delete[[:alnum:]_]*|add_file|add_subdirectory|chown)([ ,]|$)/ { reject = 1 }
+    END { exit reject }
+  '
+)
+
+require_path() (
+  path=$1 kind=$2
+  case "$path" in /*) ;; *) exit 1 ;; esac
+  case "$path/" in *'//'*|*'/./'*|*'/../'*) exit 1 ;; esac
+  require_node / A directory
+  prefix= rest=${path#/}
+  while [ "${rest#*/}" != "$rest" ]; do
+    prefix=$prefix/${rest%%/*}
+    require_node "$prefix" A directory
+    rest=${rest#*/}
+  done
+  require_node "$path" D "$kind"
+)
+
+code=$1 archive=$2 expected_sha=$3 managed=$4 operator=$5 transfer=$6 uid=$7
+case "$archive" in /*) ;; *) exit 1 ;; esac
+case "$code/" in *'//'*|*'/./'*|*'/../'*) exit 1 ;; esac
+test "${#expected_sha}" = 64
+case "$expected_sha" in *[!0-9a-f]*) exit 1 ;; esac
+require_path "${code%/*}" directory
+/bin/mkdir -m 0755 "$code"
+/usr/sbin/chown root:wheel "$code"
+require_path "$code" directory
+/usr/bin/install -o root -g wheel -m 0444 "$archive" "$code/source.tar"
+require_path "$code/source.tar" file
+actual_sha=$(cd "$code" && /usr/bin/shasum -a 256 source.tar)
+test "${actual_sha%% *}" = "$expected_sha"
+/usr/bin/tar --no-same-owner --no-same-permissions -xf "$code/source.tar" -C "$code"
+require_path "$code/scripts/install_toolchain.py" file
+require_path "$code/docs/schemas" directory
+boot_mount T "$code/scripts" T "$code/docs/schemas"
+
+developer=/Library/Developer/CommandLineTools
+versions=$developer/Library/Frameworks/Python3.framework/Versions
+require_path "$versions" directory
+version=$(/usr/bin/readlink "$versions/Current")
+case "$version" in ''|*[!0-9.]*|.*|*.|*.*.*) exit 1 ;; esac
+python_home=$versions/$version
+python=$python_home/bin/python$version
+require_path "$python_home" directory
+boot_mount T "$python_home"
+require_path "$python" file
+require_path "$python_home/Python3" file
+require_path "$python_home/lib/python$version" directory
+require_path "$python_home/lib/python$version/lib-dynload" directory
+
+DEVELOPER_DIR=$developer "$python" -I -S -B -c '
 import pathlib
 import runpy
 import sys
@@ -69,18 +248,20 @@ import sys
 script = pathlib.Path(sys.argv.pop(1))
 sys.path.insert(0, str(script.parent))
 runpy.run_path(str(script), run_name="__main__")
-' "$installer_code/scripts/install_toolchain.py" \
+' "$code/scripts/install_toolchain.py" \
   --host darwin-arm64 --offline \
-  --managed-root "$protected_installs" \
+  --managed-root "$managed" \
   --selection "$operator/installer-selection.json" \
   --signer-trust "$operator/signer-trust.json" \
   --release-trust "$operator/release-trust.json" \
   --local-scope "$operator/local-scope.json" \
-  --bundle "$private_parent/transfer/store" \
-  --apple-build-uid "$build_uid"
+  --bundle "$transfer" --apple-build-uid "$uid"
+INSTALL
 ```
 
 The installer verifies private copies of the transfer archives and publishes the complete payload atomically. The root-owned installation contains the Dart SDK, common platform dills, host tools, ARM64 release framework and tools, Flutter packages, Material Fonts and patch tool. The ARM64 release archive is projected into `flutter/bin/cache/artifacts/engine/darwin-x64-release` for CocoaPods. Managed directories and executables have mode `0755`, and other files have mode `0644`.
+
+For the interpreter lifecycle, use the same protected selection, signer policy and local scope. The lifecycle authenticates the disposable signing store's release root and trust bundle against those protected inputs before using either. The build account keeps its private signing store under the existing caller-owned policy.
 
 Run Flutter and Shorebird as the enrolled build account. Its writable directory is `flutter/bin/cache/shorebird/state`, owned by that UID with mode `0700`. The installer inventory includes the protected payload and cache authority and skips the contents of the state directory. The commands below verify the installed payload and resolve the canonical tool files offline.
 

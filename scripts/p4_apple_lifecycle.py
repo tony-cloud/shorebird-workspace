@@ -19,6 +19,7 @@ import threading
 import time
 import uuid
 
+from apple_boot_data import AppleVolumeError, BootVolumes
 import artifact_catalog as catalog
 import install_toolchain
 import selection_v3 as wire
@@ -92,59 +93,70 @@ class ManagedAppleCache:
     names: frozenset[str]
 
     @classmethod
-    def open(cls, root, toolchain_id):
-        root = root.resolve(strict=True)
+    def open(cls, root, toolchain_id, *, volumes=None):
+        root = root.absolute()
         need(root.name == HOST and root.parent.name == toolchain_id.removeprefix('sha256:'),
              'Select the canonical Apple host slot under its managed toolchain ID')
-        authority_path = root / install_toolchain.CACHE_AUTHORITY
-        need(authority_path.is_file() and not authority_path.is_symlink(),
-             'Apple verification requires the installer-owned cache-authority receipt')
-        enrolled = install_toolchain._read(authority_path, 4096)
-        document = catalog.strict_loads(enrolled)
-        need(isinstance(document, dict) and set(document) == {'schema_version', 'layout', 'build_uid'} and
-             type(document['schema_version']) is int and document['schema_version'] == 1 and
-             document['layout'] == IMMUTABLE_LAYOUT and
-             enrolled == catalog.canonical_json(document),
-             'Invalid canonical Apple cache-authority receipt')
-        build_uid = document['build_uid']
-        need(type(build_uid) is int and build_uid > 0 and
-             build_uid == os.getuid() == os.geteuid(),
-             'Run the Apple lifecycle as the enrolled nonroot build UID')
-        inventory_path = root / install_toolchain.MANIFEST
-        require(not inventory_path.is_symlink() and inventory_path.is_file(),
-                'Protected Apple installation inventory is unavailable')
-        inventory = inventory_path.read_bytes()
-        rows = inventory.decode().splitlines()
-        names = frozenset(row.split('\t', 3)[-1] for row in rows)
-        require(len(names) == len(rows) and {
-            install_toolchain.CACHE_AUTHORITY, 'bin/shorebird', 'flutter/bin/flutter',
-        } <= names, 'Protected Apple inventory omits its authority or launchers')
-        cache = cls(root, build_uid, enrolled, inventory, names)
-        cache.verify()
-        return cache
+        build_uid = os.geteuid()
+        need(build_uid > 0 and build_uid == os.getuid(), 'Run the Apple lifecycle as the enrolled nonroot build UID')
+        try:
+            if volumes is None:
+                volumes = BootVolumes.live()
+            cls.verify_ancestors(root, volumes)
+            install_toolchain._assert_apple_permissions(root, 0, build_uid, volumes=volumes)
+            authority_path = root / install_toolchain.CACHE_AUTHORITY
+            enrolled = volumes.read_file(authority_path, 4097)
+            need(len(enrolled) <= 4096, 'Invalid canonical Apple cache-authority receipt')
+            document = catalog.strict_loads(enrolled)
+            need(isinstance(document, dict) and set(document) == {'schema_version', 'layout', 'build_uid'} and
+                 type(document['schema_version']) is int and document['schema_version'] == 1 and
+                 document['layout'] == IMMUTABLE_LAYOUT and
+                 enrolled == catalog.canonical_json(document),
+                 'Invalid canonical Apple cache-authority receipt')
+            need(type(document['build_uid']) is int and document['build_uid'] == build_uid,
+                 'Run the Apple lifecycle as the enrolled nonroot build UID')
+            inventory_path = root / install_toolchain.MANIFEST
+            inventory = volumes.read_file(inventory_path)
+            rows = inventory.decode().splitlines()
+            names = frozenset(row.split('\t', 3)[-1] for row in rows)
+            require(len(names) == len(rows) and {
+                install_toolchain.CACHE_AUTHORITY, 'bin/shorebird', 'flutter/bin/flutter',
+            } <= names, 'Protected Apple inventory omits its authority or launchers')
+            cache = cls(root, build_uid, enrolled, inventory, names)
+            cache.verify_contents(volumes)
+            return cache
+        except (AppleVolumeError, install_toolchain.InstallError) as error:
+            raise AppleError(str(error)) from None
 
     def verify(self):
         need(self.build_uid == os.getuid() == os.geteuid(),
              'Managed Apple commands require the enrolled nonroot UID')
         try:
-            self.verify_ancestors()
-            install_toolchain._assert_apple_permissions(self.root, 0, self.build_uid)
-            authority = self.root / install_toolchain.CACHE_AUTHORITY
-            inventory = self.root / install_toolchain.MANIFEST
-            launchers = [self.root / name for name in ('bin/shorebird', 'flutter/bin/flutter')]
-            require(all(not path.is_symlink() and path.is_file() and os.access(path, os.X_OK)
-                        for path in launchers), 'Managed Apple stock launchers must be protected executables')
-            require(authority.read_bytes() == self.enrolled and inventory.read_bytes() == self.inventory and
-                    install_toolchain._manifest(
-                        self.root, set(self.names), mutable=install_toolchain.APPLE_MUTABLE,
-                    ) == self.inventory, 'Protected Apple installation inventory changed')
-        except install_toolchain.InstallError as error:
+            volumes = BootVolumes.live()
+            self.verify_ancestors(self.root, volumes)
+            install_toolchain._assert_apple_permissions(self.root, 0, self.build_uid, volumes=volumes)
+            self.verify_contents(volumes)
+        except (AppleVolumeError, install_toolchain.InstallError) as error:
             raise AppleError(str(error)) from None
 
-    def verify_ancestors(self):
-        require(all(parent.lstat().st_uid == 0 for parent in self.root.parents),
+    def verify_contents(self, volumes):
+        authority = self.root / install_toolchain.CACHE_AUTHORITY
+        inventory = self.root / install_toolchain.MANIFEST
+        launchers = [self.root / name for name in ('bin/shorebird', 'flutter/bin/flutter')]
+        require(all(not path.is_symlink() and path.is_file() and os.access(path, os.X_OK)
+                    for path in launchers), 'Managed Apple stock launchers must be protected executables')
+        require(volumes.read_file(authority, len(self.enrolled) + 1) == self.enrolled and
+                volumes.read_file(inventory, len(self.inventory) + 1) == self.inventory and
+                install_toolchain._manifest(self.root, set(self.names), mutable=install_toolchain.APPLE_MUTABLE,
+                                            volumes=volumes) == self.inventory,
+                'Protected Apple installation inventory changed')
+
+    @staticmethod
+    def verify_ancestors(root, volumes):
+        volumes.require_path(root, directory=True)
+        require(all(parent.lstat().st_uid == 0 for parent in (root, *root.parents)),
                 'The root installer must control the ancestors of the protected Apple slot')
-        install_toolchain._protect_parent(self.root.parent, verify_windows_acl=False)
+        install_toolchain._protect_parent(root, verify_windows_acl=False)
 
     def evidence(self):
         return {
@@ -159,6 +171,30 @@ class ManagedAppleCache:
 def replace_once(text, old, new):
     require(text.count(old) == 1, 'Pinned DaliMaster overlay anchor changed')
     return text.replace(old, new, 1)
+
+
+def bind_fixture_podhelper(source):
+    require_prefix = "require File.expand_path(File.join('packages', 'flutter_tools', 'bin', 'podhelper'), "
+    original = require_prefix + 'flutter_root)\n'
+    admitted = require_prefix + 'selected_flutter_root)\n'
+    binding = (
+        'selected_flutter_root = flutter_root\n'
+        "managed_flutter_root = ENV['SHOREBIRD_MANAGED_FLUTTER_ROOT']\n"
+        'if managed_flutter_root && selected_flutter_root != managed_flutter_root\n'
+        "  raise 'The generated FLUTTER_ROOT must match the admitted Apple installation.'\n"
+        'end\n' + admitted
+    )
+    lines = source.splitlines(keepends=True)
+    loaders = [index for index, line in enumerate(lines)
+               if not line.lstrip().startswith('#') and re.search(r'\b(?:require(?:_relative)?|load)\b', line)]
+    require(len(loaders) == 1, 'Expected one CocoaPods helper load in the pinned DaliMaster Podfile')
+    index = loaders[0]
+    binding_lines = binding.splitlines(keepends=True)
+    if lines[index + 1 - len(binding_lines):index + 1] == binding_lines:
+        return source
+    require(lines[index] == original, 'Unexpected CocoaPods helper load in the pinned DaliMaster Podfile')
+    lines[index] = binding
+    return ''.join(lines)
 
 
 def remove_fixture_crashlytics_upload(source):
@@ -558,6 +594,11 @@ class DaliMaster:
         pubspec = project / 'pubspec.yaml'
         pubspec.write_text(replace_once(pubspec.read_text(), '\nversion: 1.0.0+3\n', f'\nversion: {version}\n'))
         self._configure_xcode(project)
+        podfile = project / 'macos/Podfile'
+        podfile_source = podfile.read_bytes().decode('utf-8')
+        bound_podfile = bind_fixture_podhelper(podfile_source)
+        if bound_podfile != podfile_source:
+            podfile.write_bytes(bound_podfile.encode('utf-8'))
         self.lock_digest = sha256(project / 'pubspec.lock')
         self.run.apple_managed_command('resolve-pinned-dalimaster-pub-dependencies',
                                        [self.run.flutter, 'pub', 'get', '--enforce-lockfile'], cwd=project)

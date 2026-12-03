@@ -1,0 +1,185 @@
+{
+  "date": "2026-12-04",
+  "record": "P4 managed Apple boot Data authority checkpoint",
+  "status": "focused_checks_passed_and_source_review_accepted",
+  "p4_status": "incomplete",
+  "contract": "docs/HARDENING_IMPLEMENTATION_CONTRACT.md#p4-separate-selection-executable-approval-and-key-provisioning",
+  "checkpoint": "docs/HARDENING_RESUME_20261204.md",
+  "producer_guide": "docs/HARDENING_P4_APPLE_MANAGED.md",
+  "phase_status_under_december_contract": {
+    "p0": "passed_local_gate",
+    "p1": "passed_local_gate",
+    "p2": "passed_local_gate",
+    "p3": "passed_local_gate",
+    "p4_wire": "passed_local_gate",
+    "p4": "incomplete",
+    "p5": "not_started",
+    "p6": "not_started"
+  },
+  "retained_records": [
+    "docs/validation/hardening-p4-wire-20261203.json",
+    "docs/validation/hardening-p4-resume-20261203.json",
+    "docs/validation/hardening-p4-apple-managed-20261204.json",
+    "docs/validation/hardening-p4-dalimaster-signing-20261204.json"
+  ],
+  "source_inputs": {
+    "workspace_parent": "7ded8c3a622e1f0f1c18a2eeca4359651adb3122",
+    "flutter_parent": "00fb980b07d177bb20883d5c48577b4c7c9fc2c9",
+    "shorebird_cli_parent": "5d6dd10954374518fec684953eabe3aa5f146e16",
+    "source_state_at_checks": "Boot Data authority changes under test in the workspace, Flutter and Shorebird CLI working trees.",
+    "final_source_review": "Accepted with no actionable findings after the final Flutter regular-resolve and CLI Apple classification corrections."
+  },
+  "component_milestones": {
+    "flutter": "e1a264862e6869eb05fdaa4ddd5054db81bd7fee",
+    "shorebird_cli": "4a49640bd9253d97a93daa9572afb95fa19e0c8c",
+    "shorebird_cli_flutter_pin": "e1a264862e6869eb05fdaa4ddd5054db81bd7fee"
+  },
+  "authority_contract": {
+    "mount_identity": "Read the live Darwin kernel f_fsid and flags from statfs or fstatfs. Require distinct root-mounted, local, ownership-enforcing APFS boot System and Data anchors. System is read-only rootfs. Data carries the kernel boot Data flag. On this host the anchors had matching st_dev values and distinct kernel filesystem IDs.",
+    "protected_paths": "Require boot Data for managed payload, protected authority inputs and privileged installer staging. Boot System is allowed for external ancestors and OS executables. Existing ownership, mode and ACL checks apply.",
+    "authority_reads": "Read independent authority bytes from the same open descriptor checked against boot Data. Detect excluded installation and transfer trees through APFS firmlink aliases using filesystem ID and inode.",
+    "runtime": "Run a caller-owned Perl literal before invoking the selected verifier. Retain the Apple managed classification once established and check protected inputs before reusing cached state. Bind the macOS Podfile helper to the selected Flutter root before loading it.",
+    "producer_storage": "The isolated producer source, SDK input, transfer store and build scratch may use supported storage outside boot Data.",
+    "format": "Existing format versions apply."
+  },
+  "validation": {
+    "workspace_python": {
+      "evidence_class": "focused Python boot-mount, producer-scope and lifecycle tests",
+      "passed": 61,
+      "installer_shell_syntax": "passed",
+      "read_only_clt_preflight": "Passed boot-anchor checks and the Apple Command Line Tools Python 3.9 tree scan.",
+      "workspace_volume_rejection": "Both scratch-volume probes rejected /Volumes/TonyCL6APFS with exit 255 and Invalid Apple mount."
+    },
+    "synthetic_installer": {
+      "evidence_class": "managed installer tests using regenerated synthetic legacy fixtures on macOS arm64 with Python 3.15.1",
+      "passed": 14,
+      "skipped": 2,
+      "skip_scope": "Optional tests that require the macOS sandbox.",
+      "fixture_generator": "python3 scripts/generate_p2_fixtures.py --output <new-fixture-directory> --managed-install",
+      "test_command": "scripts/test_p2_dart_sdk_bootstrap.sh <fixture-directory>",
+      "temporary_fixtures_removed": true,
+      "actual_root_install_executed": false
+    },
+    "lifecycle_fixture": {
+      "evidence_class": "fixture-only Apple lifecycle tests and a read-only pinned DaliMaster Podfile comparison",
+      "test_command": "PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=scripts python3 -m unittest -v test_p4_apple_lifecycle test_p4_lifecycle",
+      "passed": 38,
+      "mismatched_root_ruby_sentinel": "A real /usr/bin/ruby invocation confirmed the mismatched root stops before running the helper.",
+      "dalimaster_revision": "4e515e0e02ec3fbd00beec6cab15c76bbf0682a8",
+      "podfile_sha256_before_normalization": "f405dcda3d70f41d27ed01c853334b26fe627c89df844ff32a9f42777531adff",
+      "pinned_podfile_check": "Replaced exactly the helper require with the bound Flutter template block. All other bytes were preserved. A second normalization was byte-identical and Ruby syntax passed.",
+      "actual_app_built_or_launched": false
+    },
+    "flutter_tools": {
+      "evidence_class": "focused Flutter tools tests and strict targeted analysis",
+      "passed": 74,
+      "scope": "Managed cache, artifact pins, CocoaPods utilities and CocoaPods.",
+      "follow_up": {
+        "passed": 50,
+        "tests": [
+          "test/general.shard/shorebird/shorebird_managed_cache_test.dart",
+          "test/general.shard/shorebird/shorebird_artifact_catalog_test.dart"
+        ],
+        "targeted_fatal_analyzer": "passed",
+        "format_check": "passed"
+      }
+    },
+    "shorebird_cli": {
+      "evidence_class": "focused Shorebird CLI tests and strict targeted analysis",
+      "passed": 147,
+      "scope": "Managed artifact pins, environment and artifacts.",
+      "follow_up": {
+        "passed": 2,
+        "tests": ["test/src/managed_artifact_pins_test.dart"],
+        "targeted_fatal_analyzer": "passed",
+        "format_check": "passed"
+      }
+    },
+    "dart_test_environment": "Pinned Dart 3.14.0-edge and the cached package:test runner with explicit package configs. Results reported by the consumer check owner. No logs retained.",
+    "mount_consumers": {
+      "evidence_class": "focused native mount-consumer and bootstrap regression checks",
+      "mount_consumer_passed": 5,
+      "native_android_bootstrap_passed": 1,
+      "shell_perl_ruby_syntax": "passed",
+      "flutter_cli_bootstrap_parity": "passed",
+      "live_boot_data_probe": "Accepted boot Data inputs and permitted boot System ancestors. Rejected wrong mount roles and noncanonical, symlink and missing paths.",
+      "scratch_volume_rejection": "passed",
+      "scope": "Checks on the initial working-tree consumer changes, before the focused Dart follow-up."
+    }
+  },
+  "native_production_attempt": {
+    "evidence_class": "native producer build and engine configuration preflight on frozen pre-authority source with a disposable public catalog delegate",
+    "first_attempt_with_xcode_27_sdk": "docs/validation/hardening-p4-apple-managed-20261204.json",
+    "isolated_source": {
+      "workspace": "a166fb99789871bf23cbed2005994b55580560fe",
+      "flutter": "a08981efe6610927ace9c5c3c2007fbf6708e08c",
+      "shorebird_cli": "def5e5b7024aecec3e85d02f4fd7fccb2237c5c6",
+      "dart": "b92ddc2879809ef39957e0427f355391098bd4e1"
+    },
+    "run_directory": "/private/tmp/p4-apple-mount.QFPCE9/producer/run-20261204",
+    "macos_sdk_path": "/Library/Developer/CommandLineTools/SDKs/MacOSX14.0.sdk",
+    "xcode_toolchain": "Xcode 27",
+    "version_metadata": {
+      "path": "/private/tmp/p4-apple-mount.QFPCE9/producer/run-20261204/version-metadata/flutter-version.json",
+      "sha256": "689268057ec3000679e0a669d0afcf019e32858176055151f9afd66e3a5d08c1"
+    },
+    "dart_sdk": {
+      "result": "passed_build_only",
+      "ninja_steps_completed": 5209,
+      "ninja_steps_total": 5209,
+      "log": "/private/tmp/p4-apple-mount.QFPCE9/producer/run-20261204/p4-producer-escalated.log",
+      "mac_enable_relative_sdk_path": false,
+      "preserved_gen_snapshot": {
+        "path": "/Volumes/TonyCL6APFS/git/shorebird-workspace/build/p4-apple-source-20261204-7ded8c3/dart-sdk/xcodebuild/ReleaseARM64.preserved-sandbox-sysctl-20261204/gen_snapshot",
+        "binary": "arm64 Mach-O",
+        "lc_build_version": { "platform": "MACOS", "minos": "14.0", "sdk": "14.0" }
+      }
+    },
+    "cargo": {
+      "result": "passed_build_only",
+      "log": "/private/tmp/p4-apple-mount.QFPCE9/producer/run-20261204/p4-producer-escalated.log"
+    },
+    "engine_gn": {
+      "initial_failure": "The sandbox denied sysctl.",
+      "escalated_retry_failure": "The command environment did not include vpython on PATH.",
+      "preflight": "passed_generation_only",
+      "targets_generated": 2009,
+      "log": "/private/tmp/p4-apple-mount.QFPCE9/producer/run-20261204/gn-preflight/gn-preflight.log",
+      "environment": "Frozen depot_tools first on PATH, DEPOT_TOOLS_UPDATE=0, explicit macOS 14 SDK and active Xcode Swift toolchain.",
+      "warning": "Flutter tools/gn passed the existing unused dart_platform_sdk argument."
+    },
+    "engine_ninja_executed": false,
+    "signed_transfer_produced": false,
+    "full_production_resume": "Waiting for new reviewed source pins."
+  },
+  "privileged_install_preflight": {
+    "evidence_class": "privileged permission probe preparation",
+    "probe_source": "/Users/tonylu/shorebird-validation-5a7c6853af6563ea/permission-probe.py",
+    "expected_host_receipt": "/Users/tonylu/shorebird-validation-5a7c6853af6563ea/permission-receipt.json",
+    "first_manual_attempt": "The command ran in the Parallels guest Terminal and raised FileNotFoundError. The host fixture did not run.",
+    "physical_host_attempt": {
+      "probe_source_sha256": "5c5de9f0ce175ff2371b96d82c76c71bcbc7b881fcc28ef6d5c562df4e326a13",
+      "result": "The root command opened the persistent host source, verified its digest and stopped before fixture setup.",
+      "error": "RuntimeError: validator interpreter path changed; review before proceeding"
+    },
+    "replacement_probe": {
+      "probe_source_sha256": "f3bb6b65446ee552beb1175f57f6f1ac79846cf28fd256562b87576703b79ce5",
+      "validator": "Run the unprivileged child as UID 501 with the protected Apple Command Line Tools Python.",
+      "validation": "pending"
+    },
+    "probe_fixture_executed": false,
+    "workspace_volume_ownership_enabled": false,
+    "private_tmp_ownership_enabled": true,
+    "host_sudo_requires_authentication": true,
+    "guest_root_prlctl_exec_available": true,
+    "guest_protected_python_available": false,
+    "actual_root_install_executed": false,
+    "distinct_uid_permission_check_executed": false
+  },
+  "pending": {
+    "managed_producer": "Build the full native macOS ARM64 PRODUCT interpreter toolchain and signed transfer from frozen reviewed source.",
+    "protected_install": "Run the permission probe on the physical Mac, perform a real root offline install on boot Data, and verify access and isolation as the distinct enrolled build UID.",
+    "apple_runtime": "Build and independently verify the final signed P4 DaliMaster app, then launch it in the Parallels guest and record authenticated Data Protection Keychain enrollment and reopening.",
+    "lifecycle": "Complete the stock release and independently approved patch lifecycle with the real updater against disposable SQLite and PostgreSQL backends, including cold and offline activation, expiry, revocation and recovery."
+  }
+}

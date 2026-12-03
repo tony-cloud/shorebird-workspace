@@ -12,6 +12,7 @@ import subprocess
 import sys
 from pathlib import Path
 
+from apple_boot_data import BootVolumes
 from artifact_catalog import canonical_json, route_platform, strict_loads
 from artifact_routes import (APPLE_INTERPRETER_ROUTE, BOOTSTRAP_PACKAGES, BOOTSTRAP_SOURCES, ENGINE_PREFIX,
                              MATERIAL_FONTS_ROUTE, MAVEN_EXTENSIONS, MAVEN_MODULES, maven_route, safe_https_base,
@@ -112,7 +113,38 @@ def read_scope(path: Path) -> dict:
         return parse_scope(stream.read(MAX_SCOPE + 1))
 
 
-def read_independent_scope(path: Path, *, transfer: Path, managed_root: Path, installer_uid: int) -> bytes:
+def read_apple_authority(path: Path, maximum: int, *, volumes: BootVolumes, transfer: Path,
+                         managed_root: Path) -> bytes:
+    absolute = path.absolute()
+    expected = volumes.require_path(absolute, directory=False)
+    if any(volumes.is_at_or_below(absolute, root) for root in (transfer, managed_root)):
+        raise ScopeError('independent Apple authority must be outside the transfer and installation trees')
+    for parent in absolute.parents:
+        info = parent.lstat()
+        if info.st_uid != 0 or info.st_mode & 0o022 and not info.st_mode & stat.S_ISVTX:
+            raise ScopeError(f'unprotected ancestor of independent Apple authority: {parent}')
+    _check_authority_acl(absolute)
+    with volumes.open_file(absolute, expected) as stream:
+        data = stream.read(maximum + 1)
+    if len(data) > maximum:
+        raise ScopeError(f'independent Apple authority exceeds the allowed size: {absolute}')
+    return data
+
+
+def _check_authority_acl(path: Path) -> None:
+    if sys.platform == 'darwin':
+        acl = subprocess.check_output(['/bin/ls', '-lde', str(path), *map(str, path.parents)], text=True)
+        if any(re.search(r'\ballow\b.*\b(?:write\w*|append|delete\w*|add_file|add_subdirectory|chown)\b', row)
+               for row in acl.splitlines() if re.match(r'^\s+\d+: ', row)):
+            raise ScopeError('an ACL grants write or replacement authority over independent operator input')
+
+
+def read_independent_scope(path: Path, *, transfer: Path, managed_root: Path, installer_uid: int,
+                           volumes: BootVolumes | None = None) -> bytes:
+    if volumes is not None:
+        data = read_apple_authority(path, MAX_SCOPE, volumes=volumes, transfer=transfer, managed_root=managed_root)
+        parse_scope(data)
+        return data
     absolute = Path(os.path.abspath(path))
     if absolute.resolve(strict=True) != absolute:
         raise ScopeError('the independent local P4 scope path must contain only real directories and files')
@@ -124,11 +156,7 @@ def read_independent_scope(path: Path, *, transfer: Path, managed_root: Path, in
         if (not stat.S_ISDIR(info.st_mode) or info.st_uid not in owners
             or info.st_mode & 0o022 and not info.st_mode & stat.S_ISVTX):
             raise ScopeError(f'unprotected ancestor of the independent local P4 scope: {parent}')
-    if sys.platform == 'darwin':
-        acl = subprocess.check_output(['/bin/ls', '-lde', str(absolute), *map(str, absolute.parents)], text=True)
-        if any(re.search(r'\ballow\b.*\b(?:write\w*|append|delete\w*|add_file|add_subdirectory|chown)\b', row)
-               for row in acl.splitlines() if re.match(r'^\s+\d+: ', row)):
-            raise ScopeError('an ACL grants write or replacement authority over the independent local P4 scope')
+    _check_authority_acl(absolute)
     descriptor = os.open(absolute, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     with os.fdopen(descriptor, 'rb') as stream:
         info = os.fstat(stream.fileno())
