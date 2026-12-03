@@ -144,8 +144,7 @@ class Build:
         write_zip(self._path(route), files)
         self.record(route, host, target, args, **components)
 
-    def sdk(self) -> None:
-        options = sdk_gn_options(self.selection, self.description, self.arch)
+    def configure_sdk(self, options: list[str]) -> None:
         if self.os == 'windows':
             # GN otherwise drops the runner's native Python and Visual Studio environment.
             bootstrap = ('import os, sys; args = sys.argv[1:]; sys.argv[0] = "tools/gn.py"; '
@@ -155,6 +154,9 @@ class Build:
             run([sys.executable, '-c', bootstrap, *options], self.dart)
         else:
             run([sys.executable, 'tools/gn.py', *options], self.dart)
+
+    def sdk(self) -> None:
+        self.configure_sdk(sdk_gn_options(self.selection, self.description, self.arch))
         output = self.dart / ('xcodebuild' if self.os == 'darwin' else 'out') / ('Release' + self.arch.upper())
         ninja(self.dart, output, 'create_sdk')
         sdk = output / 'dart-sdk'

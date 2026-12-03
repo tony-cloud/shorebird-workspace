@@ -27,6 +27,12 @@ The required custom route is `flutter_infra_release/flutter/$engine/darwin-arm64
 
 The producer transfers `sky_engine.zip` and `flutter_gpu.zip` from the selected upstream revision and pins them in the signed catalog. It also transfers the official Material Fonts archive using the route from the frozen Flutter commit's `bin/internal/material_fonts.version`. The independent scope binds the producer record, which pins the fonts route, digest and size.
 
+### Select a macOS build SDK
+
+Add `--mac-sdk-path /Library/Developer/CommandLineTools/SDKs/MacOSX14.0.sdk` to the producer command to use that installed Apple SDK for Dart and both engine builds. The resolved SDK path must be safe to embed in Ninja command lines. The producer checks the SDK identifier, build, library stubs and Dart's existing minimum SDK version of 14.0.
+
+Keep full Xcode active and the synced engine platform and toolchain paths pointed at that installation. The engine uses that Xcode toolchain for Swift. The producer verifies the generated GN configuration and records the resolved SDK path, version, build, metadata digests and active Xcode in `operator-receipt.json`.
+
 ## Install and resolve the signed artifacts
 
 Provision `installer-selection.json`, `local-scope.json`, `signer-trust.json` and `release-trust.json` through the operator's protected path, outside the transfer and installation trees. Use a root installer and enroll an existing non-root build account by numeric UID. Place the installation on a local macOS volume with ownership enabled. The build account needs search access through the ancestors of the managed root.

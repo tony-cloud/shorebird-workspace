@@ -5,15 +5,16 @@ import argparse
 import base64
 from copy import copy
 from pathlib import Path
-import re
 import os
 import plistlib
+import re
 import shutil
 import struct
 import subprocess
 import sys
 import tempfile
 from xml.etree.ElementTree import ParseError
+from xml.parsers.expat import ExpatError
 import zipfile
 
 import artifact_catalog as catalog
@@ -40,6 +41,60 @@ def _apple_host_archive(source: Path, output: Path) -> None:
                 shutil.copyfileobj(reader, writer, length=1024 * 1024)
 
 
+def _macos_sdk_identity(requested: Path) -> dict:
+    if not requested.is_absolute():
+        raise producer.ProducerError('--mac-sdk-path requires an absolute path')
+    sdk = requested.resolve(strict=True)
+    if not sdk.is_dir() or not re.fullmatch(r'MacOSX(?:\d+(?:\.\d+)*)?\.sdk', sdk.name):
+        raise producer.ProducerError(f'{sdk}: expected an installed macOS SDK directory')
+    # Both GN toolchains embed the SDK path directly in Ninja command strings.
+    producer.ht.gn_fragment({'mac_sdk_path': str(sdk)})
+    settings = sdk / 'SDKSettings.json'
+    system = sdk / 'System/Library/CoreServices/SystemVersion.plist'
+    for path in (settings, system, sdk / 'usr/lib/libSystem.tbd',
+                 sdk / 'System/Library/Frameworks/Foundation.framework/Foundation.tbd'):
+        if not path.is_file() or not path.resolve(strict=True).is_relative_to(sdk):
+            raise producer.ProducerError(f'{path}: expected a file within the installed macOS SDK')
+
+    settings_data = settings.read_bytes()
+    system_data = system.read_bytes()
+    try:
+        metadata = catalog.strict_loads(settings_data)
+        system_version = plistlib.loads(system_data)
+    except (ValueError, plistlib.InvalidFileException, ExpatError) as error:
+        raise producer.ProducerError(f'{sdk}: invalid macOS SDK metadata: {error}') from None
+    version = metadata.get('Version') if isinstance(metadata, dict) else None
+    if not isinstance(version, str) or not re.fullmatch(r'\d+\.\d+(?:\.\d+)?', version, re.ASCII):
+        raise producer.ProducerError(f'{sdk}: expected a numeric macOS SDK version')
+    if tuple(map(int, version.split('.')[:2])) < (14, 0):
+        raise producer.ProducerError(f'{sdk}: macOS SDK {version} is below the Dart minimum of 14.0')
+    canonical_name = metadata.get('CanonicalName')
+    build = system_version.get('ProductBuildVersion') if isinstance(system_version, dict) else None
+    if (canonical_name != f'macosx{version}' or not isinstance(build, str)
+            or not re.fullmatch(r'[0-9]+[A-Z][0-9]+[a-z]?', build)
+            or system_version.get('ProductVersion') != version):
+        raise producer.ProducerError(f'{sdk}: inconsistent macOS SDK identifier, version or build')
+    return {'path': str(sdk), 'version': version, 'canonical_name': canonical_name, 'build': build,
+            'sdk_settings_sha256': local.sha256(settings_data), 'system_version_sha256': local.sha256(system_data)}
+
+
+def _xcode_identity() -> dict:
+    platform = Path(subprocess.check_output(
+        ['/usr/bin/xcrun', '--sdk', 'macosx', '--show-sdk-platform-path'], text=True).strip()).resolve(strict=True)
+    developer = platform.parent.parent
+    toolchain = (developer / 'Toolchains/XcodeDefault.xctoolchain').resolve(strict=True)
+    swiftc = Path(subprocess.check_output(['/usr/bin/xcrun', '--find', 'swiftc'],
+                                         text=True).strip()).resolve(strict=True)
+    version_output = subprocess.check_output(['/usr/bin/xcodebuild', '-version'], text=True).strip()
+    version = re.fullmatch(r'Xcode (\S+)\nBuild version (\S+)', version_output)
+    if (platform.name != 'MacOSX.platform' or not platform.is_dir() or not toolchain.is_dir()
+            or not swiftc.is_file() or not swiftc.is_relative_to(toolchain)
+            or swiftc != (toolchain / 'usr/bin/swiftc').resolve(strict=True) or version is None):
+        raise producer.ProducerError('--mac-sdk-path requires an active Xcode with its default toolchain')
+    return {'developer_dir': str(developer), 'version': version[1], 'build': version[2],
+            'macos_platform_path': str(platform), 'host_toolchain_path': str(toolchain), 'swiftc_path': str(swiftc)}
+
+
 class LocalBuild(Build):
     def __init__(self, args, work: Path, transfer: Path):
         super().__init__(argparse.Namespace(**{**vars(args), 'host': local.HOST, 'output': work / 'producer'}))
@@ -49,6 +104,50 @@ class LocalBuild(Build):
         self._build_label = 'p4_' + work.name.removeprefix('p4-build-')
         self.engine_outputs = []
         self.sdk_output = self.dart / 'xcodebuild/ReleaseARM64'
+        self.requested_mac_sdk = args.mac_sdk_path
+        self.apple_build_inputs = self._read_apple_build_inputs() if self.requested_mac_sdk is not None else None
+
+    def _read_apple_build_inputs(self) -> dict:
+        return {'macos_sdk': _macos_sdk_identity(self.requested_mac_sdk), 'xcode': _xcode_identity()}
+
+    def _check_macos_sdk_args(self, output: Path, *, dart: bool = False) -> None:
+        args_path = output / 'args.gn'
+        fields = producer.ht.parse_args_gn(args_path.read_text(encoding='utf-8'))
+        sdk = self.apple_build_inputs['macos_sdk']['path']
+        if fields.get('mac_sdk_path') != producer.ht._gn_value(sdk):
+            raise producer.ProducerError(f'{args_path}: mac_sdk_path must select {sdk}')
+        if dart:
+            if fields.get('mac_enable_relative_sdk_path') != 'false':
+                raise producer.ProducerError(f'{args_path}: mac_enable_relative_sdk_path must be false')
+            return
+        for name, key in (('mac_platform_path', 'macos_platform_path'),
+                          ('mac_host_toolchain_path', 'host_toolchain_path'),
+                          ('swift_toolchain_path', 'host_toolchain_path')):
+            value = fields.get(name, '')
+            path = Path(value[1:-1])
+            expected = self.apple_build_inputs['xcode'][key]
+            if (not value.startswith('"') or not value.endswith('"') or not path.is_absolute()
+                    or str(path.resolve(strict=True)) != expected):
+                raise producer.ProducerError(f'{args_path}: {name} must resolve to active Xcode path {expected}')
+
+    def check_apple_build_inputs(self) -> None:
+        if self.apple_build_inputs is None:
+            return
+        if self._read_apple_build_inputs() != self.apple_build_inputs:
+            raise producer.ProducerError('the macOS SDK or Xcode inputs changed during the local P4 build')
+        self._check_macos_sdk_args(self.sdk_output, dart=True)
+        for output in self.engine_outputs:
+            self._check_macos_sdk_args(output)
+
+    def configure_sdk(self, options: list[str]) -> None:
+        if self.apple_build_inputs is None:
+            super().configure_sdk(options)
+            return
+        fragment = producer.ht.gn_fragment({'mac_sdk_path': self.apple_build_inputs['macos_sdk']['path'],
+                                            'mac_enable_relative_sdk_path': False})
+        options = [f'{option} {fragment}' if option.startswith('--gn-args=') else option for option in options]
+        super().configure_sdk(options)
+        self._check_macos_sdk_args(self.sdk_output, dart=True)
 
     def sdk(self):
         output_root = self.sdk_output.parent
@@ -66,7 +165,12 @@ class LocalBuild(Build):
         if path.exists() or path.is_symlink():
             raise producer.ProducerError(f'expected a fresh GN output at {path}')
         self.engine_outputs.append(path)
-        return super().configure_engine(target, mode, options, interpreter=interpreter, ios=ios)
+        if self.apple_build_inputs is not None:
+            options = (*options, '--mac-sdk-path=' + self.apple_build_inputs['macos_sdk']['path'])
+        output = super().configure_engine(target, mode, options, interpreter=interpreter, ios=ios)
+        if self.apple_build_inputs is not None:
+            self._check_macos_sdk_args(output)
+        return output
 
     def check_source_inputs(self):
         for name, path in (('dart', self.dart), ('updater', self.root / 'updater')):
@@ -245,6 +349,8 @@ def _measure_catalog(build: LocalBuild, args, work: Path, flutter_lock: bytes) -
 
 
 def produce(args) -> Path:
+    if args.mac_sdk_path is not None and args.scope != local.APPLE_SCOPE:
+        raise producer.ProducerError('--mac-sdk-path requires the macOS ARM64 interpreter scope')
     local.require_host(local.HOST)
     args.workspace_root = catalog.ROOT.resolve()
     args.profile = 'hardened'
@@ -333,12 +439,14 @@ def produce(args) -> Path:
                     'dart-sdk/build/config/gclient_args.gni', 'synced gclient and CIPD dependencies',
                     'host build tools and SDKs',
                 ],
+                **({'apple_build_inputs': build.apple_build_inputs} if build.apple_build_inputs is not None else {}),
             })),
         ):
             producer._write_object(stage / name, content)
         with producer._destination_lock(output.with_name(f'.{output.name}.local-producer.lock')):
             if os.path.lexists(output):
                 raise producer.ProducerError(f'local P4 output already exists: {output}')
+            build.check_apple_build_inputs()
             stage.rename(output)
     return output
 
@@ -358,6 +466,7 @@ def main(argv=None):
     parser.add_argument('--release-trust', required=True, type=Path)
     parser.add_argument('--signing-key', required=True, type=Path)
     parser.add_argument('--pub-mirror', action='append', nargs=2, default=[], metavar=('REPOSITORY', 'MIRROR'))
+    parser.add_argument('--mac-sdk-path', type=Path, help='Absolute path to an installed SDK for the macOS ARM64 scope')
     parser.add_argument('--output', required=True, type=Path)
     args = parser.parse_args(argv)
     try:
