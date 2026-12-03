@@ -41,6 +41,16 @@ principal, route and resource. Compare the SHA-256 of the entire canonical body
 for exact retries, including every precondition. Keep authorization and
 eligibility checks on the route or in its transaction.
 
+For a protocol 3 release, `shorebird patches rollback` and `rollforward`
+verify the release authority against local producer trust before sending the
+generation-qualified request. The CLI reports the receipt's generation and
+returns the receipt in JSON mode. `--require-change` is unavailable because the
+receipt attests the recorded action without a change flag. Protocol 3 tracks
+use the authenticated mapping API at
+`PUT /api/v1/apps/{appId}/releases/{releaseId}/variants/{variantId}`. Each mapping
+names a channel, platform, architecture, and expected mapping revision. The
+CLI's `set-track` and `promote` commands operate on legacy channels.
+
 The artifact-create receipt contains a transient `upload_url` for the pending
 artifact. Retrying that operation for the same registered statement may refresh
 the staging URL under the registration rules. Finalize returns the committed

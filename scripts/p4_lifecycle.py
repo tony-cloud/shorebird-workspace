@@ -1,0 +1,1960 @@
+#!/usr/bin/env python3
+"""Run a disposable P4 stock publisher, Go service and installed host lifecycle."""
+
+from __future__ import annotations
+
+import argparse
+import base64
+from contextlib import contextmanager, nullcontext
+from dataclasses import dataclass, field
+import hashlib
+import hmac
+import http.client
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
+import os
+from pathlib import Path
+import re
+import secrets
+import shutil
+import signal
+import socket
+import ssl
+import subprocess
+import sys
+import threading
+import time
+import urllib.parse
+import uuid
+import zipfile
+
+import artifact_catalog as catalog
+import artifact_routes
+import install_toolchain
+import p4_local_scope
+import provision_release_keys as provision
+import release_trust
+import selection_v3 as wire
+from hardened_lifecycle import parse_integrity
+
+ROOT = Path(__file__).resolve().parents[1]
+FIXTURE = ROOT / 'testapps/p4_live'
+TLS = ROOT / 'testdata/first-party-tls'
+TLS_MANIFEST = '2ba26538b3675cca7fa83b71b8cd0b482e96732b94b3865119f894d5648c89d0'
+PACKAGE = 'dev.open_shorebird.p4_live'
+ARCH = 'aarch64'
+VERSION = '1.0.0+1'
+CONTROL_MAX = 4 * 1024 * 1024
+TRANSFER_MAX = 2 * 1024 * 1024 * 1024
+CA_YAML = 'update_service_ca_der'
+WARMED_ARTIFACT_ORIGIN = 'https://p4-build-artifacts.invalid'
+PYTHON = Path(sys.executable).resolve()
+
+
+class LifecycleError(Exception):
+    pass
+
+
+class InputRequired(LifecycleError):
+    pass
+
+
+def require(condition, reason):
+    if not condition:
+        raise LifecycleError(reason)
+
+
+def b64(data):
+    return base64.b64encode(data).decode('ascii')
+
+
+def digest(path):
+    with path.open('rb') as f:
+        return hashlib.file_digest(f, 'sha256').hexdigest()
+
+
+def write_private(path, data):
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, 'wb') as f:
+        f.write(data)
+
+
+def write_json(path, doc):
+    write_private(path, wire.canonical_json(doc) + b'\n')
+
+
+def json_file(path, limit=CONTROL_MAX):
+    require(path.is_file() and path.stat().st_size <= limit, 'Expected bounded JSON input')
+    return json.loads(path.read_bytes())
+
+
+def fresh_dir(path):
+    # Permit a caller's empty mktemp directory. Reject symlinks and retained runs.
+    if not path.exists():
+        path.mkdir(mode=0o700)
+    require(path.is_dir() and not path.is_symlink() and path.stat().st_uid == os.geteuid()
+            and path.stat().st_mode & 0o077 == 0 and not any(path.iterdir()),
+            'Work directory must be empty, private and owned by the caller')
+    return path.resolve()
+
+
+def tcp_port():
+    with socket.socket() as sock:
+        sock.bind(('127.0.0.1', 0))
+        return sock.getsockname()[1]
+
+
+def emulator_port():
+    for _ in range(50):
+        port = 5554 + 2 * secrets.randbelow(16)
+        try:
+            with socket.socket() as first, socket.socket() as second:
+                first.bind(('127.0.0.1', port))
+                second.bind(('127.0.0.1', port + 1))
+            return port
+        except OSError:
+            continue
+    raise LifecycleError('No free Android emulator console and ADB port pair')
+
+
+def wait_for(check, seconds, reason):
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        result = check()
+        if result:
+            return result
+        time.sleep(0.4)
+    raise LifecycleError(reason)
+
+
+def signer(role, path):
+    provision.check_key_file(path)
+    return [str(PYTHON), str(ROOT / 'scripts/release_trust.py'), 'sign',
+            '--key', str(path), '--signer-role', role]
+
+
+def prepare_trust(path):
+    path = fresh_dir(path)
+    if provision.git_work_tree_containing(path):
+        raise LifecycleError('Use a private trust directory outside Git checkouts')
+    command = [str(PYTHON), str(ROOT / 'scripts/provision_release_keys.py'),
+               'init', '--private-dir', str(path), '--production', '--root-keys',
+               '2', '--threshold', '2', '--skip-github']
+    result = subprocess.run(command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                            stderr=subprocess.DEVNULL, timeout=90, check=False)
+    require(result.returncode == 0, 'Disposable production-shaped trust setup failed')
+    store = provision.Store.open(path, create=False, mode='production')
+    write_private(path / 'p4-root.json', store.pin_bytes())
+    write_json(path / 'p4-release-trust.json', store.bundle())
+    write_json(path / 'p4-producer-pins.json', provision.compute_pins(store))
+    print(path / 'p4-producer-pins.json')
+
+
+def fixture_tls(work):
+    require(digest(TLS / 'manifest.json') == TLS_MANIFEST, 'P4 TLS corpus manifest digest differs')
+    manifest = json_file(TLS / 'manifest.json')
+    paths = {}
+    for name in ('update-ca.pem', 'update-ca.der', 'ip-leaf.pem', 'ip-leaf-key.pem',
+                 'provider-ca.pem', 'provider-ca.der', 'provider-ip-leaf.pem', 'provider-ip-leaf-key.pem'):
+        relative = f'certificates/{name}'
+        source = TLS / relative
+        require(digest(source) == manifest['files_sha256'][relative], 'P4 TLS corpus bytes differ')
+        paths[name] = work / name
+        write_private(paths[name], source.read_bytes())
+    require(digest(paths['update-ca.der']) != digest(paths['provider-ca.der']), 'TLS roots must differ')
+    return paths
+
+
+def installed_producer(args, store):
+    for name in ('managed_install', 'selection', 'transfer_store', 'signer_trust'):
+        if getattr(args, name) is None:
+            raise InputRequired('Managed install, independent selection, signer trust and offline transfer store are required')
+    selected = install_toolchain._selection(args.selection)
+    root = args.managed_install.resolve()
+    local = json_file(root / '.shorebird-install/selection.json')
+    require(local == selected, 'Installed closure differs from independent selection')
+    floor = selected['min_delegations_version']
+    profile = selected['security_profile']
+    require(profile == 'hardened' or args.runtime == 'interpreter' and profile == 'hardened-diversified',
+            'This host requires the selected hardened production profile')
+    require(selected['release_root'] == b64(store.pin_bytes()), 'Producer and disposable release root differ')
+    internal = root / 'bin/internal'
+    desc = json_file(internal / 'toolchain_security.json')
+    require(desc['development_exceptions'] is False and all(
+        desc.get(key) == selected[key] for key in ('security_profile', 'toolchain_id', 'release_root',
+                                                 'min_delegations_version', 'diversification_profile_id')),
+        'Managed producer security descriptor differs')
+    require((root / install_toolchain.MANIFEST).is_file() and
+            (root / 'bin/shorebird').is_file() and (root / 'flutter/bin/flutter').is_file(),
+            'Managed producer closure is incomplete')
+    require((root / install_toolchain.GRADLE_STATE).exists(), 'Managed Android Gradle state enrollment required')
+    bundle = install_toolchain._read(args.trust_dir / 'p4-release-trust.json', 32 * 1024)
+    signer_policy = install_toolchain._read(args.signer_trust, 64 * 1024)
+    trust = release_trust.verify_bundle(bundle, store.pin_bytes(), floor,
+                                         production=True, strict_history=True,
+                                         at=release_trust.now_text())
+    relative = Path('shorebird/toolchains') / selected['toolchain_id'].split(':')[1]
+    transfer = args.transfer_store / relative
+    picked = transfer / install_toolchain.CATALOG
+    sig = transfer / (install_toolchain.CATALOG + '.sig')
+    require(digest(picked) == selected['catalog_sha256'] and
+            digest(internal / install_toolchain.CATALOG) == digest(picked) and
+            digest(internal / sig.name) == digest(sig),
+            'Verified store and installed catalog bytes differ')
+    signed_catalog, _ = catalog.verify_catalog(
+        picked.read_bytes(), sig.read_bytes(), catalog.strict_loads(signer_policy),
+        release_trust=trust, profile=profile, engine_revision=selected['engine_revision'],
+        upstream_engine_revision=selected['upstream_engine_revision'],
+        toolchain_id=selected['toolchain_id'], catalog_sha256=selected['catalog_sha256'],
+        diversification_profile_id=selected['diversification_profile_id'],
+    )
+    scope = installed_local_scope(root, args.local_scope, args.transfer_store, selected, signer_policy, bundle)
+    if scope is not None:
+        p4_local_scope.require_host(scope['host'])
+        p4_local_scope.validate_catalog(signed_catalog)
+        installed_local_record(root, transfer, selected, signed_catalog, scope)
+    return root, selected, signed_catalog, scope
+
+
+def installed_local_scope(root, independent_scope, transfer, selected, signer_policy, bundle):
+    scope_path = root / p4_local_scope.SCOPE_PATH
+    if independent_scope is None:
+        if os.path.lexists(scope_path):
+            raise InputRequired('Supply the independently provisioned --local-scope for this managed producer')
+        return None
+    managed_root = root.parent.parent if root.parent.name == selected['toolchain_id'][7:] else root
+    scope_bytes = p4_local_scope.read_independent_scope(independent_scope, transfer=transfer,
+                                                       managed_root=managed_root, installer_uid=root.lstat().st_uid)
+    scope = p4_local_scope.parse_scope(scope_bytes)
+    require(scope_path.is_file() and not scope_path.is_symlink() and
+            install_toolchain._read(scope_path, p4_local_scope.MAX_SCOPE) == scope_bytes,
+            'Installed local producer scope differs from the independent scope')
+    require_installed_member(root, p4_local_scope.SCOPE_PATH)
+    p4_local_scope.validate_scope_binding(scope, selected, signer_policy, bundle)
+    return scope
+
+
+def require_installed_member(root, member):
+    row = install_toolchain._member_row(root, member).encode()
+    with (root / install_toolchain.MANIFEST).open('rb') as manifest:
+        require(sum(line == row for line in manifest) == 1,
+                f'{member} is missing from the managed installation inventory')
+
+
+def installed_local_record(root, transfer, selected, signed_catalog, scope):
+    installed = root / p4_local_scope.RECORD_PATH
+    supplied = transfer / p4_local_scope.RECORD_FILE
+    require(staged_artifact_file(installed) and staged_artifact_file(supplied),
+            'Local producer record is missing from the managed install or transfer store')
+    record = install_toolchain._read(installed, p4_local_scope.MAX_RECORD)
+    require(install_toolchain._read(supplied, p4_local_scope.MAX_RECORD) == record,
+            'Local producer record differs between the managed install and transfer store')
+    require_installed_member(root, p4_local_scope.RECORD_PATH)
+    p4_local_scope.validate_record(record, selected, signed_catalog, scope)
+
+
+def artifact_origin(value):
+    parsed = urllib.parse.urlsplit(value)
+    require(parsed.scheme == 'https' and parsed.hostname and parsed.username is None and parsed.password is None
+            and not parsed.query and not parsed.fragment and not any(ch.isspace() for ch in value)
+            and parsed.hostname not in ('localhost', '127.0.0.1', '::1'),
+            'Build artifact dependencies need an independent HTTPS origin without credentials')
+    return value.rstrip('/')
+
+
+def staged_artifact_routes(root, signed_catalog):
+    toolchain_id = signed_catalog['toolchain_id']
+    prefix = artifact_routes.toolchain_base(toolchain_id)
+    catalog_name = install_toolchain.CATALOG
+    allowed = {catalog_name, catalog_name + '.sig'}
+    for item in signed_catalog['artifacts']:
+        if item['class'] == 'custom-toolchain':
+            allowed.add(artifact_routes.materialize_route(item['path'], item['revision'], toolchain_id))
+            if item['members'] is not None:
+                allowed.add(f'members/{item["members"]["sha256"]}.tsv')
+    return {f'/{prefix}/{name}': root / prefix / name for name in allowed}
+
+
+def staged_artifact_file(path):
+    return path.is_file() and path.resolve() == path
+
+
+class StagedArtifactHandler(BaseHTTPRequestHandler):
+    def log_message(self, *_):
+        pass
+
+    def serve_archive(self):
+        path = self.server.artifacts.get(self.path)
+        if 'Authorization' in self.headers:
+            self.server.authorization_seen = True
+            self.send_error(403)
+            return
+        if path is None or not staged_artifact_file(path):
+            self.send_error(404)
+            return
+        try:
+            with path.open('rb') as source:
+                self.server.downloads += int(self.command == 'GET')
+                self.send_response(200)
+                self.send_header('Content-Type', 'application/octet-stream')
+                self.send_header('Content-Length', str(os.fstat(source.fileno()).st_size))
+                self.end_headers()
+                if self.command == 'GET':
+                    shutil.copyfileobj(source, self.wfile, 128 * 1024)
+        except OSError:
+            self.close_connection = True
+
+    do_GET = do_HEAD = serve_archive
+
+
+@contextmanager
+def staged_artifact_origin(root, signed_catalog):
+    # The production resolver still verifies the catalog, every fetched
+    # archive and member index. This listener serves their bytes only.
+    with ThreadingHTTPServer(('127.0.0.1', 0), StagedArtifactHandler) as server:
+        server.artifacts = staged_artifact_routes(root, signed_catalog)
+        server.downloads = 0
+        server.authorization_seen = False
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            yield f'http://127.0.0.1:{server.server_port}', server
+        finally:
+            server.shutdown()
+            thread.join()
+
+
+def tls_client(pem):
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    context.minimum_version = ssl.TLSVersion.TLSv1_2
+    context.load_verify_locations(cafile=str(pem))
+    return context
+
+
+def tls_server(chain, key):
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.minimum_version = ssl.TLSVersion.TLSv1_2
+    context.load_cert_chain(chain, key)
+    return context
+
+
+class Api:
+    def __init__(self, port, context, token=None):
+        self.port = port
+        self.context = context
+        self.token = token
+
+    def send(self, method, route, body=None, *, expected=(200,), authenticated=True):
+        conn = http.client.HTTPSConnection('127.0.0.1', self.port, timeout=30, context=self.context)
+        headers = {'Accept': 'application/json'}
+        if authenticated and self.token:
+            headers['Authorization'] = 'Bearer ' + self.token
+        raw = None
+        if body is not None:
+            headers['Content-Type'] = 'application/json'
+            raw = wire.canonical_json(body)
+        try:
+            conn.request(method, route, body=raw, headers=headers)
+            response = conn.getresponse()
+            data = response.read(CONTROL_MAX + 1)
+            require(response.status in expected and len(data) <= CONTROL_MAX,
+                    f'Go API {method} returned HTTP {response.status}')
+            return json.loads(data) if data else {}
+        finally:
+            conn.close()
+
+
+CHECK = '/api/v1/patches/check'
+CHALLENGE = '/api/v1/patches/key-challenges'
+REDEEM = '/api/v1/patches/key-redemptions'
+AUTHORITY = '/api/v1/patches/update-authority'
+EVENTS = '/api/v1/patches/events'
+BIND = '/p4-fixture/account/bind'
+
+
+@dataclass
+class DeviceTraffic:
+    mutation: str | None = None
+    held_authority: dict | None = None
+    selection: dict | None = None
+    refused_selection: dict | None = None
+    query: dict | None = None
+    redemption: dict | None = None
+    operations: list[tuple[str, int]] = field(default_factory=list)
+    attempts: list[str] = field(default_factory=list)
+    held_authority_served: bool = False
+    race_entered: threading.Event = field(default_factory=threading.Event)
+    race_resume: threading.Event = field(default_factory=threading.Event)
+
+    def statuses(self, operation):
+        return [status for name, status in self.operations if name == operation]
+
+
+class Recorder(ThreadingHTTPServer):
+    """A loopback TLS fault boundary. Normal bytes flow to and from the Go TLS listener."""
+
+    daemon_threads = True
+
+    def __init__(self, upstream, client, server):
+        self.upstream = upstream
+        self.client = client
+        self.current = DeviceTraffic()
+        self.storage_authorization: list[bool] = []
+        self.bind_installation = None
+        super().__init__(('127.0.0.1', 0), Proxy)
+        self.socket = server.wrap_socket(self.socket, server_side=True)
+
+    def handle_error(self, _request, _address):
+        # Exceptions can carry transport bytes or bearer headers.
+        pass
+
+
+class Proxy(BaseHTTPRequestHandler):
+    server: Recorder
+    protocol_version = 'HTTP/1.1'
+
+    def log_message(self, *_):
+        pass
+
+    def send_bytes(self, status, data):
+        self.send_response(status)
+        self.send_header('Content-Length', str(len(data)))
+        self.send_header('Content-Type', 'application/json')
+        self.send_header('Cache-Control', 'no-store')
+        self.send_header('Connection', 'close')
+        self.end_headers()
+        self.wfile.write(data)
+        self.close_connection = True
+
+    def forward(self):
+        traffic = self.server.current
+        conn = None
+        try:
+            path = urllib.parse.urlsplit(self.path).path
+            if path.startswith(('/storage/dl/', '/storage/upload/')):
+                self.server.storage_authorization.append('Authorization' in self.headers)
+            size = int(self.headers.get('Content-Length', '0'))
+            if size < 0 or size > TRANSFER_MAX or self.headers.get('Transfer-Encoding'):
+                self.send_bytes(413, b'{}')
+                return
+            if path in (BIND, CHECK, CHALLENGE, REDEEM, AUTHORITY):
+                if size > (256 * 1024 if path == CHECK else 8192):
+                    self.send_bytes(413, b'{}')
+                    return
+                request = self.rfile.read(size)
+                if path == BIND:
+                    callback = self.server.bind_installation
+                    if callback is None:
+                        self.send_bytes(403, b'{}')
+                    else:
+                        status, reply = callback(self.headers.get('Authorization', ''), request)
+                        self.send_bytes(status, wire.canonical_json(reply))
+                    return
+            else:
+                request = None
+            delivery = path.startswith('/storage/dl/releases/immutable-v3/') and (
+                '/deliveries/' in path or '/transports/' in path)
+            label = {CHECK: 'check', CHALLENGE: 'challenge', REDEEM: 'redeem',
+                     AUTHORITY: 'authority', EVENTS: 'events'}.get(path)
+            if delivery:
+                label = 'delivery'
+            if label:
+                traffic.attempts.append(label)
+            if delivery and traffic.mutation == 'missing-delivery':
+                traffic.operations.append(('delivery', 404))
+                self.send_bytes(404, b'{}')
+                return
+            if path == REDEEM and traffic.mutation == 'entitlement-race':
+                parsed = json.loads(request)
+                if parsed['challenge']['action'] != 'enroll':
+                    traffic.race_entered.set()
+                    if not traffic.race_resume.wait(30):
+                        self.send_bytes(504, b'{}')
+                        return
+            conn = http.client.HTTPSConnection('127.0.0.1', self.server.upstream,
+                                               timeout=300, context=self.server.client)
+            conn.putrequest(self.command, self.path, skip_host=True, skip_accept_encoding=True)
+            for name in ('Authorization', 'Content-Length', 'Content-Type', 'Accept',
+                         'Cache-Control', 'Range', 'User-Agent'):
+                if self.headers.get(name) is not None:
+                    conn.putheader(name, self.headers[name])
+            conn.putheader('Host', self.headers['Host'])
+            conn.endheaders()
+            left = size
+            if request is not None:
+                conn.send(request)
+            else:
+                while left:
+                    part = self.rfile.read(min(left, 1024 * 1024))
+                    if not part:
+                        raise OSError('Truncated request')
+                    conn.send(part)
+                    left -= len(part)
+            response = conn.getresponse()
+            if label:
+                traffic.operations.append((label, response.status))
+            if path == AUTHORITY and response.status == 200 and traffic.held_authority is not None:
+                # Leave the former, still authentic root-signed head in place
+                # until the check carries the independently signed revocation.
+                traffic.held_authority_served = True
+                self.send_bytes(200, wire.canonical_json(traffic.held_authority))
+                return
+            if path == REDEEM and response.status == 200 and traffic.mutation == 'capture-enrollment':
+                # Keep the request in RAM for the one replay probe. No body is written to evidence.
+                traffic.redemption = json.loads(request)
+            if path == CHECK and response.status == 200:
+                body = response.read(256 * 1024 + 1)
+                require(len(body) <= 256 * 1024, 'Go check response exceeds device limit')
+                parsed = json.loads(body)
+                if parsed.get('version') == 3:
+                    traffic.query, traffic.selection = json.loads(request), parsed
+                    if traffic.mutation in ('wrong-signer', 'revocation-with-forged-selection'):
+                        altered = wrong_signer(parsed)
+                        traffic.refused_selection = altered['selection']
+                        body = wire.canonical_json(altered)
+                    if traffic.mutation == 'revocation-without-selection':
+                        body = wire.canonical_json({k: v for k, v in parsed.items() if k != 'selection'})
+                    if traffic.mutation == 'downgrade':
+                        body = b'{"patch_available":false}'
+                self.send_bytes(response.status, body)
+                return
+            self.send_response(response.status)
+            for name in ('Content-Type', 'Content-Length', 'Content-Range', 'Accept-Ranges',
+                         'Cache-Control', 'Location', 'ETag', 'Last-Modified'):
+                if response.getheader(name) is not None:
+                    self.send_header(name, response.getheader(name))
+            self.send_header('Connection', 'close')
+            self.end_headers()
+            if self.command != 'HEAD':
+                shutil.copyfileobj(response, self.wfile, 128 * 1024)
+            self.close_connection = True
+        except (OSError, ValueError, LifecycleError, http.client.HTTPException):
+            self.close_connection = True
+        finally:
+            if conn is not None:
+                conn.close()
+
+    do_GET = do_HEAD = do_POST = do_PUT = do_PATCH = do_DELETE = forward
+
+
+def wrong_signer(response):
+    # This deliberately unauthorized key has no fixture signing role.
+    seed = secrets.token_bytes(32)
+    key_id = release_trust.key_id(catalog.ed25519_public_key(seed))
+    payload = wire.open_signed('online-selection', response['selection']).payload
+    raw = wire.canonical_json({**payload, 'signer_key_id': key_id})
+    message = release_trust.signed_message(wire.DOMAINS['online-selection'], raw)
+    return {**response, 'selection': {
+        'payload': b64(raw),
+        'signatures': [{'key_id': key_id, 'signature': b64(catalog.ed25519_sign(seed, message))}],
+    }}
+
+
+def mutate_apk_configuration(original, output):
+    # Keep the signed origin reachable so accidental control I/O is observable.
+    yaml = 'assets/flutter_assets/shorebird.yaml'
+    affected = 0
+    with zipfile.ZipFile(original) as source, zipfile.ZipFile(output, 'w') as target:
+        for member in source.infolist():
+            if member.filename.startswith('META-INF/') and member.filename.rsplit('.', 1)[-1] in (
+                    'SF', 'RSA', 'DSA', 'EC', 'MF'):
+                continue
+            data = source.read(member)
+            if member.filename == yaml:
+                require(b'shorebird_build_manifest:' in data, 'APK has no signed fixture YAML')
+                data, affected = re.subn(rb'^auto_update: false$', b'auto_update: true', data, flags=re.M)
+            target.writestr(member, data)
+    require(affected == 1, 'Expected one signed auto-update setting to mutate')
+
+
+def read_android_yaml(archive_path):
+    name = 'assets/flutter_assets/shorebird.yaml'
+    if archive_path.suffix == '.aab':
+        name = 'base/' + name
+    with zipfile.ZipFile(archive_path) as archive:
+        matches = [entry for entry in archive.infolist() if entry.filename == name]
+        require(len(matches) == 1 and matches[0].file_size <= wire.YAML,
+                'Expected one bounded compiled policy in the Android package')
+        return archive.read(matches[0])
+
+
+def source_settings(app_id, origin, ca_der, license_type=None):
+    settings = {
+        'app_id': app_id, 'base_url': origin, 'auto_update': False,
+        CA_YAML: b64(ca_der), 'patch_verification': 'strict',
+        'patch_response_verification': 'required',
+        'aot_patch_app_build_id': VERSION, 'aot_patch_runtime_mode': 'native-aot',
+    }
+    if license_type is not None:
+        settings['aot_patch_license_type'] = license_type
+    return settings
+
+
+class Android:
+    def __init__(self, run):
+        self.run = run
+        self.sdk = run.args.android_sdk
+        self.adb = self.sdk / 'platform-tools/adb'
+        self.emulator = self.sdk / 'emulator/emulator'
+        self.avdmanager = self.sdk / 'cmdline-tools/latest/bin/avdmanager'
+        self.tools = self.sdk / 'build-tools' / run.args.android_build_tools
+        self.android_home = run.work / 'android-home'
+        self.android_home_created = False
+        self.adb_port = tcp_port()
+        self.adb_spec = f'tcp:{self.adb_port}'
+        self.adb_process = None
+        self.console = emulator_port()
+        self.serial = f'127.0.0.1:{self.console + 1}'
+        self.avd = f'p4_live_{uuid.uuid4().hex[:10]}'
+        self.reversed = None
+        self.process = None
+        self.data_marker = None
+
+    def command(self, name, *argv, timeout=40, capture=False, check=True, scoped=True):
+        require(self.owns_listener(), 'ADB foreground process no longer owns the private loopback listener')
+        prefix = [self.adb, '-L', self.adb_spec]
+        if scoped:
+            prefix += ['-s', self.serial]
+        return self.run.command(name, [*prefix, *argv], timeout=timeout, capture=capture, check=check)
+
+    def open(self):
+        for tool in (self.adb, self.emulator, self.avdmanager, self.tools / 'apksigner', self.tools / 'zipalign'):
+            require(tool.is_file(), 'Android SDK executables are incomplete')
+        self.android_home.mkdir(mode=0o700)
+        self.android_home_created = True
+        self.run.env.update(ADB_SERVER_SOCKET=self.adb_spec, ADB_MDNS_AUTO_CONNECT='0',
+                            ADB_LOCAL_TRANSPORT_MAX_PORT='0',
+                            ANDROID_SDK_ROOT=str(self.sdk),
+                            ANDROID_HOME=str(self.sdk), ANDROID_AVD_HOME=str(self.run.work / 'avds'),
+                            ANDROID_USER_HOME=str(self.android_home))
+        (self.run.work / 'avds').mkdir(mode=0o700)
+        self.run.command('create-avd', [self.avdmanager, 'create', 'avd', '-n', self.avd, '-k',
+                                        self.run.args.android_image], input=b'no\n')
+        self.adb_process = self.run.spawn('private-adb-foreground',
+                                          [self.adb, '-L', self.adb_spec, 'server', 'nodaemon'])
+        wait_for(self.owns_listener, 10, 'Foreground ADB process did not acquire the private loopback listener')
+        self.run.event('owned-adb-listener', pid=self.adb_process.pid,
+                       endpoint=f'127.0.0.1:{self.adb_port}', credentials='SDK-managed ADB authentication')
+        self.process = self.run.spawn('emulator', [
+            self.emulator, '-avd', self.avd, '-port', str(self.console),
+            '-no-window', '-no-audio', '-no-snapshot', '-no-boot-anim', '-wipe-data',
+            '-accel', 'on', '-gpu', 'swiftshader',
+        ])
+
+        def connected():
+            status = self.process.poll()
+            require(status is None, f'Disposable Android emulator exited ({status})')
+            self.command('connect-owned-avd-transport', 'connect', self.serial, check=False, timeout=10, scoped=False)
+            name = self.command('confirm-avd-transport', 'shell', 'getprop', 'ro.boot.qemu.avd_name',
+                                capture=True, check=False, timeout=10).strip()
+            if not name:
+                return False
+            require(name.decode() == self.avd, 'ADB transport is outside this run')
+            return True
+
+        wait_for(connected, self.run.args.boot_timeout, 'ADB did not attach to the disposable AVD transport')
+
+        def booted():
+            status = self.process.poll()
+            require(status is None, f'Disposable Android emulator exited ({status})')
+            complete = self.command('boot-completed', 'shell', 'getprop', 'sys.boot_completed',
+                                    capture=True, check=False, timeout=10).strip() == b'1'
+            if not complete:
+                return False
+            framework = self.command('boot-package-manager', 'shell', 'cmd', 'package', 'path', 'android',
+                                     capture=True, check=False, timeout=10)
+            return framework.startswith(b'package:')
+
+        wait_for(booted, self.run.args.boot_timeout, 'Disposable Android emulator did not boot')
+        arch = self.command('android-runtime-abi', 'shell', 'getprop', 'ro.product.cpu.abi', capture=True)
+        require(arch.strip() == b'arm64-v8a', 'Live host must execute the Android ARM64 target')
+        sdk = self.command('android-runtime-api', 'shell', 'getprop', 'ro.build.version.sdk', capture=True)
+        require(sdk.strip().isdigit(), 'Android SDK version unavailable')
+        self.run.receipt['host'] = {'platform': 'android', 'abi': 'arm64-v8a',
+                                    'api_level': int(sdk), 'environment': 'emulator', 'avd': self.avd,
+                                    'image': self.run.args.android_image, 'renderer': 'swiftshader',
+                                    'acceleration': 'on', 'adb_transport': 'private loopback TCP'}
+
+    def reverse(self, port):
+        if self.reversed is None:
+            self.command('connect-private-loopback', 'reverse', '--no-rebind', f'tcp:{port}', f'tcp:{port}')
+            self.reversed = port
+
+    def offline(self):
+        if self.reversed:
+            self.command('disconnect-private-loopback', 'reverse', '--remove', f'tcp:{self.reversed}')
+            self.reversed = None
+
+    def owns_listener(self):
+        if self.adb_process is None or self.adb_process.poll() is not None:
+            return False
+        return adb_listener_owner(self.listener_report(), self.adb_process.pid, self.adb_port)
+
+    def listener_report(self):
+        return self.run.command('inspect-private-adb-listener', [
+            self.run.lsof, '-nP', '-a', f'-iTCP:{self.adb_port}', '-sTCP:LISTEN', '-Fpn',
+        ], capture=True, check=False, timeout=5)
+
+    def confirm_adb_stopped(self):
+        if self.adb_process is not None:
+            require(not self.listener_report(), 'Private ADB port still has a listener after shutdown')
+
+    def remove_android_home(self):
+        if self.android_home_created:
+            shutil.rmtree(self.android_home)
+
+    def install(self, apk, initial=False):
+        args = ['install', str(apk)] if initial else ['install', '-r', str(apk)]
+        result = self.command('install-release-apk' if initial else 'replace-fixture-apk',
+                              *args, timeout=120, capture=True)
+        require(b'Success' in result.splitlines(), 'Android package installation failed')
+
+    def start(self, action):
+        self.command('cold-stop-app', 'shell', 'am', 'force-stop', PACKAGE)
+        nonce = uuid.uuid4().hex
+        out = self.command('cold-start-app', 'shell', 'am', 'start', '-W',
+                           '-n', f'{PACKAGE}/.MainActivity', '--es', 'p4_nonce', nonce,
+                           '--es', 'p4_action', action, capture=True, timeout=60)
+        require(b'Status: ok' in out, 'Android activity did not launch')
+        pid = self.command('app-process-id', 'shell', 'pidof', '-s', PACKAGE, capture=True).strip()
+        require(pid.isdigit(), 'Android fixture process did not stay up')
+        return nonce, pid.decode('ascii')
+
+    def report(self, process, phase, *, ui=False):
+        nonce, pid = process
+
+        def marker():
+            buf = self.command('read-app-observation', 'logcat', '-d', '--pid', pid,
+                               capture=True, check=False)
+            for row in reversed(buf.splitlines()):
+                if b'P4_LIVE {' in row:
+                    event = json.loads(row.split(b'P4_LIVE ', 1)[1])
+                    if event.get('nonce') == nonce:
+                        require('failed' not in event, 'Flutter fixture public API failed')
+                        event['integrity'] = parse_integrity(buf.decode('utf-8', 'replace'))
+                        return event
+            return None
+
+        observed = wait_for(marker, self.run.args.observation_timeout, 'Flutter fixture observation timed out')
+        provider = observed['provider']
+        require(observed['content'] in ('base', 'paid-first', 'paid-second') and
+                type(observed['running']) is int and type(observed['next']) is int and
+                observed['result'] in (None, True, False, -1, 0, 1, 2, 3, 4) and
+                (provider is None or provider['store'] == 'AndroidKeyStore'), 'Unexpected Flutter fixture observation')
+        public = {name: observed[name] for name in ('content', 'running', 'next', 'result', 'integrity')}
+        public['provider'] = validate_provider(provider) if provider else None
+        public['selection'] = validate_status(observed['selection'])
+        public['process_id'] = int(pid)
+        marker = observed.get('data_marker')
+        require(isinstance(marker, str) and re.fullmatch(r'[0-9a-f]{32}', marker),
+                'Fixture could not read its persisted app data')
+        if self.data_marker is None:
+            self.data_marker = marker
+        require(marker == self.data_marker, 'Persisted app data changed between launches')
+        public['app_data_sha256'] = wire.H(marker.encode('ascii'))
+        if ui:
+            remote_file = f'/data/local/tmp/p4-live-view-{nonce}.xml'
+
+            def shown():
+                self.command('inspect-rendered-app', 'shell', 'uiautomator', 'dump', remote_file, check=False)
+                raw = self.command('read-rendered-app', 'shell', 'cat', remote_file, capture=True, check=False)
+                return ('P4 content: ' + public['content']).encode() in raw
+
+            try:
+                wait_for(shown, 20, 'Expected content is absent from Android UI')
+            finally:
+                self.command('remove-rendered-app-snapshot', 'shell', 'rm', '-f', remote_file, check=False)
+            public['rendered_content'] = public['content']
+        self.run.event('app-observation', phase=phase, **public)
+        return public
+
+    def tampered(self, original):
+        unsigned = self.run.work / 'tampered-unsigned.apk'
+        aligned = self.run.work / 'tampered-aligned.apk'
+        apk = self.run.work / 'tampered.apk'
+        mutate_apk_configuration(original, unsigned)
+        self.run.command('align-tampered-apk', [self.tools / 'zipalign', '-P', '16', '-f', '4', unsigned, aligned])
+        self.run.command('sign-tampered-apk', [
+            self.tools / 'apksigner', 'sign', '--ks', self.run.keystore,
+            '--ks-pass', 'file:' + str(self.run.keystore_password),
+            '--ks-key-alias', 'p4-live', '--out', apk, aligned,
+        ])
+        require(self.apk_signer(apk) == self.run.signer_cert, 'Mutated APK changed signer identity')
+        return apk
+
+    def apk_signer(self, apk):
+        info = self.run.command('verify-distribution-apk-signer', [
+            self.tools / 'apksigner', 'verify', '--print-certs', apk,
+        ], capture=True)
+        signers = re.findall(rb'^Signer #\d+ certificate SHA-256 digest: ([0-9a-fA-F]{64})$', info, re.M)
+        require(len(signers) == 1, 'APK must have one verified disposable signer')
+        return signers[0].decode('ascii').lower()
+
+
+KEY_STORAGE_CLASSES = {
+    'software', 'secure_hardware_reported', 'trusted_environment_reported',
+    'strongbox_reported', 'unknown_secure_reported', 'unknown',
+}
+
+
+def validate_provider(provider):
+    result = {'store': 'AndroidKeyStore'}
+    for field_name in ('signing', 'wrapping'):
+        values = provider[field_name]
+        require(type(values) is list and len(values) <= 8 and all(x in KEY_STORAGE_CLASSES for x in values),
+                'Invalid provider storage-class observation')
+        result[field_name] = values
+    count = provider['wrapped_entries']
+    require(type(count) is int and count >= 0, 'Invalid provider wrapping-object count')
+    result['wrapped_entries'] = count
+    return result
+
+
+def adb_listener_owner(report, pid, port):
+    entries = report.splitlines()
+    return ({line for line in entries if line.startswith(b'p')} == {f'p{pid}'.encode()}
+            and {line for line in entries if line.startswith(b'n')} == {f'n127.0.0.1:{port}'.encode()})
+
+
+def validate_status(status):
+    if status is None:
+        return None
+    require(set(status) == {'version', 'generation', 'epoch', 'grant_sha256', 'patch_number', 'next_reason'}
+            and status['version'] == 3
+            and all(isinstance(status[field], str) and re.fullmatch(r'0|[1-9][0-9]{0,18}', status[field])
+                    for field in ('generation', 'epoch'))
+            and (status['grant_sha256'] is None or re.fullmatch(r'[0-9a-f]{64}', status['grant_sha256']))
+            and (status['patch_number'] is None or re.fullmatch(r'[1-9][0-9]{0,9}', status['patch_number']))
+            and status['next_reason'] in {
+                'no_authorization', 'expired', 'not_yet_valid', 'selected_base', 'quarantined',
+                'key_unavailable', 'ready', 'content_unavailable',
+            }, 'Unexpected protocol-3 device selection status')
+    return status
+
+
+class Lifecycle:
+    def __init__(self, args, work):
+        self.args = args
+        self.work = work
+        self.project = work / 'app'
+        self.log = work / 'events.ndjson'
+        self.receipt = {
+            'schema': 'open-shorebird.p4-lifecycle-receipt', 'version': 1,
+            'database': args.database, 'runtime': args.runtime,
+            'evidence_class': 'stock-publisher-and-installed-host', 'stages': [],
+            'live_gate': 'open',
+            'observations': str(self.log),
+        }
+        self.env = {name: os.environ[name] for name in ('PATH', 'LANG', 'LC_ALL', 'USER', 'LOGNAME')
+                    if name in os.environ}
+        for name, relative in {'XDG_CONFIG_HOME': 'config', 'XDG_CACHE_HOME': 'cache',
+                               'XDG_DATA_HOME': 'data', 'PUB_CACHE': 'pub-cache',
+                               'GRADLE_USER_HOME': 'gradle-home', 'TMPDIR': 'tmp'}.items():
+            path = work / relative
+            path.mkdir(mode=0o700)
+            self.env[name] = str(path)
+        if args.java_home:
+            self.env['JAVA_HOME'] = str(args.java_home.resolve())
+            self.env['PATH'] = self.env.get('PATH', '') + os.pathsep + str(args.java_home / 'bin')
+        self.env.update(CI='true', BOT='true', FLUTTER_SUPPRESS_ANALYTICS='true',
+                        DART_SUPPRESS_ANALYTICS='true', GIT_CONFIG_GLOBAL=os.devnull,
+                        GIT_CONFIG_SYSTEM=os.devnull)
+        self.processes = []
+        self.private_inputs = []
+        self.proxy = self.proxy_thread = self.android = self.server = None
+        self.patches = {}
+        self.status = 'blocked'
+        self.phase = 'input-validation'
+
+    def event(self, name, **data):
+        row = wire.canonical_json({'type': name, **data}) + b'\n'
+        fd = os.open(self.log, os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW, 0o600)
+        with os.fdopen(fd, 'ab') as f:
+            f.write(row)
+
+    def command(self, name, command, *, cwd=None, env=None, capture=False, check=True, input=None,
+                timeout=None):
+        cwd = cwd or self.work
+        args = list(map(str, command))
+        self.event('command-start', step=name, argv=display_argv(args), cwd=str(cwd))
+        try:
+            child = subprocess.Popen(args, cwd=cwd, env=env if env is not None else self.env,
+                                     stdin=subprocess.DEVNULL if input is None else subprocess.PIPE,
+                                     stdout=subprocess.PIPE if capture else subprocess.DEVNULL,
+                                     stderr=subprocess.DEVNULL, start_new_session=True)
+            try:
+                output, _ = child.communicate(input, timeout=timeout or self.args.build_timeout)
+            finally:
+                self.stop(child)
+        except (OSError, subprocess.TimeoutExpired):
+            self.event('command-finish', step=name, status='unavailable')
+            if not check:
+                return b''
+            raise LifecycleError(f'{name} did not complete') from None
+        self.event('command-finish', step=name, status=child.returncode)
+        if check:
+            require(child.returncode == 0, f'{name} exited {child.returncode}')
+        return output or b''
+
+    def spawn(self, name, argv, env=None):
+        command = list(map(str, argv))
+        self.event('service-start', step=name, argv=command, cwd=str(self.work))
+        child = subprocess.Popen(command, cwd=self.work, env=env if env is not None else self.env,
+                                 stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                 stderr=subprocess.DEVNULL, start_new_session=True)
+        self.processes.append(child)
+        return child
+
+    @staticmethod
+    def stop(child):
+        if child.poll() is None:
+            try:
+                os.killpg(child.pid, signal.SIGTERM)
+                child.wait(timeout=5)
+            except ProcessLookupError:
+                pass
+            except subprocess.TimeoutExpired:
+                os.killpg(child.pid, signal.SIGKILL)
+                child.wait(timeout=5)
+
+    @contextmanager
+    def stage(self, name, evidence='installed-android'):
+        self.phase = name
+        row = {'name': name, 'evidence_class': evidence, 'status': 'running'}
+        self.receipt['stages'].append(row)
+        self.event('stage-start', phase=name)
+        try:
+            yield row
+        except BaseException:
+            row['status'] = 'failed'
+            raise
+        else:
+            row['status'] = 'passed'
+        finally:
+            self.event('stage-finish', phase=name, status=row['status'])
+
+    def preflight(self):
+        if self.args.runtime == 'interpreter':
+            raise InputRequired('Genuine signed and provisioned Apple P4 fixture with a matched producer '
+                                'and physical or macOS host is required')
+        if self.args.database == 'postgres' and self.args.postgres_bin is None:
+            raise InputRequired('PostgreSQL requires native initdb, pg_isready and postgres binaries')
+        if any(getattr(self.args, field_name) is None for field_name in
+               ('trust_dir', 'server_bin', 'android_sdk', 'android_build_tools', 'java_home')):
+            raise InputRequired('Android requires disposable trust, Go server binary, Android SDK/build tools and JDK')
+        self.lsof = shutil.which('lsof', path=self.env.get('PATH'))
+        if self.lsof is None:
+            raise InputRequired('lsof must be available to verify ownership of the local ADB listener')
+        if self.args.gradle_bin:
+            path = self.args.gradle_bin
+            require(path.name == 'gradle' and path.is_file() and os.access(path, os.X_OK),
+                    'Expected a trusted local Gradle executable named gradle')
+            self.env['PATH'] = str(path.parent) + os.pathsep + self.env.get('PATH', '')
+        self.gradle = shutil.which('gradle', path=self.env.get('PATH'))
+        if self.gradle is None:
+            raise InputRequired('Managed Flutter create requires compatible local Gradle on PATH or --gradle-bin')
+        trust_dir = self.args.trust_dir.resolve()
+        require(not provision.git_work_tree_containing(trust_dir), 'Private trust belongs outside Git')
+        self.store = provision.Store.open(trust_dir, create=False, mode='production')
+        require((trust_dir / 'p4-root.json').read_bytes() == self.store.pin_bytes(),
+                'Expected the independently prepared disposable root')
+        self.install, self.selected, self.signed_catalog, scope = installed_producer(self.args, self.store)
+        self.external_artifact_origin = (artifact_origin(self.args.build_artifact_origin)
+                                         if self.args.build_artifact_origin else None)
+        self.env.update(SHOREBIRD_ORIGIN_MODE='split',
+                        SHOREBIRD_ARTIFACT_BASE_URL=WARMED_ARTIFACT_ORIGIN)
+        if self.args.official_artifact_origin:
+            self.env['FLUTTER_STORAGE_BASE_URL'] = artifact_origin(self.args.official_artifact_origin)
+        self.cli = self.install / 'bin/shorebird'
+        self.flutter = self.install / 'flutter/bin/flutter'
+        self.receipt['inputs'] = {
+            'toolchain': {key: self.selected[key] for key in (
+                'toolchain_id', 'catalog_sha256', 'security_profile', 'diversification_profile_id',
+                'engine_revision', 'upstream_engine_revision', 'dart_sdk_revision',
+                'flutter_revision', 'cli_revision', 'min_delegations_version',
+            )},
+            'independent_selection_sha256': digest(self.args.selection),
+            'root_sha256': wire.H(self.store.pin_bytes()),
+            'release_trust_sha256': digest(self.args.trust_dir / 'p4-release-trust.json'),
+            'fixture_source_sha256': {
+                name: digest(ROOT / name) for name in (
+                    'scripts/p4_lifecycle.py', 'scripts/selection_v3.py', 'scripts/selection_v3_issue.py',
+                    'testapps/p4_live/lib/main.dart', 'testapps/p4_live/android/MainActivity.kt',
+                )
+            },
+        }
+        if scope is not None:
+            self.receipt['inputs']['producer_scope'] = {
+                'sha256': wire.H(catalog.canonical_json(scope)),
+                **{name: scope[name] for name in ('scope', 'provenance', 'host', 'target', 'producer_record_sha256')},
+            }
+        for directory in ('', 'shorebird', 'flutter', 'dart-sdk', 'updater', 'shorebird-server'):
+            path = ROOT / directory
+            head = self.command('source-revision', ['git', 'rev-parse', 'HEAD'], cwd=path, capture=True)
+            status = self.command('source-worktree', ['git', 'status', '--porcelain', '--untracked-files=normal'],
+                                  cwd=path, capture=True)
+            self.receipt.setdefault('workspace_source', {})[directory or 'workspace'] = {
+                'head': head.decode().strip(), 'dirty': bool(status),
+            }
+        self.prepare_service_inputs(self.receipt['workspace_source']['shorebird-server']['head'])
+
+    def prepare_service_inputs(self, server_revision):
+        self.server_bin = self.args.server_bin.resolve()
+        require(self.server_bin.is_file() and os.access(self.server_bin, os.X_OK), 'Go server binary is unavailable')
+        go_tool = shutil.which('go', path=self.env.get('PATH'))
+        if go_tool is None:
+            raise InputRequired('Go tooling is required to inspect the supplied server binary provenance')
+        build_info = self.command('go-server-build-info', [go_tool, 'version', '-m', self.server_bin], capture=True)
+        provenance = server_build_info(build_info)
+        require(provenance['vcs_revision'] == server_revision,
+                'Supplied server binary has a different server source revision')
+        self.tls = fixture_tls(self.work)
+        self.client_tls = tls_client(self.tls['update-ca.pem'])
+        self.config = self.work / 'service-v3.json'
+        self.private_inputs.append(self.config)
+        self.go_port = tcp_port()
+        self.receipt.setdefault('inputs', {}).update({
+            'server_build': provenance,
+            'server_sha256': digest(self.server_bin),
+            'tls_fixture_manifest_sha256': TLS_MANIFEST,
+            'update_ca_sha256': digest(self.tls['update-ca.der']),
+            'interpreter_provider_ca_sha256': digest(self.tls['provider-ca.der']),
+            'tls': 'loopback HTTPS, isolated roots and hostname verification',
+        })
+        self.native_master = b64(secrets.token_bytes(32))
+        self.account_session = secrets.token_urlsafe(32)
+        self.subject_ref = str(uuid.uuid4())
+        self.admin = 'p4-fixture@example.invalid'
+        self.admin_password = secrets.token_urlsafe(24)
+        self.server_env = dict(self.env, DB_DRIVER=self.args.database, STORAGE_DRIVER='local',
+                        STORAGE_LOCAL_DIR=str(self.work / 'blob-store'), DB_PATH=str(self.work / 'p4.db'),
+                        SERVER_HOST='127.0.0.1', SERVER_PORT=str(self.go_port), SERVER_SELF_UPDATE='off',
+                        DEFAULT_ADMIN_EMAIL=self.admin, DEFAULT_ADMIN_PASSWORD=self.admin_password,
+                        JWT_SECRET=secrets.token_urlsafe(48),
+                        SERVER_TLS_CERT_FILE=str(self.tls['ip-leaf.pem']),
+                        SERVER_TLS_KEY_FILE=str(self.tls['ip-leaf-key.pem']),
+                        SHOREBIRD_SELECTION_V3_CONFIG=str(self.config))
+        self.patch_key = self.make_key('patch-artifact')
+        self.online_key = self.make_key('online-selection')
+        self.receipt['inputs']['patch_artifact_key_id'] = self.patch_key[0]['key_id']
+        self.receipt['inputs']['initial_online_selection_key_id'] = self.online_key[0]['key_id']
+
+    def prepare_build_dependencies(self):
+        toolchain_id = self.selected['toolchain_id']
+        catalog_sha256 = self.selected['catalog_sha256']
+        installed = (self.install / 'bin/internal/shorebird_install.tsv').read_text().strip().split('\t')
+        require(len(installed) == 2 and installed[0] == toolchain_id and
+                re.fullmatch(r'(darwin|linux)-(arm64|x64)', installed[1]), 'Invalid managed Android producer host')
+        host = installed[1]
+        resolver = [self.flutter, '--no-version-check', 'shorebird-resolve-artifacts']
+        precache = [self.flutter, '--no-version-check', 'precache', '--android_gen_snapshot']
+        source = (nullcontext((self.external_artifact_origin, None)) if self.external_artifact_origin
+                  else staged_artifact_origin(self.args.transfer_store, self.signed_catalog))
+        with source as (warm_origin, mirror):
+            warming = {**self.env, 'SHOREBIRD_ARTIFACT_BASE_URL': warm_origin}
+            self.event('build-artifact-warm-source', origin=warm_origin, local_transfer_store=mirror is not None)
+            self.command('warm-host-patch-tool', [*resolver, '--tool', 'patch', '--host', host], env=warming)
+            self.command('warm-android-release-maven', [*resolver, '--android-maven'], env=warming)
+            self.command('warm-android-engine-and-universal-artifacts', precache, env=warming)
+            if mirror is not None:
+                require(not mirror.authorization_seen, 'Build artifact request included an Authorization header')
+                self.event('build-artifact-mirror', staged_object_downloads=mirror.downloads)
+
+        patch = json.loads(self.command('verify-host-patch-tool',
+                                       [*resolver, '--tool', 'patch', '--host', host, '--offline'], capture=True))
+        maven = json.loads(self.command('verify-android-release-maven',
+                                       [*resolver, '--android-maven', '--offline'], capture=True))
+        require(all(report.get('toolchain_id') == toolchain_id and
+                    report.get('catalog_sha256') == catalog_sha256 for report in (patch, maven))
+                and patch.get('host') == host
+                and maven.get('upstream_engine_revision') == self.selected['upstream_engine_revision'],
+                'Stock build dependency resolver returned a different pinned identity')
+        self.command('verify-android-engine-artifact-cache', precache)
+        gradle_info = self.command('local-gradle-version', [self.gradle, '--version'], capture=True)
+        gradle_version = re.search(rb'^Gradle ([0-9.]+)$', gradle_info, re.M)
+        require(gradle_version is not None, 'Could not identify the selected local Gradle version')
+        self.receipt['build_dependencies'] = {
+            'warm_source': 'verified local transfer store' if mirror is not None else warm_origin,
+            'live_custom_origin': WARMED_ARTIFACT_ORIGIN,
+            'official_maven': artifact_origin(maven['official_maven_url']), 'host': host,
+            'patch_tool_sha256': patch['sha256'], 'catalog_sha256': catalog_sha256,
+            'gradle_version': gradle_version[1].decode('ascii'),
+            'resolver': 'stock hardened Flutter with verified catalog and offline custom tool checks',
+        }
+
+    def make_key(self, role):
+        seed = secrets.token_bytes(32)
+        private = self.work / f'{role}-{uuid.uuid4().hex}.pem'
+        write_private(private, provision.private_pem(seed).encode())
+        self.private_inputs.append(private)
+        public = catalog.ed25519_public_key(seed)
+        return ({
+            'key_id': release_trust.key_id(public), 'public_key': b64(public),
+            'not_before': str(int(time.time()) - 120), 'not_after': str(int(time.time()) + 86400),
+        }, signer(role, private))
+
+    def start_database(self):
+        if self.args.database != 'postgres':
+            self.receipt['database_runtime'] = {'driver': 'sqlite', 'path': str(self.work / 'p4.db')}
+            if version := self.receipt['inputs']['server_build'].get('sqlite_module_version'):
+                self.receipt['database_runtime']['module'] = f'modernc.org/sqlite {version}'
+            return
+        pg_bin = self.args.postgres_bin.resolve()
+        self.pg_data = self.work / 'postgres'
+        self.pg_sock = self.work / 'pg-socket'
+        self.pg_sock.mkdir(mode=0o700)
+        require(len(os.fsencode(self.pg_sock)) <= 80, 'Use a shorter work path for the private PostgreSQL socket')
+        self.pg_port = tcp_port()
+        self.pg_bin = pg_bin
+        pwfile = self.work / 'pg-password'
+        password = secrets.token_urlsafe(32)
+        write_private(pwfile, password.encode() + b'\n')
+        self.private_inputs.append(pwfile)
+        version = self.command('postgres-version', [pg_bin / 'postgres', '--version'], capture=True)
+        self.command('postgres-initdb', [pg_bin / 'initdb', '-D', self.pg_data, '--username', 'p4_live',
+                                         '--auth', 'scram-sha-256', '--pwfile', pwfile,
+                                         '--no-instructions', '--locale', 'C'])
+        config = self.pg_data / 'postgresql.auto.conf'
+        with config.open('a') as f:
+            f.write("listen_addresses = '127.0.0.1'\n")
+            f.write("unix_socket_directories = '" + str(self.pg_sock).replace("'", "''") + "'\n")
+            f.write(f'port = {self.pg_port}\n')
+        postgres = self.spawn('postgres', [pg_bin / 'postgres', '-D', self.pg_data])
+
+        def pg_ready():
+            require(postgres.poll() is None, 'Disposable PostgreSQL process exited')
+            response = self.command('postgres-readiness', [pg_bin / 'pg_isready', '-h', self.pg_sock,
+                                                          '-p', self.pg_port, '-U', 'p4_live'],
+                                    timeout=4, capture=True, check=False)
+            return response.endswith(b' - accepting connections\n')
+
+        wait_for(pg_ready, 30, 'Disposable PostgreSQL server did not accept connections')
+        self.server_env['DATABASE_URL'] = (f'postgres://p4_live:{password}@127.0.0.1:{self.pg_port}'
+                                    '/postgres?sslmode=disable')
+        self.receipt['database_runtime'] = {'driver': 'postgres', 'version': version.decode('ascii').strip(),
+                                            'mode': 'private throwaway server'}
+
+    def start_server(self):
+        if self.server is not None:
+            self.stop(self.server)
+        self.server = self.spawn('go-service', [self.server_bin], env=self.server_env)
+        probe = Api(self.go_port, self.client_tls)
+
+        def ready():
+            require(self.server.poll() is None, 'Go service exited during initialization')
+            try:
+                return probe.send('GET', '/health')
+            except (OSError, http.client.HTTPException, LifecycleError):
+                return False
+
+        health = wait_for(ready, 30, 'Go service readiness timed out')
+        require(health.get('status') == 'ok' and health['backend'] == {
+            'database': self.args.database, 'storage': 'Local filesystem',
+        }, 'Go health reports a different database driver or storage adapter')
+        self.event('go-health', status='ready', **health['backend'])
+
+    def service_document(self, app_id=None):
+        return {
+            'audience': self.origin,
+            'apps': {} if app_id is None else {app_id: {
+                'root': b64(self.store.pin_bytes()),
+                'minimum_build_delegations': self.selected['min_delegations_version'],
+                'releases': {VERSION: {'online_key_id': self.online_key[0]['key_id'],
+                                       'signer': self.online_key[1], 'native_master': self.native_master}},
+            }},
+        }
+
+    def bootstrap_service(self):
+        self.proxy = Recorder(self.go_port, self.client_tls,
+                              tls_server(self.tls['ip-leaf.pem'], self.tls['ip-leaf-key.pem']))
+        self.proxy_thread = threading.Thread(target=self.proxy.serve_forever, daemon=True)
+        self.proxy_thread.start()
+        self.port = self.proxy.server_port
+        self.origin = f'https://127.0.0.1:{self.port}'
+        self.server_env['SERVER_BASE_URL'] = self.origin
+        write_json(self.config, self.service_document())
+        self.start_server()
+        self.api = Api(self.port, self.client_tls)
+        session = self.api.send('POST', '/auth/token', {'email': self.admin, 'password': self.admin_password},
+                                authenticated=False)
+        self.api.token = session['token']
+        if session.get('must_change_password'):
+            self.api.send('PATCH', '/api/v1/users/me/password',
+                          {'current_password': self.admin_password, 'new_password': secrets.token_urlsafe(24)},
+                          expected=(204,))
+        organization = self.api.send('POST', '/api/v1/organizations', {'name': 'Disposable P4 lifecycle'},
+                                     expected=(200, 201))
+        created = self.api.send('POST', '/api/v1/apps', {'organization_id': organization['id'],
+                                                         'display_name': 'P4 installed Android fixture'},
+                                expected=(201,))
+        self.app_id = str(uuid.UUID(created['id']))
+        self.app_route = '/api/v1/apps/' + self.app_id
+        write_json(self.config, self.service_document(self.app_id))
+        self.start_server()
+        manifest = self.store.key('build-manifest')
+        self.cli_env = {
+            **self.env, 'SHOREBIRD_HOSTED_URL': self.origin,
+            'AUTH_SERVICE_URL': self.origin + '/auth',
+            'SHOREBIRD_PUBLICATION_CA_FILE': str(self.tls['update-ca.pem']),
+            'SHOREBIRD_RELEASE_TRUST': str(self.args.trust_dir / 'p4-release-trust.json'),
+            'SHOREBIRD_TOKEN': 'sb_api_' + self.api.token,
+            'SHOREBIRD_BUILD_MANIFEST_SIGNER': json.dumps(signer('build-manifest', self.store.dir / manifest['file'])),
+            'SHOREBIRD_BUILD_MANIFEST_SIGNER_KEY_ID': manifest['key_id'],
+            'SHOREBIRD_PATCH_ARTIFACT_SIGNER': json.dumps(self.patch_key[1]),
+            'SHOREBIRD_PATCH_ARTIFACT_SIGNER_KEY_ID': self.patch_key[0]['key_id'],
+            'SHOREBIRD_UPDATE_ROLE_POLICY': str(self.work / 'update-role-policy.json'),
+        }
+        # Do not inherit credentials to the independently invoked package verifier.
+        self.verifier_env = {name: value for name, value in self.cli_env.items()
+                             if name not in ('SHOREBIRD_TOKEN', 'JWT_SECRET', 'DATABASE_URL', 'DEFAULT_ADMIN_PASSWORD',
+                                             'SHOREBIRD_BUILD_MANIFEST_SIGNER', 'SHOREBIRD_PATCH_ARTIFACT_SIGNER')}
+        self.role_policy = self.policy()
+        write_json(self.work / 'update-role-policy.json', self.role_policy)
+        self.receipt['app_id'] = self.app_id
+        self.receipt['service_origin'] = self.origin
+
+    def policy(self, revoked=()):
+        return {'expires_at': str(int(time.time()) + 12 * 60 * 60),
+                'roles': {'patch-artifact': [self.patch_key[0]], 'online-selection': [self.online_key[0]]},
+                'revoked_key_ids': sorted(revoked)}
+
+    def cli_run(self, step, *argv, capture=False):
+        return self.command(step, [self.cli, *argv], env=self.cli_env, cwd=self.project, capture=capture)
+
+    def prepare_app(self):
+        self.android = Android(self)
+        self.android.open()
+        self.cli_env.update({key: self.env[key] for key in
+                             ('ADB_SERVER_SOCKET', 'ADB_MDNS_AUTO_CONNECT', 'ADB_LOCAL_TRANSPORT_MAX_PORT', 'ANDROID_SDK_ROOT',
+                              'ANDROID_HOME', 'ANDROID_AVD_HOME', 'ANDROID_USER_HOME')})
+        self.verifier_env.update({key: self.cli_env[key] for key in
+                                  ('ADB_SERVER_SOCKET', 'ADB_MDNS_AUTO_CONNECT', 'ADB_LOCAL_TRANSPORT_MAX_PORT', 'ANDROID_SDK_ROOT',
+                                   'ANDROID_HOME', 'ANDROID_USER_HOME')})
+        self.command('stock-flutter-create', [self.flutter, 'create', '--platforms=android',
+                                                '--org=dev.open_shorebird', '--project-name=p4_live',
+                                                '--no-pub', self.project], env=self.cli_env)
+        shutil.copy2(FIXTURE / 'lib/main.dart', self.project / 'lib/main.dart')
+        shutil.copy2(FIXTURE / 'android/MainActivity.kt',
+                     self.project / 'android/app/src/main/kotlin/dev/open_shorebird/p4_live/MainActivity.kt')
+        account_config = self.project / 'lib/account_config.dart'
+        self.private_inputs.append(account_config)
+        write_private(account_config, (
+            f'const accountCa = {json.dumps(b64(self.tls["update-ca.pem"].read_bytes()))};\n'
+            f'const accountUrl = {json.dumps(self.origin + BIND)};\n'
+            f'const accountSession = {json.dumps(self.account_session)};\n'
+        ).encode())
+        write_private(self.project / 'pubspec.yaml', b'''name: p4_live
+publish_to: none
+version: 1.0.0+1
+environment:
+  sdk: '>=3.6.0 <4.0.0'
+dependencies:
+  flutter:
+    sdk: flutter
+''')
+        manifest = self.project / 'android/app/src/main/AndroidManifest.xml'
+        xml = manifest.read_text()
+        marker = '    <application'
+        require(xml.count(marker) == 1, 'Unexpected stock Android manifest template')
+        write_private(manifest, xml.replace(marker, '    <uses-permission android:name="android.permission.INTERNET" />\n'
+                                            + marker, 1).encode())
+        gradle_properties = self.project / 'android/gradle.properties'
+        with gradle_properties.open('a') as f:
+            f.write('\norg.gradle.daemon=false\n')
+        self.keystore = self.work / 'p4-apk.p12'
+        self.keystore_password = self.work / 'apk-password'
+        self.private_inputs += [self.keystore, self.keystore_password]
+        write_private(self.keystore_password, secrets.token_urlsafe(24).encode() + b'\n')
+        self.command('generate-disposable-distribution-signer', [
+            self.args.java_home / 'bin/keytool', '-genkeypair', '-storetype', 'PKCS12',
+            '-keystore', self.keystore, '-storepass:file', self.keystore_password,
+            '-keypass:file', self.keystore_password, '-alias', 'p4-live',
+            '-keyalg', 'RSA', '-keysize', '3072', '-validity', '30', '-dname', 'CN=P4 Live Fixture',
+        ])
+        self.keystore.chmod(0o600)
+        cert = self.command('read-disposable-signing-certificate', [
+            self.args.java_home / 'bin/keytool', '-exportcert', '-keystore', self.keystore,
+            '-storepass:file', self.keystore_password, '-alias', 'p4-live',
+        ], capture=True)
+        require(len(cert) > 500 and cert[0] == 0x30, 'APK signer DER certificate unavailable')
+        self.signer_cert = wire.H(cert)
+        self.cli_env['SHOREBIRD_ANDROID_SIGNING_CERT_SHA256'] = self.signer_cert
+        self.verifier_env['SHOREBIRD_ANDROID_SIGNING_CERT_SHA256'] = self.signer_cert
+        gradle = self.project / 'android/app/build.gradle.kts'
+        script = gradle.read_text()
+        build_types = '    buildTypes {'
+        template = 'signingConfig = signingConfigs.getByName("debug")'
+        require(script.count(build_types) == 1 and script.count(template) == 1,
+                'Unexpected stock Android signing template')
+        password = 'file(' + json.dumps(str(self.keystore_password).replace('$', r'\$')) + ').readText().trim()'
+        keystore_path = json.dumps(str(self.keystore).replace('$', r'\$'))
+        # Gradle reads the password locally from its private file.
+        config = f'''    signingConfigs {{
+        create("p4Live") {{
+            storeFile = file({keystore_path})
+            storePassword = {password}
+            keyAlias = "p4-live"
+            keyPassword = {password}
+        }}
+    }}
+'''
+        write_private(gradle, script.replace(build_types, config + build_types, 1)
+                      .replace(template, 'signingConfig = signingConfigs.getByName("p4Live")', 1).encode())
+        self.receipt['inputs']['apk_signer_certificate_sha256'] = self.signer_cert
+        self.write_yaml()
+        self.android.reverse(self.port)
+
+    def write_yaml(self, license_type=None):
+        settings = source_settings(self.app_id, self.origin, self.tls['update-ca.der'].read_bytes(), license_type)
+        yaml = '\n'.join(f'{name}: {json.dumps(value)}' for name, value in settings.items()) + '\n'
+        write_private(self.project / 'shorebird.yaml', yaml.encode())
+
+    def verify_android_yaml(self, archive, expected=None):
+        compiled = read_android_yaml(archive)
+        if expected is not None:
+            require(compiled == expected, 'Compiled patch AAB policy differs from the admitted final APK')
+        record = wire.verify_package_yaml(
+            compiled, self.store.pin_bytes(), self.authority.release, self.target,
+            int(time.time()), minimum=self.selected['min_delegations_version'], production=True,
+        )
+        policy = wire._compiled_yaml(compiled.split(b'\nshorebird_build_manifest: ', 1)[0])
+        require(policy.get('aot_patch_runtime_mode') == 'native-aot' and
+                policy.get(CA_YAML) == b64(self.tls['update-ca.der'].read_bytes()) and
+                policy.get('base_url') == self.origin and policy.get('auto_update') is False and
+                'aot_patch_license_type' not in policy,
+                'Compiled policy differs from this fixture scope')
+        self.event('verified-compiled-android-policy', archive_kind=archive.suffix,
+                   yaml_sha256=wire.H(compiled), manifest_sha256=self.target['manifest_sha256'],
+                   signer_key_id=record.manifest['signer_key_id'])
+        return compiled
+
+    def authority_sign(self, request_dir, output, *, draft=False):
+        prereq = json_file(request_dir / 'preconditions.json')
+        command = [
+            PYTHON, ROOT / 'scripts/selection_v3_issue.py', 'issue', '--pin', self.store.dir / 'p4-root.json',
+            '--trust', request_dir / 'trust.json', '--request', request_dir / 'request.json',
+            '--registry-dir', self.work / 'issuer-registry', '--evidence', request_dir / 'evidence.json',
+            '--minimum-build-delegations', str(self.selected['min_delegations_version']),
+            '--expected-generation', prereq['expected_generation'], '--output', output,
+        ]
+        if prereq['expected_delegation_sha256'] is not None:
+            command += ['--expected-delegation-sha256', prereq['expected_delegation_sha256']]
+        if draft:
+            verifier = [str(self.cli), 'release-package-verify', '--request-dir', str(request_dir)]
+            command += ['--draft-platform', 'android', '--package-verifier', json.dumps(verifier)]
+        for key in self.store.keys('root'):
+            external = signer('root', self.store.dir / key['file'])
+            command += ['--signer', key['key_id'] + '=' + json.dumps(external)]
+        self.command('independent-update-authority-approval', command, cwd=self.project, env=self.verifier_env)
+        return json_file(output)
+
+    def read_authority(self, previous=None):
+        response = self.api.send('GET', self.release_route + '/update-authority')
+        self.authority = wire.verify_authority(response['delegation'], response['trust'], self.store.pin_bytes(),
+                                                int(time.time()), previous=previous, production=True, live=True,
+                                                minimum=self.selected['min_delegations_version'])
+        require(len(self.authority.targets) == 1, 'Expected one measured live target')
+        self.target_id, self.target = next(iter(self.authority.targets.items()))
+        require(self.target['platform'] == 'android' and self.target['arch'] == ARCH and
+                self.target['runtime_profile'] == 'native-aot',
+                'Released target differs from the live Android host')
+        self.receipt['target'] = {'id': self.target_id, **self.target}
+        self.event('verified-release-authority', generation=self.authority.generation,
+                   delegation_sha256=self.authority.signed.digest, target_id=self.target_id)
+        return response
+
+    def release(self):
+        request_dir = self.work / 'release-approval'
+        request_dir.mkdir(mode=0o700)
+        self.cli_run('stock-native-release', 'release', 'android', '--artifact', 'apk',
+                     '--target-platform', 'android-arm64', '--authority-work-dir', str(request_dir))
+        releases = self.api.send('GET', self.app_route + '/releases')['releases']
+        require(len(releases) == 1 and releases[0]['selection_protocol'] == 3 and
+                releases[0]['version'] == VERSION and releases[0]['platform_statuses']['android'] == 'draft',
+                'Stock release did not stage the exact protocol-3 release')
+        self.release_route = self.app_route + '/releases/' + str(releases[0]['id'])
+        self.receipt['release_version'] = VERSION
+        self.receipt['release_id'] = releases[0]['id']
+        hosts = json_file(request_dir / 'final-hosts.json')
+        host = Path(hosts.get(f'android/{ARCH}', hosts.get('android', '')))
+        require(host.is_absolute() and host.resolve().is_relative_to(self.project) and host.suffix == '.apk',
+                'Stock release did not report its signed final APK')
+        apk = self.work / 'published-release.apk'
+        shutil.copyfile(host, apk)
+        require(self.android.apk_signer(apk) == self.signer_cert, 'Release APK signer differs')
+        envelope = self.work / 'approved-release.json'
+        self.authority_sign(request_dir, envelope, draft=True)
+        self.cli_run('stock-release-finalize', 'release-finalize', '--platform', 'android',
+                     '--release-version', VERSION, '--arch', ARCH,
+                     '--final-host', f'android={apk}', '--authority-work-dir', str(request_dir),
+                     '--authority-envelope', str(envelope))
+        self.authority_document = self.read_authority()
+        self.installed_yaml = self.verify_android_yaml(apk)
+        self.receipt['apk'] = {'path': str(apk), 'sha256': digest(apk), 'bytes': apk.stat().st_size}
+        self.apk = apk
+
+    def publish(self, variant, content):
+        self.write_yaml('paid')
+        work = self.work / ('publish-' + variant)
+        work.mkdir(mode=0o700)
+        try:
+            self.cli_run('stock-patch-' + variant, 'patch', 'android', '--release-version', VERSION,
+                         '--track', 'stable', '--variant', variant,
+                         '--publication-work-dir', str(work), '--dart-define=P4_CONTENT=' + content)
+        finally:
+            self.write_yaml()
+        patch_aab = self.project / 'build/app/outputs/bundle/release/app-release.aab'
+        self.verify_android_yaml(patch_aab, expected=self.installed_yaml)
+        patches = self.api.send('GET', self.release_route + '/patches')['patches']
+        old = {item['patch_id'] for item in self.patches.values()}
+        new = [item for item in patches if item['patch_id'] not in old]
+        require(len(new) == 1 and any(item['arch'] == ARCH and item['platform'] == 'android'
+                                      for item in new[0]['artifacts']),
+                'Stock patch did not publish the expected Android artifact')
+        self.patches[variant] = {name: new[0][name] for name in ('patch_id', 'patch_number')}
+        self.event('published-patch', variant=variant, **self.patches[variant])
+
+    def cas(self, *, version=False):
+        fields = {'expected_generation': self.authority.generation,
+                  'expected_delegation_sha256': self.authority.signed.digest, 'request_id': str(uuid.uuid4())}
+        if version:
+            fields['version'] = 3
+        return fields
+
+    def check(self, traffic, expected=None):
+        require(traffic.selection is not None and traffic.query is not None, 'Expected live signed check response')
+        wire.validate('check-request', traffic.query)
+        wire.validate('check-response', traffic.selection)
+        query = traffic.query['request']
+        outer = traffic.selection
+        verified = wire.verify_authority(outer['delegation'], outer['trust'], self.store.pin_bytes(),
+                                         int(time.time()), production=True, live=True,
+                                         minimum=self.selected['min_delegations_version'])
+        require(verified.signed.digest == self.authority.signed.digest, 'Device response used unexpected authority')
+        selection, statement, outcome = wire.verify_selection(outer['selection'], outer['statement'],
+                                                                verified, query, int(time.time()))
+        if expected is not None:
+            require(outcome == expected, f'Expected live signed {expected} selection')
+        grant = selection.payload['grant']
+        descriptor = grant['descriptor']
+        self.event('signed-device-check', phase=self.phase, generation=grant['generation'], epoch=descriptor['epoch'],
+                   grant_sha256=selection.payload['grant_sha256'], request_protocol=traffic.query['selection_protocol'],
+                   request_datatypes={key: type(value).__name__ for key, value in query.items()},
+                   outcome=outcome, target=descriptor['target']['kind'], patch_number=descriptor['target']['patch_number'],
+                   statement_sha256=grant['statement_sha256'],
+                   installed_sha256=statement.payload['artifact']['sha256'] if statement else None,
+                   signer_key_id=selection.payload['signer_key_id'], operations=traffic.operations)
+        return grant, selection.payload['grant_sha256'], query
+
+    def bind(self, authorization, raw):
+        try:
+            if not hmac.compare_digest(authorization, 'Bearer ' + self.account_session):
+                return 403, {}
+            public = wire.decode(raw, 8192)
+            required = {
+                'app_id': self.app_id, 'release_version': VERSION, 'target_id': self.target_id,
+                'client_id_hash': self.installation, 'generation': self.authority.generation,
+                'delegation_sha256': self.authority.signed.digest,
+            }
+            require(set(public) == {*required, 'installation_key_id', 'public_key'} and
+                    all(public[name] == value for name, value in required.items()),
+                    'Account enrollment does not match this test installation')
+            _, point_id = wire.public_point(public['public_key'])
+            require(public['installation_key_id'] == point_id,
+                    'Account enrollment public point ID differs')
+            if getattr(self, 'binding', None) is not None:
+                require(public == self.binding_context, 'Fixture account binding cannot change')
+                return 200, self.binding
+            request = {**self.cas(), 'target_id': self.target_id, 'subject_ref': self.subject_ref,
+                       'entitlement_revision': 'p4-enrollment', 'public_key': public['public_key'],
+                       'expected_binding_revision': '0'}
+            wire.validate('binding-request', request)
+            reply = self.api.send('PUT', self.release_route + '/installation-bindings/' + self.installation,
+                                  request, expected=(200, 201))
+            wire.validate('binding-response', reply)
+            require(reply['request_id'] == request['request_id'] and
+                    reply['installation_key_id'] == public['installation_key_id'] and
+                    reply['generation'] == request['expected_generation'] and
+                    reply['delegation_sha256'] == request['expected_delegation_sha256'],
+                    'Binding receipt does not match authenticated account request')
+            self.binding_context = public
+            self.binding = reply
+            self.event('authorized-enrollment', binding_revision=reply['binding_revision'],
+                       installation_key_id=reply['installation_key_id'])
+            return 200, reply
+        except (ValueError, KeyError, TypeError, OSError, LifecycleError, wire.WireError,
+                http.client.HTTPException):
+            return 403, {}
+
+    def assign(self, variant, *, until=None, denied=False):
+        grant, grant_hash = self.current_grant
+        body = {**self.cas(version=True), 'target_id': self.target_id,
+                'client_id_hash': self.installation, 'channel': 'stable', 'variant_id': variant,
+                'entitlement_revision': 'p4-fixture-' + uuid.uuid4().hex,
+                'not_before': str(int(time.time())), 'offline_valid_until': str(until) if until is not None else None,
+                'expected_epoch': grant['descriptor']['epoch'], 'expected_grant_sha256': grant_hash}
+        wire.validate('assignment-request', body)
+        receipt = self.api.send('POST', self.release_route + '/selections', body,
+                                expected=(403,) if denied else (200, 201))
+        if denied:
+            require(receipt.get('code') == 'entitlement_denied', 'Unenrolled denial reason differs')
+        else:
+            wire.validate('assignment-response', receipt)
+            require(receipt['request_id'] == body['request_id'] and
+                    receipt['grant']['descriptor']['variant_id'] == variant,
+                    'Assignment receipt differs from requested entitlement')
+            self.current_grant = receipt['grant'], receipt['grant_sha256']
+            self.event('api-assignment', variant=variant, generation=receipt['generation'],
+                       epoch=receipt['grant']['descriptor']['epoch'], grant_sha256=receipt['grant_sha256'],
+                       offline_valid_until=receipt['grant']['descriptor']['offline_valid_until'])
+
+    def set_patch_eligibility(self, variant, action):
+        patch = self.patches[variant]
+        patch_id, number = patch['patch_id'], patch['patch_number']
+        raw = self.cli_run(f'stock-patch-{action}', 'patches', action, '--app-id', self.app_id,
+                           '--release-version', VERSION, '--patch-number', str(number), '--json', capture=True)
+        result = json.loads(raw)
+        expected = {'app_id': self.app_id, 'release_version': VERSION, 'patch_number': number, 'action': action}
+        payload = result['data']
+        require(result['status'] == 'success' and all(payload.get(key) == value for key, value in expected.items()),
+                'Stock patch action returned a different release or patch')
+        receipt = payload['receipt']
+        wire.validate('patch-eligibility-response', receipt)
+        require(receipt['generation'] == self.authority.generation and
+                receipt['delegation_sha256'] == self.authority.signed.digest and
+                receipt['patch_id'] == str(patch_id) and receipt['action'] == action,
+                'Stock patch action receipt differs from the admitted authority')
+        patches = self.api.send('GET', self.release_route + '/patches')['patches']
+        recorded = [item for item in patches if item['patch_id'] == patch_id and item['patch_number'] == number]
+        rolled_back = action == 'rollback'
+        require(len(recorded) == 1 and recorded[0]['is_rolled_back'] is rolled_back,
+                'The Go service did not record the stock patch action')
+        self.event('stock-patch-eligibility', action=action, patch_id=patch_id,
+                   generation=receipt['generation'], request_id=receipt['request_id'])
+
+    def launch(self, action, expected_content, *, fault=None, held_authority=None, ui=False):
+        self.proxy.current = DeviceTraffic(fault, held_authority)
+        event = self.android.report(self.android.start(action), self.phase, ui=ui)
+        expected_patch = 0 if expected_content == 'base' else self.patches[expected_content]['patch_number']
+        require(event['content'] == expected_content and event['running'] == expected_patch,
+                f'Cold launch did not run expected {expected_content} content')
+        self.event('device-traffic-summary', phase=self.phase, attempts=self.proxy.current.attempts,
+                   operations=self.proxy.current.operations, fault=fault)
+        return event, self.proxy.current
+
+    def synchronize(self, traffic, expected=None):
+        grant, digest_value, query = self.check(traffic, expected)
+        require(query['client_id_hash'] == self.installation, 'Device installation changed unexpectedly')
+        self.current_grant = grant, digest_value
+        return grant
+
+    def cold_offline(self, expected_content):
+        self.android.offline()
+        try:
+            event, traffic = self.launch('probe', expected_content, ui=True)
+            require(not traffic.attempts, 'Offline observation reached the device service')
+            return event
+        finally:
+            self.android.reverse(self.port)
+
+    def assert_storage_credentials(self):
+        recorded = self.proxy.storage_authorization
+        require(recorded and not any(recorded), 'Go storage access included an account Authorization header')
+        self.event('storage-authorization-observation', requests=len(recorded), authorization_header_seen=False)
+
+    def verify_refused_signer(self, traffic):
+        require(traffic.refused_selection is not None, 'Missing deliberately unauthorized selection')
+        try:
+            wire.verify_selection(traffic.refused_selection, traffic.selection['statement'], self.authority,
+                                  traffic.query['request'], int(time.time()))
+        except wire.WireError as error:
+            require(error.code == 'signer_role', 'Unauthorized selection did not exercise signer-role refusal')
+        else:
+            raise LifecycleError('Independent verifier accepted an unauthorized selection')
+
+    @staticmethod
+    def check_installed_grant(observed, expected):
+        grant, grant_hash = expected
+        descriptor = grant['descriptor']
+        selection = observed.get('selection') or {}
+        require(selection.get('generation') == grant['generation'] and
+                selection.get('epoch') == descriptor['epoch'] and selection.get('grant_sha256') == grant_hash and
+                selection.get('patch_number') == descriptor['target']['patch_number'],
+                'Installed durable grant differs from the authenticated assignment')
+
+    def apply_paid(self, variant, from_content):
+        self.assign(variant)
+        assigned = self.current_grant
+        event, traffic = self.launch('update', from_content)
+        grant = self.synchronize(traffic, 'patch')
+        number = self.patches[variant]['patch_number']
+        require(self.current_grant == assigned and grant['descriptor']['offline_valid_until'] is None and
+                grant['descriptor']['target']['patch_number'] == str(number) and
+                event['next'] == number and 200 in traffic.statuses('redeem') and
+                200 in traffic.statuses('delivery') and event['provider']['wrapping'] and
+                event['provider']['wrapped_entries'] >= 1,
+                'Paid update lacks verified download, key redemption or observed activation')
+        self.check_installed_grant(event, assigned)
+        cold, _ = self.launch('probe', variant, ui=True)
+        self.check_installed_grant(cold, assigned)
+        return assigned
+
+    def rotate(self):
+        previous = self.authority
+        revoked_key = self.online_key[0]['key_id']
+        self.online_key = self.make_key('online-selection')
+        policy = self.policy((*previous.revoked, revoked_key))
+        req = {
+            **policy, 'release': previous.release, 'targets': list(previous.targets.values()),
+            'issued_at': str(int(time.time())),
+        }
+        renewal = self.work / 'renewal'
+        renewal.mkdir(mode=0o700)
+        write_json(renewal / 'request.json', req)
+        write_json(renewal / 'trust.json', self.authority_document['trust'])
+        write_json(renewal / 'evidence.json', {})
+        write_json(renewal / 'preconditions.json', {'expected_generation': previous.generation,
+                                                   'expected_delegation_sha256': previous.signed.digest})
+        envelope = self.authority_sign(renewal, renewal / 'approved.json')
+        self.android.command('stop-app-before-key-rotation', 'shell', 'am', 'force-stop', PACKAGE)
+        self.api.send('PUT', self.release_route + '/update-authority',
+                      {'expected_generation': previous.generation, 'expected_delegation_sha256': previous.signed.digest,
+                       'trust': self.authority_document['trust'], 'delegation': envelope, 'packages': []},
+                      expected=(200, 201))
+        write_json(self.config, self.service_document(self.app_id))
+        self.start_server()
+        self.authority_document = self.read_authority(previous)
+        require(revoked_key in self.authority.revoked and
+                int(self.authority.generation) == int(previous.generation) + 1,
+                'Authority rotation did not revoke the old online key')
+        self.event('online-signer-revocation', prior_key_id=revoked_key,
+                   active_key_id=self.online_key[0]['key_id'], generation=self.authority.generation)
+
+    def observe_revocation(self, fault):
+        former_authority = self.authority
+        old_head = {field: self.authority_document[field] for field in ('trust', 'delegation')}
+        old_grant = self.current_grant
+        self.rotate()
+        refused, traffic = self.launch('update', 'paid-first', fault=fault, held_authority=old_head)
+        self.check(traffic, 'patch')
+        require(traffic.held_authority_served and
+                traffic.query['request']['prior']['generation'] == former_authority.generation and
+                traffic.query['request']['prior']['grant_sha256'] == old_grant[1],
+                'Faulted response was not the first evidence of the new authority')
+        if fault == 'revocation-with-forged-selection':
+            self.verify_refused_signer(traffic)
+        require(refused['result'] == -1 and refused['next'] == 0
+                and not {'challenge', 'redeem', 'delivery'}.intersection(traffic.attempts),
+                'Invalid revocation selection reached download or provisioning')
+        offline = self.cold_offline('base')
+        state = offline['selection'] or {}
+        require(state.get('generation') == self.authority.generation and state.get('epoch') == '0' and
+                state.get('grant_sha256') is None and state.get('next_reason') == 'no_authorization',
+                'Cold device did not preserve revocation and discard the previous grant')
+        self.event('revocation-before-invalid-selection', fault=fault,
+                   former_generation=former_authority.generation, generation=self.authority.generation,
+                   previous_grant_sha256=old_grant[1], cold_boot='base', provider_callbacks='unobserved')
+
+    def recover_revoked_authority(self):
+        recovered, traffic = self.launch('update', 'base')
+        self.synchronize(traffic, 'patch')
+        require(200 in traffic.statuses('redeem') and recovered['next'] == self.patches['paid-first']['patch_number'],
+                'Current authority and delivery did not recover the paid patch')
+        self.check_installed_grant(self.cold_offline('paid-first'), self.current_grant)
+
+    def run(self):
+        self.preflight()
+        with self.stage('verified-build-dependencies', 'stock-managed-flutter'):
+            self.prepare_build_dependencies()
+        if self.args.preflight_only:
+            self.status = 'input-ready'
+            self.receipt['evidence_class'] = 'input-validation'
+            return
+        with self.stage('database-and-https-service', 'actual-go-service'):
+            self.start_database()
+            self.bootstrap_service()
+        with self.stage('stock-release-and-finalize', 'stock-publisher'):
+            self.prepare_app()
+            self.release()
+        with self.stage('clean-installed-signed-base'):
+            self.android.install(self.apk, initial=True)
+            event, traffic = self.launch('update', 'base', ui=True)
+            grant, grant_hash, query = self.check(traffic, 'base')
+            self.current_grant = grant, grant_hash
+            self.installation = query['client_id_hash']
+            require(event['result'] == 0 and event['integrity']['outcome'] == 'passed' and
+                    not event['provider']['signing'] and not traffic.statuses('challenge') and
+                    not traffic.statuses('redeem'), 'BASE check unexpectedly needed installation keys')
+        with self.stage('stock-patch-finalization-and-mapping', 'stock-publisher'):
+            self.publish('paid-first', 'paid-first')
+            self.publish('paid-second', 'paid-second')
+            require(self.patches['paid-first']['patch_number'] < self.patches['paid-second']['patch_number'],
+                    'Expected independently published increasing patch numbers')
+        with self.stage('paid-assignment-before-enrollment', 'authenticated-api-and-installed-host'):
+            self.assign('paid-first', denied=True)
+            event, traffic = self.launch('update', 'base')
+            self.synchronize(traffic, 'base')
+            require(event['result'] == 0 and not event['provider']['signing'] and not traffic.statuses('redeem'),
+                    'Unenrolled device obtained a key')
+        with self.stage('account-binding-and-provider-proof'):
+            self.proxy.bind_installation = self.bind
+            event, traffic = self.launch('enroll', 'base', fault='capture-enrollment')
+            require(event['result'] is True and bool(getattr(self, 'binding', None)) and
+                    event['provider']['signing'] and not event['provider']['wrapping'] and
+                    traffic.statuses('challenge') == [200] and traffic.statuses('redeem') == [200] and
+                    traffic.redemption is not None, 'Provider enrollment did not prove the authorized binding')
+            signed = traffic.redemption
+            traffic.redemption = None
+            require(signed['challenge']['action'] == 'enroll' and
+                    signed['challenge']['binding_revision'] == self.binding['binding_revision'],
+                    'Enrollment proof scope differs from binding receipt')
+            replayed = self.api.send('POST', REDEEM, signed, expected=(403,), authenticated=False)
+            require(replayed.get('code') == 'challenge_invalid', 'Previously consumed proof was not refused')
+            self.event('enrollment-proof-replay', status=403, code='challenge_invalid')
+        with self.stage('invalid-selection-signer-and-protocol'):
+            base_grant = self.current_grant
+            self.assign('paid-first')
+            baseline = event['provider']
+            for fault in ('wrong-signer', 'downgrade'):
+                refused, traffic = self.launch('update', 'base', fault=fault)
+                self.check(traffic, 'patch')  # Independently verifies the pre-fault response.
+                if fault == 'wrong-signer':
+                    self.verify_refused_signer(traffic)
+                require(refused['result'] == -1 and refused['next'] == 0 and refused['provider'] == baseline and
+                        traffic.attempts.count('check') == 1 and
+                        not {'challenge', 'redeem', 'delivery'}.intersection(traffic.attempts),
+                        'Refused response reached download or key provisioning')
+                self.check_installed_grant(refused, base_grant)
+                self.check_installed_grant(self.cold_offline('base'), base_grant)
+            self.event('refusal-observation', provider_callbacks='unobserved',
+                       key_metadata='unchanged', provisioning_http_attempts=0)
+        with self.stage('paid-patch-reconstruction-and-perpetual-offline'):
+            assigned = self.apply_paid('paid-first', 'base')
+            self.check_installed_grant(self.cold_offline('paid-first'), assigned)
+            self.assert_storage_credentials()
+        with self.stage('entitlement-change-between-proof-and-redemption'):
+            self.assign('paid-second')
+            self.proxy.current = traffic = DeviceTraffic('entitlement-race')
+            process = self.android.start('update')
+            try:
+                require(traffic.race_entered.wait(self.args.observation_timeout),
+                        'Provider did not reach the live proof redemption barrier')
+                self.assign('free')
+            finally:
+                traffic.race_resume.set()
+            refused = self.android.report(process, self.phase)
+            require(refused['content'] == 'paid-first' and refused['next'] == 0 and
+                    traffic.statuses('redeem') == [403], 'Stale proof survived the entitlement change')
+            self.event('entitlement-race', operations=traffic.operations, redemption_status=403)
+            _, base = self.launch('update', 'base')
+            self.synchronize(base, 'base')
+        with self.stage('higher-variant-then-authorized-lower-patch'):
+            self.apply_paid('paid-second', 'base')
+            self.apply_paid('paid-first', 'paid-second')
+        with self.stage('stock-rollback-and-rollforward', 'stock-publisher-and-installed-android'):
+            self.set_patch_eligibility('paid-first', 'rollback')
+            _, traffic = self.launch('update', 'paid-first')
+            self.synchronize(traffic, 'base')
+            self.launch('probe', 'base', ui=True)
+            self.set_patch_eligibility('paid-first', 'rollforward')
+            self.apply_paid('paid-first', 'base')
+        with self.stage('bounded-offline-grant-and-expiry'):
+            expiry = int(time.time()) + self.args.offline_window
+            self.assign('paid-first', until=expiry)
+            _, traffic = self.launch('update', 'paid-first')
+            grant = self.synchronize(traffic, 'patch')
+            require(grant['descriptor']['offline_valid_until'] == str(expiry) and
+                    200 in traffic.statuses('redeem'), 'Bounded grant was not actually provisioned')
+            self.cold_offline('paid-first')
+            require(time.time() < expiry, 'Bounded grant expired during the positive offline observation')
+            wait_for(lambda: time.time() >= expiry + 1, self.args.offline_window + 3,
+                     'Bounded expiry did not reach its deadline')
+            expired = self.cold_offline('base')
+            require((expired['selection'] or {}).get('next_reason') == 'expired',
+                    'Offline BASE after deadline lacks observed expiry status')
+            _, traffic = self.launch('update', 'base')
+            self.synchronize(traffic, 'base')
+            self.apply_paid('paid-first', 'base')
+        for fault in ('revocation-without-selection', 'revocation-with-forged-selection'):
+            with self.stage(fault):
+                self.observe_revocation(fault)
+                self.recover_revoked_authority()
+        with self.stage('higher-generation-revocation-while-delivery-unavailable'):
+            self.rotate()
+            event, traffic = self.launch('update', 'paid-first', fault='missing-delivery')
+            self.synchronize(traffic, 'patch')
+            require(404 in traffic.statuses('delivery') and event['next'] == 0 and
+                    (event['selection'] or {}).get('generation') == self.authority.generation,
+                    'New generation did not reach the device while delivery was unavailable')
+            self.cold_offline('base')
+            self.recover_revoked_authority()
+        with self.stage('tampered-signed-apk-admission-refusal-and-recovery'):
+            tampered = self.android.tampered(self.apk)
+            self.android.install(tampered)
+            refused, traffic = self.launch('refused-update', 'base', ui=True)
+            require(refused['integrity']['outcome'] == 'refused' and
+                    refused['integrity']['code'] == 'config_digest_mismatch' and not traffic.attempts,
+                    'Tampered packaged configuration did not refuse before service operations')
+            self.android.install(self.apk)
+            recovered = self.cold_offline('paid-first')
+            require(recovered['integrity']['outcome'] == 'passed' and bool(recovered['provider']['signing']),
+                    'Restored APK did not recover with app data and provider state intact')
+        self.assert_storage_credentials()
+        self.status = 'passed'
+        self.receipt['live_gate'] = 'open'
+        self.receipt['remaining_matrix'] = 'Requires both database receipts and genuine installed Apple interpreter rows'
+
+    def cleanup(self):
+        actions = []
+        if self.proxy:
+            self.proxy.current.race_resume.set()
+            self.proxy.bind_installation = None
+        if self.android and self.android.reversed:
+            actions.append(('remove-adb-reverse', self.android.offline))
+        actions.extend((f'stop-owned-process-{child.pid}', lambda child=child: self.stop(child))
+                       for child in reversed(self.processes))
+        if self.android:
+            actions.append(('confirm-private-adb-stopped', self.android.confirm_adb_stopped))
+            actions.append(('remove-private-android-home', self.android.remove_android_home))
+        if self.proxy:
+            if self.proxy_thread and self.proxy_thread.is_alive():
+                actions.append(('stop-fixture-tls-recorder', self.proxy.shutdown))
+            actions.append(('close-fixture-tls-socket', self.proxy.server_close))
+        actions.extend(('remove-disposable-secret', lambda private=private: private.unlink(missing_ok=True))
+                       for private in self.private_inputs)
+        errors = cleanup_actions(actions)
+        if errors:
+            self.receipt['cleanup_errors'] = errors
+            raise LifecycleError('One or more owned resources could not be cleaned up')
+
+
+def cleanup_actions(actions):
+    failed = []
+    for name, action in actions:
+        try:
+            action()
+        except (LifecycleError, OSError, RuntimeError, subprocess.TimeoutExpired):
+            failed.append(name)
+    return failed
+
+
+def server_build_info(raw):
+    rows = raw.decode('utf-8').splitlines()
+    tool = re.search(r'\b(go[0-9]+\.[0-9]+(?:\.[0-9]+)?)$', rows[0]) if rows else None
+    require(tool is not None and '\tpath\tgithub.com/shorebird-server/cmd/server' in rows,
+            'Expected the real Shorebird Go service binary')
+    info = {'go_version': tool.group(1)}
+    for row in rows[1:]:
+        match = re.fullmatch(r'\tbuild\tvcs\.revision=([0-9a-f]{40})', row)
+        if match:
+            info['vcs_revision'] = match.group(1)
+        sqlite = re.match(r'\tdep\tmodernc\.org/sqlite\t(v[0-9.]+)\t', row)
+        if sqlite:
+            info['sqlite_module_version'] = sqlite.group(1)
+        if row in ('\tbuild\tvcs.modified=true', '\tbuild\tvcs.modified=false'):
+            info['vcs_modified'] = row.endswith('true')
+    require('vcs_revision' in info and info.get('vcs_modified') is False,
+            'Go server binary must identify a clean source revision')
+    return info
+
+
+def display_argv(args):
+    scrub = {'--signer', '-storepass:file', '-keypass:file', '--ks-pass', '--pwfile', '-keystore', '--ks'}
+    return ['<private fixture reference>' if index and args[index - 1] in scrub else item
+            for index, item in enumerate(args)]
+
+
+def parser():
+    result = argparse.ArgumentParser(description=__doc__)
+    result.add_argument('--prepare-trust', type=Path, metavar='PRIVATE_DIR',
+                        help='prepare a new disposable operator root and signed build trust')
+    result.add_argument('--work-dir', type=Path)
+    result.add_argument('--output', type=Path)
+    result.add_argument('--database', choices=('sqlite', 'postgres'))
+    result.add_argument('--runtime', choices=('native-aot', 'interpreter'))
+    for option in ('trust-dir', 'managed-install', 'selection', 'signer-trust', 'transfer-store',
+                   'server-bin', 'postgres-bin', 'android-sdk', 'java-home', 'gradle-bin'):
+        result.add_argument('--' + option, type=lambda path: Path(path).expanduser().resolve())
+    result.add_argument('--local-scope', type=lambda path: Path(path).expanduser())
+    result.add_argument('--preflight-only', action='store_true',
+                        help='validate the supplied production closure and fixture inputs without running the lifecycle')
+    result.add_argument('--android-build-tools')
+    result.add_argument('--build-artifact-origin',
+                        help='optional WebPKI HTTPS custom warm source instead of the local transfer store')
+    result.add_argument('--official-artifact-origin', help='optional WebPKI HTTPS official-compatible mirror')
+    result.add_argument('--android-image', default='system-images;android-34;google_apis;arm64-v8a')
+    result.add_argument('--boot-timeout', type=int, default=240)
+    result.add_argument('--build-timeout', type=int, default=1800)
+    result.add_argument('--observation-timeout', type=int, default=60)
+    result.add_argument('--offline-window', type=int, default=75)
+    return result
+
+
+def main(argv=None):
+    options = parser()
+    args = options.parse_args(argv)
+    os.umask(0o077)
+    if args.prepare_trust:
+        try:
+            prepare_trust(args.prepare_trust)
+        except (LifecycleError, OSError, provision.ProvisionError, subprocess.TimeoutExpired):
+            print('p4-lifecycle: disposable trust preparation failed', file=sys.stderr)
+            return 2
+        return 0
+    if not all((args.work_dir, args.output, args.database, args.runtime)):
+        options.error('--work-dir, --output, --database and --runtime are required')
+    if min(args.boot_timeout, args.build_timeout, args.observation_timeout) < 1 or args.offline_window < 30:
+        options.error('use positive timeouts and an offline interval of at least 30 seconds')
+    if os.path.lexists(args.output) or not args.output.parent.is_dir():
+        options.error('output must name a new receipt in an existing directory')
+    try:
+        work = fresh_dir(args.work_dir)
+        run = Lifecycle(args, work)
+    except (LifecycleError, OSError):
+        print('p4-lifecycle: could not initialize an empty private work directory', file=sys.stderr)
+        return 2
+    previous_handlers = {}
+
+    def interrupted(_signal, _frame):
+        raise KeyboardInterrupt
+
+    for signum in (signal.SIGINT, signal.SIGTERM):
+        previous_handlers[signum] = signal.signal(signum, interrupted)
+    try:
+        run.event('fixture-start', runtime=args.runtime, database=args.database)
+        run.run()
+    except InputRequired as exc:
+        run.receipt.update(reason=str(exc), status='blocked')
+    except LifecycleError as exc:
+        run.status = 'failed'
+        run.receipt.update(reason=str(exc), failed_stage=run.phase)
+    except KeyboardInterrupt:
+        run.status = 'interrupted'
+    except (OSError, ValueError, KeyError, IndexError, TypeError, http.client.HTTPException,
+            provision.ProvisionError) as exc:
+        # Underlying exception details may carry a process argument, URL or wire bytes.
+        run.status = 'failed'
+        run.receipt.update(reason=type(exc).__name__, failed_stage=run.phase)
+    finally:
+        try:
+            run.cleanup()
+        except (LifecycleError, OSError):
+            run.receipt['cleanup'] = 'failed'
+            run.status = 'failed'
+        else:
+            run.receipt['cleanup'] = 'complete'
+        for signum, previous in previous_handlers.items():
+            signal.signal(signum, previous)
+    run.receipt['status'] = run.status
+    try:
+        with args.output.open('xb') as receipt:
+            receipt.write(wire.canonical_json(run.receipt) + b'\n')
+    except OSError:
+        print('p4-lifecycle: could not write the receipt', file=sys.stderr)
+        return 2
+    print(f'p4-lifecycle: {run.status} ({args.database}, {args.runtime})')
+    return {'passed': 0, 'input-ready': 0, 'blocked': 2, 'interrupted': 130, 'failed': 1}[run.status]
+
+
+if __name__ == '__main__':
+    sys.exit(main())

@@ -1,0 +1,305 @@
+#!/usr/bin/env python3
+"""Build the local Darwin arm64 Android P4 transfer from a frozen checkout."""
+
+import argparse
+import base64
+from pathlib import Path
+import re
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+from xml.etree.ElementTree import ParseError
+import zipfile
+
+import artifact_catalog as catalog
+import artifact_members as members
+import artifact_producer as producer
+from artifact_routes import (BOOTSTRAP_PACKAGES, BOOTSTRAP_SOURCES, CATALOG_V4, ENGINE_PREFIX,
+                             MAVEN_EXTENSIONS, maven_route, safe_https_base, sdk_route, toolchain_base)
+from build_hardened_artifact_inputs import ANDROID, ANDROID_ARCHES, ARCHIVES, Build, ninja
+import install_toolchain as installer
+from inventory_release_binaries import FormatError
+from package_android_maven import package
+import p4_local_scope as local
+import release_trust
+import toolchain_bootstrap_bundles as bundles
+
+
+class LocalBuild(Build):
+    def __init__(self, args, work: Path, transfer: Path):
+        super().__init__(argparse.Namespace(**{**vars(args), 'host': local.HOST, 'output': work / 'producer'}))
+        self.payload = transfer / toolchain_base(self.selection['toolchain_id'])
+        self._build_label = 'p4_' + work.name.removeprefix('p4-build-')
+        self.engine_outputs = []
+        self.sdk_output = self.dart / 'xcodebuild/ReleaseARM64'
+
+    def sdk(self):
+        output_root = self.sdk_output.parent
+        output_root.mkdir(exist_ok=True)
+        if output_root.is_symlink():
+            raise producer.ProducerError('the Dart SDK build root must be a real directory')
+        with producer._destination_lock(output_root / '.p4-local-producer-build.lock'):
+            if os.path.lexists(self.sdk_output):
+                raise producer.ProducerError(f'local provenance needs a fresh SDK output at {self.sdk_output}')
+            super().sdk()
+
+    def configure_engine(self, label, mode, options, *, interpreter, ios=False):
+        target = self._build_label + '_' + label
+        path = self.engine / 'out' / target
+        if path.exists() or path.is_symlink():
+            raise producer.ProducerError(f'expected a fresh GN output at {path}')
+        self.engine_outputs.append(path)
+        return super().configure_engine(target, mode, options, interpreter=interpreter, ios=ios)
+
+    def check_source_inputs(self):
+        for name, path in (('dart', self.dart), ('updater', self.root / 'updater')):
+            if (self.engine / f'flutter/third_party/{name}').resolve(strict=True) != path:
+                raise producer.ProducerError(f'the engine must build from the frozen workspace {name} checkout')
+        deps = (self.root / 'flutter/DEPS').read_text(encoding='utf-8')
+        updater = re.findall(r'"updater_rev":\s*"([0-9a-f]{40})"', deps)
+        if updater != [self.selection['fork']['updater']['revision']]:
+            raise producer.ProducerError('Flutter DEPS must pin the frozen workspace updater')
+
+    def _record_dill(self, route, output):
+        evidence = producer.check_build_args(self.description, route, local.HOST,
+                                             (output / 'args.gn').read_bytes(), selection=self.selection)
+        artifact = self._path(route)
+        artifact.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(output / 'zip_archives' / Path(route).name, artifact)
+        digest, size = catalog._sha256_file(artifact)
+        self.artifacts.append(dict(path=route, host='any', platform='any', sha256=digest, size=size,
+                                   configuration=producer.configuration(route), component_args={local.HOST: evidence},
+                                   component_binaries={}, tooling_proof=None, analyzer_execution=None))
+
+    def native(self):
+        self.sdk()
+        self.patch()
+        options = ('--mac', '--mac-cpu=arm64')
+        debug = self.configure_engine('host', 'debug', options, interpreter=True)
+        ninja(self.engine, debug, ARCHIVES + 'artifacts', ARCHIVES + 'flutter_patched_sdk')
+        suffix = f'{local.HOST}/artifacts.zip'
+        self.copy(debug / 'zip_archives' / suffix, ENGINE_PREFIX + suffix, local.HOST, local.HOST, debug / 'args.gn')
+        self._record_dill(local.PLATFORM_DILLS[0], debug)
+
+        release = self.configure_engine('font', 'release', options, interpreter=True)
+        ninja(self.engine, release, 'flutter/tools/font_subset:font_subset', ARCHIVES + 'flutter_patched_sdk')
+        suffix = f'{local.HOST}/font-subset.zip'
+        self.copy(release / 'zip_archives' / suffix, ENGINE_PREFIX + suffix, local.HOST, local.HOST, release / 'args.gn')
+        self._record_dill(local.PLATFORM_DILLS[1], release)
+
+    def android(self):
+        for arch, module in ANDROID_ARCHES.items():
+            target = 'android-' + arch
+            output = self.configure_engine('android_' + arch, 'release', ('--android', f'--android-cpu={arch}'),
+                                           interpreter=False)
+            ninja(self.engine, output, ANDROID + 'gen_snapshot', ANDROID + 'android_jar')
+            relative = f'{target}-release/darwin-x64.zip'
+            args_gn = output / 'args.gn'
+            self.copy(output / 'zip_archives' / relative, ENGINE_PREFIX + relative, 'any', target, args_gn)
+            include_embedding = arch == 'arm64'
+            package(output, self.payload, self.selection['engine_revision'], module, include_embedding,
+                    toolchain_id=self.selection['toolchain_id'])
+            modules = (module, 'flutter_embedding_release') if include_embedding else (module,)
+            for name in modules:
+                for extension in MAVEN_EXTENSIONS:
+                    self.record(maven_route(name, extension, custom=True), 'any',
+                                'any' if name == 'flutter_embedding_release' else target, args_gn)
+
+    def tool_archives(self, args, work):
+        route = sdk_route(local.HOST)
+        sdk = next(item for item in self.artifacts if item['path'] == route)
+        self.artifacts.extend(bundles.build_archives(
+            self.selection, self.description, private=work / 'bootstrap', payload=self.payload,
+            sdk_host=local.HOST, sdk_source=self._path(route), sdk_sha256=sdk['sha256'],
+            flutter_pubspec_lock=args.flutter_pubspec_lock,
+            flutter_pubspec_lock_sha256=args.flutter_pubspec_lock_sha256,
+            mirrors=bundles._mirrors(args.pub_mirror), local_workspace=self.root))
+
+
+def _verify_signer(build: LocalBuild, args, flutter: bundles.VerifiedRepository):
+    revision = build.selection['fork']['flutter']['revision']
+    trust = flutter.git('show', f'{revision}:bin/internal/shorebird_artifact_trust.json')
+    pins = catalog.strict_loads(trust)
+    if errors := catalog.check_trust_store(pins):
+        raise producer.ProducerError('catalog signer trust: ' + '; '.join(errors))
+    delegation = installer._read(args.release_trust, 32 * 1024)
+    descriptor = build.description['toolchain_security']
+    release = release_trust.verify_bundle(delegation, base64.b64decode(descriptor['release_root'], validate=True),
+        descriptor['min_delegations_version'], at=release_trust.now_text(), production=True, strict_history=True)
+    key_ids = {key['key_id'] for key in pins['keys']}
+    role_ids = {key['key_id'] for role in release.delegations['roles'].values() for key in role}
+    if producer._FIXTURE_KEY_IDS & (key_ids | role_ids | release.chain_root_key_ids):
+        raise producer.ProducerError('a local P4 transfer requires non-fixture production keys')
+    key = catalog.key_id(catalog.load_public_key(args.signing_key))
+    if key not in {row['key_id'] for row in pins['keys'] if row['usage'] == 'production'}:
+        raise producer.ProducerError('the actual signing key is not pinned for production in the frozen Flutter source')
+    release.role_key('artifact-catalog', key, at=release_trust.now_text())
+    return trust, delegation, release, key
+
+
+def _frozen_sources(build: LocalBuild, work: Path):
+    fork = build.selection['fork']
+    git_area = work / 'frozen-sources'
+    home = git_area / 'home'
+    home.mkdir(parents=True)
+    git_env = bundles._git_environment(home)
+    workspace = bundles.VerifiedRepository(git_area / 'workspace.git', fork['workspace']['repository'], git_env)
+    workspace_revision = fork['workspace']['revision']
+    workspace.fetch(workspace_revision, local_transport=build.root)
+    pinned = workspace.submodules(workspace_revision)
+    yield workspace, workspace_revision, build.root
+    for key, name in (('flutter', 'flutter'), ('shorebird_cli', 'shorebird'), ('dart_sdk', 'dart-sdk'),
+                      ('updater', 'updater'), ('shorebird_server', 'shorebird-server')):
+        if key not in fork:
+            continue
+        pin = fork[key]
+        revision = pin['revision']
+        if (pinned.get(name) != pin['repository'] or list(workspace.tree(workspace_revision, name, recursive=False))
+                != [bundles.TreeEntry('160000', revision, name)]):
+            raise producer.ProducerError(f'{name}: frozen checkout disagrees with the verified workspace gitlink')
+        repository = bundles.VerifiedRepository(git_area / f'{name}.git', pin['repository'], git_env)
+        checkout = build.root / name
+        repository.fetch(revision, local_transport=checkout)
+        yield repository, revision, checkout
+
+
+def _measure_catalog(build: LocalBuild, args, work: Path, flutter_lock: bytes) -> dict:
+    measured = {item['path']: item for item in build.artifacts}
+    if measured.keys() != local.CUSTOM.keys() or len(measured) != len(build.artifacts):
+        raise producer.ProducerError('local P4 build did not produce the exact route closure')
+    artifacts = []
+    indexes = {}
+    for route, item in measured.items():
+        artifact = producer._read_object(build.payload, producer.relative_path(item, build.selection))
+        if catalog._sha256_file(artifact) != (item['sha256'], item['size']):
+            raise producer.ProducerError(f'{route}: built artifact changed after measurement')
+        index = None
+        if route.endswith('.zip'):
+            files = producer._checked_members(artifact, route, item['host'])
+            if route in (BOOTSTRAP_SOURCES, BOOTSTRAP_PACKAGES):
+                indexes[route] = files
+            data = members.render(files)
+            index = {'sha256': local.sha256(data), 'size': len(data)}
+            producer._write_object(build.payload / f'members/{index["sha256"]}.tsv', data)
+            if route in local.SNAPSHOTTERS:
+                with zipfile.ZipFile(artifact) as archive:
+                    producer._verify_darwin_executable(archive.read('gen_snapshot'), route, 'any')
+        artifacts.append(producer._entry(item, build.selection['engine_revision'], index))
+    producer._check_tooling_closure(measured, indexes, flutter_lock, None, fixture=False)
+    producer._check_maven(build.payload, build.selection)
+    artifacts.extend(producer._measure_official_companions(work / 'official', build.selection, args.official_base_url,
+                                                          routes=local.OFFICIAL))
+    result = catalog.build_v4_catalog(build.selection, args.artifact_origin, args.official_base_url, artifacts)
+    local.validate_catalog(result)
+    return result
+
+
+def produce(args) -> Path:
+    local.require_host(local.HOST)
+    args.workspace_root = catalog.ROOT.resolve()
+    args.profile = 'hardened'
+    args.diversification_profile = None
+    output = args.output.parent.resolve(strict=True) / args.output.name
+    if output.is_relative_to(args.workspace_root) or output.exists() or output.is_symlink():
+        raise producer.ProducerError('choose a new private transfer directory outside the frozen workspace')
+    if not all(safe_https_base(url) for url in (args.artifact_origin, args.official_base_url)):
+        raise producer.ProducerError('both selected artifact origins must be canonical HTTPS bases')
+    installer._protect_parent(output.parent, verify_windows_acl=False)
+    flutter_lock = producer._pinned_flutter_pubspec_lock(args.flutter_pubspec_lock, args.flutter_pubspec_lock_sha256)
+    versions = catalog.strict_loads(installer._read(args.flutter_version_metadata, 32 * 1024))
+    with tempfile.TemporaryDirectory(prefix='p4-build-', dir=output.parent) as temporary:
+        work = Path(temporary)
+        installer._protect_private_stage(work)
+        stage = work / 'output'
+        stage.mkdir(mode=0o700)
+        build = LocalBuild(args, work, stage / 'store')
+        build.check_source_inputs()
+        if build.sdk_output.exists() or build.sdk_output.is_symlink():
+            raise producer.ProducerError(f'local provenance needs a fresh SDK output at {build.sdk_output}')
+        sources = list(_frozen_sources(build, work))
+        flutter = next(repository for repository, _, checkout in sources if checkout == build.root / 'flutter')
+        trust, delegation, release, key = _verify_signer(build, args, flutter)
+        selection = {field: build.selection[field] for field in (
+            'toolchain_id', 'security_profile', 'diversification_profile_id', 'engine_revision',
+            'upstream_engine_revision', 'dart_sdk_revision', 'min_delegations_version')}
+        selection.update(catalog_sha256='0' * 64, flutter_revision=build.selection['fork']['flutter']['revision'],
+                         cli_revision=build.selection['fork']['shorebird_cli']['revision'],
+                         release_root=build.description['toolchain_security']['release_root'],
+                         flutter_version_metadata=versions)
+        installer.parse_selection(catalog.canonical_json(selection))
+
+        for repository, revision, checkout in sources:
+            repository.check_worktree(revision, checkout)
+        build.native()
+        build.android()
+        build.tool_archives(args, work)
+        if producer._production_selection(args)[0] != build.selection:
+            raise producer.ProducerError('frozen source pins changed during the local P4 build')
+        build.check_source_inputs()
+        for repository, revision, checkout in sources:
+            repository.check_worktree(revision, checkout)
+        selected_catalog = _measure_catalog(build, args, work, flutter_lock)
+        data = catalog.canonical_json(selected_catalog)
+        selection['catalog_sha256'] = local.sha256(data)
+        record = local.make_record(build.selection, build.artifacts)
+        scope = local.create_scope(selection, trust, delegation, record)
+        local.validate_record(record, selection, selected_catalog, scope)
+        signature = catalog.canonical_json(catalog.sign_catalog(data, args.signing_key, backend='openssl'))
+        verified, _ = catalog.verify_catalog(data, signature, catalog.strict_loads(trust), profile='hardened',
+            engine_revision=selection['engine_revision'], release_trust=release, toolchain_id=selection['toolchain_id'],
+            upstream_engine_revision=selection['upstream_engine_revision'], catalog_sha256=selection['catalog_sha256'])
+        producer._write_object(build.payload / local.RECORD_FILE, record)
+        installer._local_transfer(installer.Store(stage / 'store', None, selection, offline=True, loopback=False),
+                                  work, verified, selection, scope)
+        producer._write_object(build.payload / CATALOG_V4, data)
+        producer._write_object(build.payload / (CATALOG_V4 + '.sig'), signature)
+        for name, content in (
+            ('installer-selection.json', catalog.canonical_json(selection)),
+            ('local-scope.json', catalog.canonical_json(scope)),
+            ('signer-trust.json', trust), ('release-trust.json', delegation),
+            ('operator-receipt.json', catalog.canonical_json({
+                'schema': 'open-shorebird.p4-local-producer-receipt', 'contract_version': 1,
+                'scope_sha256': local.sha256(catalog.canonical_json(scope)), 'scope': scope,
+                'catalog_signer_key_id': key, 'build': build.selection,
+                'gn_outputs': list(map(str, (build.sdk_output, *build.engine_outputs))),
+                'operator_provisioned_inputs': [
+                    'dart-sdk/build/config/gclient_args.gni', 'synced gclient and CIPD dependencies',
+                    'host build tools and SDKs',
+                ],
+            })),
+        ):
+            producer._write_object(stage / name, content)
+        with producer._destination_lock(output.with_name(f'.{output.name}.local-producer.lock')):
+            if os.path.lexists(output):
+                raise producer.ProducerError(f'local P4 output already exists: {output}')
+            stage.rename(output)
+    return output
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--release-root')
+    parser.add_argument('--release-pins')
+    parser.add_argument('--min-delegations-version', type=int, default=0)
+    parser.add_argument('--upstream-engine-revision', required=True)
+    parser.add_argument('--artifact-origin', required=True)
+    parser.add_argument('--official-base-url', default='https://storage.googleapis.com')
+    parser.add_argument('--flutter-pubspec-lock', required=True, type=Path)
+    parser.add_argument('--flutter-pubspec-lock-sha256', required=True)
+    parser.add_argument('--flutter-version-metadata', required=True, type=Path)
+    parser.add_argument('--release-trust', required=True, type=Path)
+    parser.add_argument('--signing-key', required=True, type=Path)
+    parser.add_argument('--pub-mirror', action='append', nargs=2, default=[], metavar=('REPOSITORY', 'MIRROR'))
+    parser.add_argument('--output', required=True, type=Path)
+    args = parser.parse_args(argv)
+    try:
+        print(produce(args))
+    except (OSError, ValueError, KeyError, subprocess.SubprocessError, zipfile.BadZipFile,
+            producer.ht.ToolchainError, FormatError, ParseError) as error:
+        parser.exit(2, f'Local P4 producer: {error}\n')
+
+
+if __name__ == '__main__':
+    main()

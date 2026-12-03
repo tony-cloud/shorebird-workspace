@@ -585,7 +585,8 @@ def _check_tooling_closure(entries: dict[str, dict], indexes: dict[str, dict],
         _paths(source_files, package_files)
 
 
-def _measure_official_companions(directory: Path, selection: dict, base: str) -> list[dict]:
+def _measure_official_companions(directory: Path, selection: dict, base: str, *,
+                                 routes: tuple[str, ...] = OFFICIAL_COMPANIONS) -> list[dict]:
     """Fetch official members of shared install directories at the selected upstream revision."""
     base = base.rstrip('/')
     if not safe_https_base(base):
@@ -595,7 +596,7 @@ def _measure_official_companions(directory: Path, selection: dict, base: str) ->
     upstream = selection['upstream_engine_revision']
     result = []
     maximum = 1024 * 1024 * 1024
-    for index, route in enumerate(OFFICIAL_COMPANIONS):
+    for index, route in enumerate(routes):
         relative = materialize_route(route, upstream, selection['toolchain_id'])
         request = urllib.request.Request(f'{base}/{relative}', headers={'Accept-Encoding': 'identity'})
         output = directory / f'{index}.zip'

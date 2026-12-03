@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import datetime as dt
 import fcntl
 import hashlib
 import json
@@ -15,6 +16,7 @@ import tempfile
 import time
 
 import artifact_catalog as ac
+import first_party_tls as tls
 import provision_release_keys as provision
 import release_trust as rt
 import selection_v3 as v
@@ -131,7 +133,13 @@ def verify_files(evidence, release, target, verifier, pin, now, *, production, m
         _check_file(primary, target['primary'])
         if supplement is not None:
             _check_file(supplement, target['supplement'])
-        return v.verify_package_yaml(yaml_bytes, pin, release, target, now, production=production, minimum=minimum)
+        proof = v.verify_package_yaml(yaml_bytes, pin, release, target, now, production=production, minimum=minimum)
+        config, _, _ = yaml_bytes.rpartition(b'shorebird_build_manifest: ')
+        try:
+            tls.validate_compiled_policy(config, v._compiled_yaml(config), v.EPOCH + dt.timedelta(seconds=now))
+        except tls.TLSConfigurationError as error:
+            raise v.WireError('malformed', f'first-party TLS policy: {error}') from None
+        return proof
 
 
 def authority_payload(spec, trust, history, revoked, generation):

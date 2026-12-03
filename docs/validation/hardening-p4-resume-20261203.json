@@ -1,0 +1,502 @@
+{
+  "date": "2026-12-03",
+  "record": "P4 resumption checkpoint",
+  "status": "incomplete",
+  "p4_status": "open",
+  "contract": "docs/HARDENING_IMPLEMENTATION_CONTRACT.md#p4-separate-selection-executable-approval-and-key-provisioning",
+  "design": "docs/HARDENING_P4_IMPLEMENTATION.md",
+  "checkpoint": "docs/HARDENING_RESUME_20261203.md",
+  "phase_status_under_december_contract": {
+    "p0": "passed_local_gate",
+    "p1": "passed_local_gate",
+    "p2": "passed_local_gate",
+    "p3": "passed_local_gate",
+    "p4_wire": "passed_local_gate",
+    "p4": "incomplete",
+    "p5": "not_started",
+    "p6": "not_started"
+  },
+  "retained_records": [
+    "docs/HARDENING_PAUSE_20261202.md",
+    "docs/validation/hardening-p1-20261202.json",
+    "docs/validation/hardening-p2-20261202.json",
+    "docs/validation/hardening-p3-20261202.json",
+    "docs/validation/hardening-p4-wire-20261203.json"
+  ],
+  "source_at_checkpoint": {
+    "workspace": {
+      "head": "c87020da6f3a102bc7813192dbfcd7fbedfb7a2d",
+      "wire_source": "4ee2695a3b665e65082c6fdc71cc7adc2d307628",
+      "dirty": true
+    },
+    "dart-sdk": {
+      "workspace_pin": "839054e060cdeb1b5ece11d10be9a1f1dfa2c105",
+      "head": "839054e060cdeb1b5ece11d10be9a1f1dfa2c105",
+      "dirty": true
+    },
+    "depot_tools": {
+      "workspace_pin": "e154c8eda5e63cbe85a765ae9d06e2b7af05139e",
+      "head": "e154c8eda5e63cbe85a765ae9d06e2b7af05139e",
+      "dirty": false
+    },
+    "flutter": {
+      "workspace_pin": "fda41a25a6aa871774fb43b2ab0a132a226bb8fd",
+      "head": "fda41a25a6aa871774fb43b2ab0a132a226bb8fd",
+      "dirty": true
+    },
+    "shorebird": {
+      "workspace_pin": "c7f8dc5964b0550737d1c332d5254318f209dc40",
+      "head": "c7f8dc5964b0550737d1c332d5254318f209dc40",
+      "dirty": true
+    },
+    "shorebird-server": {
+      "workspace_pin": "7b6187b2a8bbf241bdbe63a6dd6c22494b0b23fe",
+      "head": "351b69194aee8abb3a3087966d4d08d62d99beb1",
+      "dirty": true
+    },
+    "updater": {
+      "workspace_pin": "0322c538c27e690f77d707f788d6e0d85330671c",
+      "head": "172b276a3966c13c05e0b4170a2ba7d167662772",
+      "dirty": true
+    }
+  },
+  "milestone_commits": {
+    "workspace_parent": "c87020da6f3a102bc7813192dbfcd7fbedfb7a2d",
+    "workspace_gitlinks": {
+      "dart-sdk": "b92ddc2879809ef39957e0427f355391098bd4e1",
+      "depot_tools": "e154c8eda5e63cbe85a765ae9d06e2b7af05139e",
+      "flutter": "8066167016071373923e0b0ccc23f08c1f49dfc9",
+      "shorebird": "08efe792cda8b51da49147d26a5fc3136371b374",
+      "shorebird-server": "aec02fc28772413a1e2fef355ca8f2641ee3fd9f",
+      "updater": "3c748a8d6b61c851577426a60b90e85004446c8e"
+    },
+    "dependency_pins": {
+      "flutter/DEPS": {
+        "dart_sdk_revision": "b92ddc2879809ef39957e0427f355391098bd4e1",
+        "updater_rev": "3c748a8d6b61c851577426a60b90e85004446c8e"
+      },
+      "flutter/bin/internal/shorebird_dart_sdk.pins": {
+        "dart_sdk_revision": "b92ddc2879809ef39957e0427f355391098bd4e1",
+        "state": "unpublished"
+      },
+      "shorebird/bin/internal/flutter.version": "8066167016071373923e0b0ccc23f08c1f49dfc9"
+    }
+  },
+  "validation": {
+    "workspace_reference_and_tls": {
+      "evidence_class": "Python reference and TLS fixture tests",
+      "environment": "Python 3.12.11 in /private/tmp/p4-component-python-venv, cryptography 51.0.0, jsonschema 4.26.0, PyYAML 6.0.4",
+      "checks": [
+        {
+          "command": "/private/tmp/p4-component-python-venv/bin/python scripts/test_release_trust.py -v",
+          "passed": 13,
+          "skipped": 0,
+          "exit_code": 0,
+          "log": "/private/tmp/p4-component-test-release-trust.log"
+        },
+        {
+          "command": "/private/tmp/p4-component-python-venv/bin/python scripts/test_hardening_contracts.py -v",
+          "passed": 28,
+          "skipped": 1,
+          "skip_reason": "The optional comparison skipped because jsonschema was unavailable to this test process.",
+          "exit_code": 0,
+          "log": "/private/tmp/p4-component-test-hardening-contracts.log"
+        },
+        {
+          "command": "/private/tmp/p4-component-python-venv/bin/python scripts/test_selection_v3.py -v",
+          "passed": 11,
+          "skipped": 0,
+          "exit_code": 0,
+          "log": "/private/tmp/p4-component-test-selection-v3.log"
+        },
+        {
+          "command": "/private/tmp/p4-component-python-venv/bin/python scripts/test_first_party_tls.py -v",
+          "passed": 4,
+          "skipped": 0,
+          "exit_code": 0,
+          "log": "/private/tmp/p4-component-test-first-party-tls.log"
+        }
+      ],
+      "corpus_comparisons": [
+        {
+          "path": "testdata/selection-v3",
+          "generator": "/private/tmp/p4-component-python-venv/bin/python scripts/selection_v3_fixtures.py --output-dir /private/tmp/p4-component-python-audit.U9YoPI/selection-v3",
+          "comparison": "diff -qr testdata/selection-v3 /private/tmp/p4-component-python-audit.U9YoPI/selection-v3",
+          "result": "temporary regeneration matched every corpus byte",
+          "generator_log": "/private/tmp/p4-component-generate-selection-v3.log",
+          "log": "/private/tmp/p4-component-diff-selection-v3.log"
+        },
+        {
+          "path": "testdata/first-party-tls",
+          "generator": "/private/tmp/p4-component-python-venv/bin/python scripts/first_party_tls_fixtures.py --output /private/tmp/p4-component-python-audit.U9YoPI/first-party-tls",
+          "comparison": "diff -qr testdata/first-party-tls /private/tmp/p4-component-python-audit.U9YoPI/first-party-tls",
+          "result": "temporary regeneration plus the static README matched every corpus byte",
+          "generator_log": "/private/tmp/p4-component-generate-first-party-tls.log",
+          "log": "/private/tmp/p4-component-diff-first-party-tls.log"
+        }
+      ]
+    },
+    "consumer_corpus_parity": {
+      "evidence_class": "read-only manifest, size and SHA-256 comparison against the workspace corpus",
+      "selection_v3": {
+        "manifest_sha256": "4fbc1c781bd5b6ec3fe81d1f56efe14e36b3908fae13c4313ece968a330ca634",
+        "files_per_full_mirror": 259,
+        "full_mirrors": [
+          "shorebird-server/testdata/selection-v3",
+          "updater/library/testdata/selection-v3",
+          "shorebird/packages/shorebird_code_push_protocol/test/fixtures/selection-v3",
+          "flutter/packages/flutter_tools/test/general.shard/shorebird/fixtures/selection-v3"
+        ],
+        "result": "All full mirrors have the same manifest and listed file bytes and sizes, with no missing, changed or extra files. CLI uses the protocol fixtures."
+      },
+      "first_party_tls": {
+        "manifest_sha256": "2ba26538b3675cca7fa83b71b8cd0b482e96732b94b3865119f894d5648c89d0",
+        "files_per_full_mirror": 104,
+        "full_mirrors": [
+          "shorebird-server/testdata/first-party-tls",
+          "updater/library/testdata/first-party-tls"
+        ],
+        "dart_mirrors": [
+          "flutter/packages/flutter_tools/test/general.shard/shorebird/fixtures/first-party-tls",
+          "shorebird/packages/shorebird_cli/test/src/selection_v3/fixtures/first-party-tls"
+        ],
+        "matched_files_per_dart_mirror": 59,
+        "result": "Go and Rust match all 104 files. Flutter tools and CLI retain the full manifest and all 59 matching CA-value and YAML fixtures their tests consume. The 45 certificate fixtures absent from those partial mirrors are outside their Dart test coverage."
+      }
+    },
+    "updater": {
+      "evidence_class": "full Rust component test suite",
+      "cwd": "updater",
+      "source_head": "172b276a3966c13c05e0b4170a2ba7d167662772",
+      "tracked_diff_sha256": "e6b46606d2bc15d6c293c4b7ffdd9c0f38c8e4274cce83cabbbf3e94b001d2dc",
+      "command": "CARGO_HOME=/private/tmp/p4-cached-grant-cargo-home CARGO_TARGET_DIR=/private/tmp/p4-cached-grant-updater-target rustup run 1.100.1 cargo test -p updater --locked -- --test-threads=1",
+      "passed": 535,
+      "failed": 0,
+      "ignored": 1,
+      "exit_code": 0,
+      "log": "/private/tmp/p4-component-updater-full-final.log"
+    },
+    "server": {
+      "evidence_class": "full Go suite with production handlers and real SQLite and PostgreSQL integration tests",
+      "cwd": "shorebird-server",
+      "source_head": "351b69194aee8abb3a3087966d4d08d62d99beb1",
+      "tracked_diff_sha256": "d25805d23fd1d7e580f5594411f60ae8bd5b8ac3933ca3c3834fcf60ee449985",
+      "untracked_source_sha256": {
+        "internal/api/handlers/v3_admission_test.go": "978481dc2e733790bed1d2f10534d413164588bc218157b034505444154890ce",
+        "internal/api/handlers/v3_operator_test.go": "05fa192de302b096e7be76f5f9a6c0511806893e4531f78c9bfa91bc6b9daa79"
+      },
+      "environment": "Go 1.26.10, fresh disposable PostgreSQL 15.14, SHOREBIRD_TEST_POSTGRES_DSN supplied privately",
+      "command": "SHOREBIRD_REQUIRE_POSTGRES=1 go test -count=1 -json ./...",
+      "passed_test_actions": 619,
+      "failed_test_actions": 0,
+      "skipped_test_actions": 0,
+      "packages_without_test_files": 7,
+      "covered": [
+        "SQLite and PostgreSQL migrations",
+        "release_admission",
+        "upload_retry",
+        "native",
+        "interpreter",
+        "operator rollback and rollforward"
+      ],
+      "exit_code": 0,
+      "log": "/private/tmp/p4-component-server-full-postgres-final.jsonl",
+      "cleanup": "The disposable DB and server were stopped and credentials and DB files removed.",
+      "logs_directory": "/private/tmp/shorebird-p4-component-pg.ENJI7L"
+    },
+    "dart_operator": {
+      "evidence_class": "focused Dart CLI and client tests, analysis and formatting",
+      "source_head": "c7f8dc5964b0550737d1c332d5254318f209dc40",
+      "source_state": "uncommitted operator implementation at the time of the check",
+      "checks": [
+        {
+          "cwd": "shorebird/packages/shorebird_cli",
+          "command": "dart test test/src/commands/patches",
+          "passed": 111,
+          "exit_code": 0,
+          "log": "/private/tmp/p4-dart-cli-patches-tests-final.log"
+        },
+        {
+          "cwd": "shorebird/packages/shorebird_code_push_client",
+          "command": "dart test test/src/selection_v3_api_test.dart",
+          "passed": 4,
+          "exit_code": 0,
+          "log": "/private/tmp/p4-dart-code-push-client-selection-v3-test-final.log"
+        }
+      ],
+      "analysis_and_format_logs": [
+        "/private/tmp/p4-dart-cli-analyze-final.log",
+        "/private/tmp/p4-dart-client-analyze-final.log",
+        "/private/tmp/p4-dart-format-final.log"
+      ]
+    },
+    "dart_product_suites": {
+      "evidence_class": "Dart package tests and Flutter tools source tests",
+      "environment": {
+        "dart": "/Volumes/TonyCL6APFS/git/shorebird-workspace/flutter/bin/cache/dart-sdk/bin/dart",
+        "sdk_version": "3.14.0-edge.89615fb4377fe0fbb2f2cee972566995fb5f51d8",
+        "pub_cache": "/private/tmp/shorebird-hardening-20261203/p4-flutter-first-party-tls-gate/pub-cache"
+      },
+      "shorebird_source_head": "c7f8dc5964b0550737d1c332d5254318f209dc40",
+      "shorebird_dirty_input_manifest": "/private/tmp/p4-component-dart-inputs-final.sha256",
+      "shorebird_dirty_input_manifest_sha256": "af42f05f50b10681ad55f3287df1d4e69aeb8c6b5e656fafc80e0f822dd7d326",
+      "shorebird_pubspec_lock_sha256": "98b74373b1bb192c5bf89ba2d4178565345805384a86d2c23b987fdef3d9ded4",
+      "checks": [
+        {
+          "cwd": "shorebird/packages/shorebird_code_push_protocol",
+          "command": "dart test",
+          "passed": 704,
+          "skipped": 0,
+          "exit_code": 0,
+          "log": "/private/tmp/p4-component-protocol-full-final.log"
+        },
+        {
+          "cwd": "shorebird/packages/shorebird_code_push_client",
+          "command": "dart test",
+          "passed": 256,
+          "skipped": 1,
+          "skip_reason": "The version-update suite runs only for a pull request.",
+          "exit_code": 0,
+          "log": "/private/tmp/p4-component-client-full-final.log"
+        },
+        {
+          "cwd": "shorebird/packages/shorebird_cli",
+          "command_prefix": "dart test",
+          "suite_scope": "Security, release, patch, login, logout, OAuth and auth tests, plus v3 Apple package, offline archive, publication journal, publisher evidence, service trust, release publication and dispatch, patch rollback state, set-track, publication HTTP client, native archive, YAML config, iOS bytecode and environment tests.",
+          "passed": 968,
+          "skipped": 0,
+          "exit_code": 0,
+          "log": "/private/tmp/p4-component-cli-defined-final.log"
+        },
+        {
+          "cwd": "flutter/packages/flutter_tools",
+          "command": "PUB_CACHE=/private/tmp/shorebird-hardening-20261203/p4-flutter-first-party-tls-gate/pub-cache FLUTTER_ROOT=/Volumes/TonyCL6APFS/git/shorebird-workspace/flutter ../../bin/cache/dart-sdk/bin/dart test --concurrency 1 --reporter expanded test/general.shard/shorebird",
+          "source_head": "fda41a25a6aa871774fb43b2ab0a132a226bb8fd",
+          "input_manifest": "/private/tmp/p4-component-flutter-inputs-after.sha256",
+          "input_manifest_sha256": "9cb87272d36ff190b52036f4261046e341b568caabeae4912bee477f6befb180",
+          "passed": 365,
+          "skipped": 1,
+          "skip_reason": "Opt-in SHOREBIRD_AOT_LINK_E2E host test.",
+          "exit_code": 0,
+          "entry_point": "The Flutter wrapper stopped at the missing signed custom artifact catalog before test dispatch. The cached Dart SDK ran the Flutter tools source suite directly.",
+          "log": "/private/tmp/p4-component-flutter-shorebird-tests-final.log"
+        }
+      ],
+      "coverage_overlap": "These results overlap the focused Dart suites. The final source check for the later CLI managed-pin change is in local_producer_and_installer.cli."
+    },
+    "dart_vm": {
+      "evidence_class": "native VM compilation and two targeted host unit tests",
+      "cwd": "dart-sdk",
+      "source_head": "839054e060cdeb1b5ece11d10be9a1f1dfa2c105",
+      "tracked_diff_sha256": "ff069ccfa406f43294b6d8c7d25da283e5257312addc6dbee83dacb271a076d4",
+      "environment": "Clang 23, Python 3.15.1, Ninja 1.13, macOS 14 CLT SDK, P4 and interpreter VM features enabled",
+      "build_command": "buildtools/ninja/ninja -C xcodebuild/ReleaseARM64 run_vm_tests",
+      "binary": "dart-sdk/xcodebuild/ReleaseARM64/run_vm_tests",
+      "passed": 2,
+      "test_commands": [
+        "xcodebuild/ReleaseARM64/run_vm_tests DartAPI_AotPatchingConfiguration",
+        "xcodebuild/ReleaseARM64/run_vm_tests DartAPI_AotPatchingP4Envelope"
+      ],
+      "logs_directory": "/private/tmp/shorebird-hardening-20261203/p4-dart-vm-source-gate"
+    },
+    "macos_engine": {
+      "evidence_class": "compiled macOS arm64 engine and local hardened admission and provider unit tests",
+      "cwd": "flutter/engine/src",
+      "source_head": "fda41a25a6aa871774fb43b2ab0a132a226bb8fd",
+      "source_hash_manifest": "/private/tmp/shorebird-hardening-20261203/p4-engine-provider-current/source-final.sha256",
+      "updater_source_head": "172b276a3966c13c05e0b4170a2ba7d167662772",
+      "updater_dirty_source_hash_manifest": "/private/tmp/shorebird-hardening-20261203/p4-engine-provider-current/updater-dirty-source-sha256.txt",
+      "updater_build": "Cargo rebuilt the aarch64-apple-darwin release static library with shorebird_engine_static from the workspace updater symlink.",
+      "environment": "Hardened macOS arm64 Release, shorebird_use_interpreter=false, shorebird_security_development_exceptions=true",
+      "build_environment": {
+        "VPYTHON_BYPASS": "manually managed python not supported by chrome operations",
+        "TOOLCHAINS": "Metal",
+        "COMPILER_PATH": "/private/tmp/shorebird-hardening-20261202/p3-installed-lld-check/bin",
+        "TMPDIR": "/Volumes/TonyCL6APFS/git/shorebird-workspace/flutter/engine/src/out/macos_release_arm64_p3_native_host_20261202/tmp",
+        "CARGO_HOME": "/Volumes/TonyCL6APFS/git/shorebird-workspace/flutter/engine/src/out/macos_release_arm64_p3_native_host_20261202/cargo_home",
+        "PATH_prefix": "/private/tmp/shorebird-hardening-20261202/p3-metal-selection:/Volumes/TonyCL6APFS/git/shorebird-workspace/depot_tools"
+      },
+      "build_command": "/Volumes/TonyCL6APFS/git/shorebird-workspace/depot_tools/ninja -C out/macos_release_arm64_p3_native_host_20261202 shorebird_unittests",
+      "test_command": "./out/macos_release_arm64_p3_native_host_20261202/shorebird_unittests --gtest_output=xml:/private/tmp/shorebird-hardening-20261203/p4-engine-provider-current/shorebird_unittests.xml",
+      "binary": "flutter/engine/src/out/macos_release_arm64_p3_native_host_20261202/shorebird_unittests",
+      "binary_sha256": "68c77c7c944d59c064b82b814cf56c7ea41bf8969ca505abb390c81b9ceb8618",
+      "passed": 184,
+      "suites": 21,
+      "failed": 0,
+      "errors": 0,
+      "skipped": 0,
+      "exit_code": 0,
+      "build_log": "/private/tmp/shorebird-hardening-20261203/p4-engine-provider-current/ninja-shorebird-unittests-retry.log",
+      "test_log": "/private/tmp/shorebird-hardening-20261203/p4-engine-provider-current/shorebird_unittests.log",
+      "test_xml": "/private/tmp/shorebird-hardening-20261203/p4-engine-provider-current/shorebird_unittests.xml",
+      "build_retry": "The initial attempt lacked vpython3 on PATH. The retry added depot_tools to PATH."
+    },
+    "platform_provider_source": {
+      "evidence_class": "syntax, JVM and synthetic export checks",
+      "compile_checks": [
+        "macOS and Android updater.cc",
+        "macOS and iOS Apple provider Objective-C++",
+        "common provider and Android JNI"
+      ],
+      "java_compile_exit_code": 0,
+      "java_tests_passed": 1,
+      "export_source_consistency": "passed",
+      "synthetic_exports_passed": 1,
+      "synthetic_exports_expected_negatives_passed": 6,
+      "logs_directories": [
+        "/private/tmp/shorebird-hardening-20261203/p4-engine-provider-current",
+        "/private/tmp/shorebird-hardening-20261203/p4-engine-source-gate-full"
+      ]
+    },
+    "lifecycle_harness": {
+      "evidence_class": "Python harness unit tests and sample application formatting",
+      "environment": "Python 3.15.1 and Dart 3.13.5",
+      "earlier_run": {
+        "passed": 17,
+        "log": "/private/tmp/p4_harness_final_20261203/lifecycle.log"
+      },
+      "checks": [
+        {
+          "command": "PYTHONPYCACHEPREFIX=/private/tmp/p4_harness_final_rerun_20261203/pycache python3 scripts/test_p4_lifecycle.py -v",
+          "passed": 18,
+          "exit_code": 0,
+          "log": "/private/tmp/p4_harness_final_rerun_20261203/lifecycle.log"
+        },
+        {
+          "command": "/Users/tonylu/git/flutter/bin/cache/dart-sdk/bin/dart format --output=none --set-exit-if-changed testapps/p4_live/lib/main.dart",
+          "exit_code": 0,
+          "log": "/private/tmp/p4_harness_final_rerun_20261203/dart-format.log"
+        }
+      ],
+      "milestone_run": {
+        "evidence_class": "Python harness unit tests with temporary fixtures",
+        "environment": "Python 3.15.1",
+        "command": "PYTHONPYCACHEPREFIX=/private/tmp/p4-lifecycle-rerun.ZjRm5G/pycache python3 scripts/test_p4_lifecycle.py -v",
+        "started_at_utc": "2026-12-03T15:51:04Z",
+        "finished_at_utc": "2026-12-03T15:51:05Z",
+        "passed": 18,
+        "failed": 0,
+        "skipped": 0,
+        "exit_code": 0,
+        "source_sha256": {
+          "scripts/p4_lifecycle.py": "0acdc19dd1e79431754e4aa4d502f5ceccddbfa2b08d715e1bcce6c7a6f71aeb",
+          "scripts/test_p4_lifecycle.py": "c60803223796cb5dd7a194cc842605431f3ec255871edde4912297c08e947dfa"
+        },
+        "source_mtime_utc": {
+          "scripts/p4_lifecycle.py": "2026-12-03T07:34:04.776321864Z",
+          "scripts/test_p4_lifecycle.py": "2026-12-03T07:33:07.100134092Z"
+        },
+        "source_stable_during_run": true,
+        "redacted_log": "/private/tmp/p4-lifecycle-rerun.ZjRm5G/p4-lifecycle-redacted.log",
+        "run_metadata": "/private/tmp/p4-lifecycle-rerun.ZjRm5G/run-metadata.txt"
+      }
+    },
+    "local_producer_and_installer": {
+      "evidence_class": "focused producer scope, catalog and managed installer fixtures",
+      "flutter_tools": {
+        "cwd": "flutter/packages/flutter_tools",
+        "command": "PUB_CACHE=/private/tmp/shorebird-hardening-20261203/p4-flutter-first-party-tls-gate/pub-cache dart test --concurrency 1 --reporter expanded test/general.shard/shorebird/shorebird_artifact_pins_test.dart test/general.shard/shorebird/shorebird_artifact_catalog_test.dart",
+        "passed": 43,
+        "exit_code": 0,
+        "log": "/private/tmp/p4-local-scope-dart-tests-final.log",
+        "analysis": "dart analyze --fatal-infos passed for the two changed Flutter files and the new pins test.",
+        "analysis_log": "/private/tmp/p4-local-scope-analyze-final.log"
+      },
+      "python_scope_producer_and_bundles": {
+        "environment": "Python 3.15.1 with PyYAML 6.0.4 from temporary dependencies",
+        "command": "PYTHONPATH=/private/tmp/p4-python-deps:scripts python3 -m unittest test_p4_local_scope test_artifact_producer test_toolchain_bootstrap_bundles -v",
+        "passed": 45,
+        "skipped": 1,
+        "skip_reason": "Optional real-Dart Darwin sandbox test.",
+        "exit_code": 0,
+        "log": "/private/tmp/p4-local-scope-python-checkpoint-final.log",
+        "final_lock_race_regression_log": "/private/tmp/p4-local-scope-lock-guard-reviewer-rerun.log"
+      },
+      "managed_installer_fixture_suite": {
+        "command": "scripts/test_p2_dart_sdk_bootstrap.sh /private/tmp/p4-local-producer-checks-dec03/fixtures -v",
+        "passed": 12,
+        "skipped": 2,
+        "skip_reason": "Optional Darwin sandbox tests.",
+        "exit_code": 0,
+        "log": "/private/tmp/p4-local-scope-installer-latest.log"
+      },
+      "bootstrap_fixtures": "Bash and Perl validated a protected synthetic Darwin arm64 SDK with the local v3 lock in test_native_launcher_checks_protected_local_scope_before_dispatch.",
+      "cli": {
+        "cwd": "shorebird/packages/shorebird_cli",
+        "environment": "Cached external Dart 3.13.5",
+        "command": "dart test test/src/managed_artifact_pins_test.dart test/src/shorebird_env_test.dart",
+        "passed": 119,
+        "exit_code": 0,
+        "log": "/private/tmp/shorebird-hardening-20261203/p4-local-sdk-lock-cli-check/tests.log",
+        "analysis_log": "/private/tmp/shorebird-hardening-20261203/p4-local-sdk-lock-cli-check/analyze.log"
+      }
+    },
+    "stock_server_readiness": {
+      "evidence_class": "actual stock Go server startup and verified local TLS authenticated app/bootstrap probes",
+      "source_head": "351b69194aee8abb3a3087966d4d08d62d99beb1",
+      "source_state": "Baseline built before the final resumed server repairs. Rebuild the stock server after the final source freeze for lifecycle evidence.",
+      "binary": "/private/tmp/shorebird-p4-stock-20261203.pawH0h/shorebird-server",
+      "binary_sha256": "992e2a145be70b8730225865821799262575739df43cbc51c1a629139605cc70",
+      "sqlite_receipt": "/private/tmp/shorebird-p4-sqlite-ready-_i7cw4id/readiness.json",
+      "postgres_15_14_receipt": "/private/tmp/p4db-jt29bebt/baseline-readiness.json"
+    },
+    "android_readiness": {
+      "evidence_class": "actual P4 harness emulator, Android Package Manager and private ADB reverse setup",
+      "image": "system-images;android-34;google_apis;arm64-v8a",
+      "environment": "Python 3.15.1, ADB 1.0.41 (platform-tools 35.0.0-11411520), sdkmanager 12.0, JDK 25.0.2, emulator 37.2.13 build 16740729, image revision 14, SDK build-tools 35.0.0",
+      "driver": "Temporary Python driver imported scripts/p4_lifecycle.py and called Android.open(), Android.reverse(), Android.offline() and Lifecycle.cleanup().",
+      "driver_options": "--work-dir /private/tmp/p4t.qb0z9fxv --output /private/tmp/p4t.qb0z9fxv/readiness.json --database sqlite --runtime native-aot --android-sdk /Users/tonylu/Library/Android/sdk --android-build-tools 35.0.0 --java-home /opt/homebrew/Cellar/openjdk/25.0.2/libexec/openjdk.jdk/Contents/Home --boot-timeout 75 --build-timeout 300",
+      "guest_probe": "adb -L tcp:53537 -s 127.0.0.1:5567 shell -T 'printf \"P4-probe\" | toybox nc -w 3 -q 3 127.0.0.1 53673'",
+      "result": "Verified the owned emulator boot and Package Manager, sent P4-probe from the guest to the host through ADB reverse and received P4-reply, then removed the rule through the harness offline path.",
+      "remaining": "Verified updater TLS, APK installation and the stock lifecycle remain unverified.",
+      "cleanup": "Stopped the owned private ADB and emulator processes and removed the temporary Android home. The default ADB instance was untouched.",
+      "receipt": "/private/tmp/p4t.qb0z9fxv/readiness.json",
+      "events": "/private/tmp/p4t.qb0z9fxv/events.ndjson"
+    }
+  },
+  "source_review": {
+    "status": "accepted_for_resumed_repairs",
+    "covered": [
+      "newly accepted cached interpreter readiness and cold key resolution",
+      "absent and expired historical editor authority",
+      "historical role reservation and exclusive active signer ownership",
+      "new revoked build signatures refused before immutable package promotion",
+      "expiry and staging retry for rolled-back drafts with BASE grant preservation",
+      "typed operator rollback and rollforward with unsupported option refusals before mutation"
+    ]
+  },
+  "local_producer_review": "Source review accepted the protected scope input, frozen-source checks, lifecycle producer record binding and managed CLI SDK lock support. The latest guard regression exercised output appearing while acquiring the build lock.",
+  "pending_evidence": {
+    "real_platform_exports_and_os_provider": "pending real platform export inspection and OS-provider lifecycle execution",
+    "local_producer": "source changes available, native producer build and protected installation pending",
+    "protected_installation_inputs": "distinct installer/cache-writer identities, protected installation path, Gradle state root and caller identity pending",
+    "apple_interpreter_inputs": {
+      "status": "genuinely signed and provisioned Apple fixture and matching producer required",
+      "sqlite_preflight": "/private/tmp/p4-apple-sqlite-esjdz9g8/receipt.json",
+      "postgres_preflight": "/private/tmp/p4-apple-postgres-lzpgvyf6/receipt.json"
+    },
+    "stock_lifecycle": {
+      "sqlite_native_aot": "unverified",
+      "postgres_native_aot": "unverified",
+      "sqlite_interpreter": "blocked",
+      "postgres_interpreter": "blocked"
+    },
+    "live_policy_target_manifest_statement_digests": "pending real package and lifecycle execution",
+    "production_publication_and_key_custody": "unverified"
+  },
+  "incident": {
+    "evidence_class": "local process and filesystem observation plus startup source inspection",
+    "probe": "server --help",
+    "observed_at": "2026-12-03T15:04:26+08:00",
+    "owned_pid": 86834,
+    "listener": "*:8080",
+    "workspace_files_created": [
+      "data/shorebird.db",
+      "data/shorebird.db-wal",
+      "data/shorebird.db-shm"
+    ],
+    "prior_state": "The earlier workspace listing showed no data directory.",
+    "startup": "Migrations and default admin initialization occur before listening. Probe output was discarded. Request history and exact initialization values are unknown. No API access or config change was evidenced.",
+    "cleanup": "Sent TERM to the owned PID, verified exit, and removed only the newly created files and empty directories. No probe listener or workspace data directory remained."
+  }
+}

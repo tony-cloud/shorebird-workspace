@@ -141,6 +141,29 @@ class BundlesTest(unittest.TestCase):
         exported = self.root / 'export/packages/child/packages/git_fixture/lib/git_fixture.dart'
         self.assertEqual(exported.read_text(), 'const gitValue = "locked git";\n')
 
+    def test_local_transport_rehashes_worktree_with_pinned_checkout_eol(self):
+        origin, _ = self.origin()
+        self.write(origin, '.gitattributes', '*.ps1 text eol=crlf\n')
+        launcher = self.write(origin, 'launcher.ps1', 'Write-Output pinned\n')
+        self.git(origin, 'add', '.gitattributes', 'launcher.ps1')
+        self.git(origin, 'commit', '-m', 'Add launcher with explicit checkout EOL')
+        revision = self.git(origin, 'rev-parse', 'HEAD')
+        launcher.unlink()
+        self.git(origin, 'checkout', 'HEAD', '--', 'launcher.ps1')
+        self.assertEqual(launcher.read_bytes(), b'Write-Output pinned\r\n')
+        canonical = 'https://git-fixture.invalid/frozen.git'
+        repository = bundles.VerifiedRepository(self.root / 'frozen.git', canonical,
+                                                bundles._git_environment(self.home))
+        repository.fetch(revision, local_transport=origin)
+        self.assertEqual(repository.url, canonical)
+        repository.check_worktree(revision, origin)
+        dart = 'packages/git_fixture/lib/git_fixture.dart'
+        self.git(origin, 'update-index', '--assume-unchanged', dart)
+        self.write(origin, dart, 'hidden change\n')
+        self.assertEqual(self.git(origin, 'status', '--porcelain'), '')
+        with self.assertRaisesRegex(bundles.BundleError, 'worktree bytes differ'):
+            repository.check_worktree(revision, origin)
+
     def test_hosted_api_metadata_does_not_authorize_changed_archive(self):
         good = self.tar({'pubspec.yaml': self.spec('hosted_fixture'), 'data/message.txt': 'pinned resource'})
         digest = hashlib.sha256(good).hexdigest()

@@ -125,6 +125,7 @@ def _git_environment(home: Path, *, local: bool = False) -> dict[str, str]:
         'HOME': str(home),
         'XDG_CONFIG_HOME': str(home),
         'LC_ALL': 'C',
+        'GIT_ATTR_NOSYSTEM': '1',
         'GIT_CONFIG_NOSYSTEM': '1',
         'GIT_CONFIG_GLOBAL': os.devnull,
         'GIT_NO_REPLACE_OBJECTS': '1',
@@ -134,9 +135,9 @@ def _git_environment(home: Path, *, local: bool = False) -> dict[str, str]:
 
 
 def _run(command: list[str], *, env: dict[str, str], cwd: Path | None = None,
-         timeout: int = 300) -> bytes:
+         timeout: int = 300, input_bytes: bytes | None = None) -> bytes:
     result = subprocess.run(command, env=env, cwd=cwd, stdout=subprocess.PIPE,
-                            stderr=subprocess.PIPE, timeout=timeout)
+                            stderr=subprocess.PIPE, timeout=timeout, input=input_bytes)
     if result.returncode:
         diagnostic = (result.stderr or result.stdout).decode('utf-8', errors='replace').strip()
         raise BundleError(f'{command[0]} exited {result.returncode}: {diagnostic}')
@@ -170,12 +171,19 @@ class VerifiedRepository:
         # tree, and blob is present and rehashed in this private object store.
         self.git('fsck', '--full', '--strict', '--no-reflogs', revision)
 
-    def fetch(self, revision: str) -> None:
+    def fetch(self, revision: str, *, local_transport: Path | None = None) -> None:
         if not _REVISION.fullmatch(revision):
             raise BundleError('expected a full lowercase SHA-1 Git commit')
         ref = f'refs/pinned/{revision}'
-        self.git('-c', 'http.followRedirects=false', 'fetch', '--no-tags', '--depth=1',
-                 '--no-recurse-submodules', self.url, f'{revision}:{ref}')
+        arguments = ['-c', 'http.followRedirects=false', 'fetch', '--no-tags', '--depth=1',
+                     '--no-recurse-submodules']
+        if local_transport is None:
+            self.git(*arguments, self.url, f'{revision}:{ref}')
+        else:
+            # Transfer only the pinned object. The canonical URL still resolves
+            # nested gitlinks and remains part of the build identity.
+            _run(['git', '-C', str(self.directory), *arguments, local_transport.resolve(strict=True).as_uri(),
+                  f'{revision}:{ref}'], env={**self.env, 'GIT_ALLOW_PROTOCOL': 'file'})
         if self.git('rev-parse', '--verify', ref).strip().decode('ascii') != revision:
             raise BundleError(f'{self.url}: fetched Git commit differs from its pin')
         self.verify(revision)
@@ -209,6 +217,61 @@ class VerifiedRepository:
             am._safe_name(props['path'])
             result[props['path']] = props['url']
         return result
+
+    def check_worktree(self, revision: str, checkout: Path) -> None:
+        """Verify the bytes a local compiler reads against the verified Git tree."""
+        directories = {checkout}
+        transformed = []
+        for entry in self.tree(revision):
+            if entry.mode == '160000':
+                continue
+            path = checkout / entry.path
+            parents = []
+            for parent in path.parents:
+                if parent in directories:
+                    break
+                parents.append(parent)
+            for parent in reversed(parents):
+                if not stat.S_ISDIR(parent.lstat().st_mode):
+                    raise BundleError(f'{parent}: tracked source parent must be a real directory')
+                directories.add(parent)
+            info = path.lstat()
+            digest = hashlib.sha1(f'blob {info.st_size}\0'.encode('ascii'))
+            if entry.mode == '120000' and stat.S_ISLNK(info.st_mode):
+                digest.update(os.readlink(os.fsencode(path)))
+            elif (entry.mode in ('100644', '100755') and stat.S_ISREG(info.st_mode)
+                  and bool(info.st_mode & stat.S_IXUSR) == (entry.mode == '100755')):
+                with path.open('rb') as source:
+                    while block := source.read(_CHUNK):
+                        digest.update(block)
+            else:
+                raise BundleError(f'{path}: worktree mode differs from the verified source tree')
+            if digest.hexdigest() != entry.object_id:
+                if not stat.S_ISREG(info.st_mode) or info.st_size > _MAX_FILE:
+                    raise BundleError(f'{path}: worktree bytes differ from the verified source tree')
+                transformed.append(entry)
+        if not transformed:
+            return
+        # Some Windows launchers have an explicit checkout transform in the
+        # frozen attributes. Validate that transform without invoking filters.
+        attrs = _run(['git', '-C', str(self.directory), 'check-attr', f'--source={revision}',
+                      '-z', '--stdin', 'eol'], env=self.env,
+                     input_bytes=b''.join(entry.path.encode() + b'\0' for entry in transformed))
+        records = attrs.split(b'\0')[:-1]
+        crlf = set()
+        for index in range(0, len(records), 3):
+            name, key, value = records[index:index + 3]
+            if key == b'eol' and value == b'crlf':
+                crlf.add(name.decode('utf-8'))
+        for entry in transformed:
+            path = checkout / entry.path
+            if entry.path in crlf:
+                content = path.read_bytes()
+                canonical = content.replace(b'\r\n', b'\n')
+                blob = hashlib.sha1(f'blob {len(canonical)}\0'.encode('ascii') + canonical).hexdigest()
+                if blob == entry.object_id and canonical.replace(b'\n', b'\r\n') == content:
+                    continue
+            raise BundleError(f'{path}: worktree bytes differ from the verified source tree')
 
     @contextmanager
     def blobs(self):
@@ -313,11 +376,12 @@ def _pinned_file(source: Path, destination: Path, expected: str, limit: int) -> 
     return digest
 
 
-def _verified_sources(selection: dict, install: Path, work: Path, env: dict[str, str]) -> dict:
+def _verified_sources(selection: dict, install: Path, work: Path, env: dict[str, str], *,
+                      local_workspace: Path | None = None) -> dict:
     fork = selection['fork']
     workspace = VerifiedRepository(work / 'workspace.git', _https_base(fork['workspace']['repository']), env)
     workspace_revision = fork['workspace']['revision']
-    workspace.fetch(workspace_revision)
+    workspace.fetch(workspace_revision, local_transport=local_workspace)
     modules = workspace.submodules(workspace_revision)
     nested = work / 'submodules'
     nested.mkdir()
@@ -331,7 +395,7 @@ def _verified_sources(selection: dict, install: Path, work: Path, env: dict[str,
                 workspace.tree(workspace_revision, name, recursive=False)) != expected:
             raise BundleError(f'{name}: source selection differs from the verified workspace gitlink')
         repository = VerifiedRepository(work / f'{name}.git', _https_base(pinned['repository']), env)
-        repository.fetch(pinned['revision'])
+        repository.fetch(pinned['revision'], local_transport=None if local_workspace is None else local_workspace / name)
         repository.export(pinned['revision'], destination, nested,
                           include=lambda path: _source_path(path, roots, flutter=name == 'flutter'))
         for path in required:
@@ -842,10 +906,50 @@ def _mirrors(values: list[list[str]]) -> dict[str, str]:
     return result
 
 
+def build_archives(selection: dict, description: dict, *, private: Path, payload: Path, sdk_host: str,
+                   sdk_source: Path, sdk_sha256: str, flutter_pubspec_lock: Path,
+                   flutter_pubspec_lock_sha256: str, mirrors: dict[str, str],
+                   local_workspace: Path | None = None) -> list[dict]:
+    if sdk_host != _sdk_host() or sys.platform not in ('darwin', 'linux'):
+        raise BundleError('the pinned SDK must match the macOS or Linux producer host')
+    work = private / 'work'
+    home = work / 'home'
+    home.mkdir(parents=True)
+    env = _git_environment(home)
+    install = private / 'install'
+    install.mkdir()
+    source_proof = _verified_sources(selection, install, work, env, local_workspace=local_workspace)
+    sources = _write_zip(payload / BOOTSTRAP_SOURCES, install, _files(install))
+    flutter_tool = install / FLUTTER_TOOL
+    flutter_lock = _pinned_file(flutter_pubspec_lock, flutter_tool / 'pubspec.lock',
+                                flutter_pubspec_lock_sha256, _MAX_METADATA)
+    sdk_archive = work / 'sdk.zip'
+    sdk_digest = _pinned_file(sdk_source, sdk_archive, sdk_sha256, _MAX_SDK)
+    dart = _extract_sdk(sdk_archive, install, sdk_host)
+    _resolve(install, 'cli', install, dart, work / 'cli-resolution', env, mirrors, sources)
+    _resolve(flutter_tool, 'flutter', install, dart, work / 'flutter-resolution', env, mirrors, sources)
+    shutil.rmtree(work / 'cli-resolution')
+    shutil.rmtree(work / 'flutter-resolution')
+    install = install.rename(private / 'relocated install')
+    flutter_tool = install / FLUTTER_TOOL
+    _probe_packages(install / DART_SDK / 'bin/dart', install, work, env)
+    packages = _write_zip(payload / BOOTSTRAP_PACKAGES, install, iter((
+        install / _CONFIG, flutter_tool / _CONFIG, flutter_tool / 'pubspec.lock',
+        *_files(install / 'tool-packages'),
+    )))
+    if sources.keys() & packages.keys():
+        raise BundleError('source and dependency archive ownership overlaps')
+    am._namespace({**dict.fromkeys(sources, 'F'), **dict.fromkeys(packages, 'F')})
+    dependencies_proof = {'cli_lock_sha256': source_proof['cli_lock_sha256'],
+                          'flutter_lock_sha256': flutter_lock,
+                          'sdk_host': sdk_host, 'sdk_sha256': sdk_digest}
+    return [producer.measure_output(selection, description, payload, route, 'any', 'any', None,
+                                   tooling_proof=proof)
+            for route, proof in ((BOOTSTRAP_SOURCES, source_proof), (BOOTSTRAP_PACKAGES, dependencies_proof))]
+
+
 def build(args: argparse.Namespace) -> Path:
     selection, description = producer._production_selection(args)
-    if args.sdk_host != _sdk_host() or sys.platform not in ('darwin', 'linux'):
-        raise BundleError('the pinned SDK must match the macOS or Linux producer host')
     mirrors = _mirrors(args.pub_mirror)
     destination = args.output.parent.resolve() / args.output.name
     destination.parent.mkdir(parents=True, exist_ok=True)
@@ -853,42 +957,10 @@ def build(args: argparse.Namespace) -> Path:
         private = Path(temporary)
         stage = private / 'output'
         payload = stage / 'payload'
-        work = private / 'work'
-        home = work / 'home'
-        home.mkdir(parents=True)
-        env = _git_environment(home)
-        install = private / 'install'
-        install.mkdir()
-        source_proof = _verified_sources(selection, install, work, env)
-        sources = _write_zip(payload / BOOTSTRAP_SOURCES, install, _files(install))
-        flutter_tool = install / FLUTTER_TOOL
-        flutter_lock = _pinned_file(args.flutter_pubspec_lock, flutter_tool / 'pubspec.lock',
-                                    args.flutter_pubspec_lock_sha256, _MAX_METADATA)
-        sdk_archive = work / 'sdk.zip'
-        sdk_digest = _pinned_file(args.sdk_archive, sdk_archive, args.sdk_sha256, _MAX_SDK)
-        dart = _extract_sdk(sdk_archive, install, args.sdk_host)
-        _resolve(install, 'cli', install, dart, work / 'cli-resolution', env, mirrors, sources)
-        _resolve(flutter_tool, 'flutter', install, dart, work / 'flutter-resolution', env, mirrors, sources)
-        shutil.rmtree(work / 'cli-resolution')
-        shutil.rmtree(work / 'flutter-resolution')
-        install = install.rename(private / 'relocated install')
-        flutter_tool = install / FLUTTER_TOOL
-        _probe_packages(install / DART_SDK / 'bin/dart', install, work, env)
-        packages = _write_zip(payload / BOOTSTRAP_PACKAGES, install, iter((
-            install / _CONFIG, flutter_tool / _CONFIG, flutter_tool / 'pubspec.lock',
-            *_files(install / 'tool-packages'),
-        )))
-        if sources.keys() & packages.keys():
-            raise BundleError('source and dependency archive ownership overlaps')
-        am._namespace({**dict.fromkeys(sources, 'F'), **dict.fromkeys(packages, 'F')})
-        dependencies_proof = {'cli_lock_sha256': source_proof['cli_lock_sha256'],
-                              'flutter_lock_sha256': flutter_lock,
-                              'sdk_host': args.sdk_host, 'sdk_sha256': sdk_digest}
-        outputs = [
-            producer.measure_output(selection, description, payload, route, 'any', 'any', None,
-                                    tooling_proof=proof)
-            for route, proof in ((BOOTSTRAP_SOURCES, source_proof), (BOOTSTRAP_PACKAGES, dependencies_proof))
-        ]
+        outputs = build_archives(selection, description, private=private, payload=payload, sdk_host=args.sdk_host,
+                                 sdk_source=args.sdk_archive, sdk_sha256=args.sdk_sha256,
+                                 flutter_pubspec_lock=args.flutter_pubspec_lock,
+                                 flutter_pubspec_lock_sha256=args.flutter_pubspec_lock_sha256, mirrors=mirrors)
         producer._write_object(stage / 'records/bootstrap-tooling.json',
                                canonical_json(producer.producer_record(selection, outputs)))
         producer.publish_ready(stage, destination)

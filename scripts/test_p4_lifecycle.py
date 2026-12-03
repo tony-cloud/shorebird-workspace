@@ -1,0 +1,345 @@
+#!/usr/bin/env python3
+"""Focused harness checks. No service, toolchain or emulator is started."""
+
+from contextlib import contextmanager
+import json
+from pathlib import Path
+import tempfile
+from types import SimpleNamespace
+import unittest
+from unittest.mock import Mock, patch as mock_patch
+import zipfile
+
+import p4_lifecycle as live
+import p4_local_scope
+import selection_v3 as wire
+
+
+class LifecycleTests(unittest.TestCase):
+    def test_frozen_tls_inputs_are_verified_and_copied_privately(self):
+        with tempfile.TemporaryDirectory() as root:
+            paths = live.fixture_tls(Path(root))
+            self.assertNotEqual(live.digest(paths['update-ca.der']), live.digest(paths['provider-ca.der']))
+            for path in paths.values():
+                self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+
+    def test_fresh_work_refuses_previous_state_or_replaced_directory(self):
+        with tempfile.TemporaryDirectory() as root:
+            path = Path(root)
+            work = path / 'empty'
+            self.assertEqual(live.fresh_dir(work), work.resolve())
+            link = path / 'link'
+            link.symlink_to(work, target_is_directory=True)
+            with self.assertRaises(live.LifecycleError):
+                live.fresh_dir(link)
+            (work / 'retained').touch()
+            with self.assertRaises(live.LifecycleError):
+                live.fresh_dir(work)
+
+    def test_tampered_apk_preserves_service_origin_and_removes_old_signatures(self):
+        with tempfile.TemporaryDirectory() as root:
+            original = Path(root) / 'fixture.apk'
+            output = Path(root) / 'tampered.apk'
+            yaml = 'assets/flutter_assets/shorebird.yaml'
+            signed = b'base_url: https://127.0.0.1:12345\nauto_update: false\nshorebird_build_manifest: token\n'
+            with zipfile.ZipFile(original, 'w') as archive:
+                archive.writestr(yaml, signed)
+                archive.writestr('META-INF/SIGNER.RSA', b'old signature')
+                archive.writestr('lib/arm64-v8a/libapp.so', b'stays identical')
+            live.mutate_apk_configuration(original, output)
+            with zipfile.ZipFile(output) as archive:
+                self.assertEqual(archive.read(yaml), signed.replace(b'false', b'true'))
+                self.assertEqual(archive.read('lib/arm64-v8a/libapp.so'), b'stays identical')
+                self.assertNotIn('META-INF/SIGNER.RSA', archive.namelist())
+
+    def test_wrong_signer_replaces_only_the_online_envelope(self):
+        fixture = live.ROOT / 'testdata/selection-v3'
+        response = None
+        for path in (fixture / 'certificates').glob('*.json'):
+            doc = json.loads(path.read_bytes())
+            try:
+                wire.open_signed('online-selection', doc)
+            except (wire.WireError, TypeError):
+                continue
+            response = {'version': 3, 'selection': doc, 'delegation': {}, 'statement': None}
+            break
+        self.assertIsNotNone(response)
+        peer = live.wrong_signer(response)
+        original = wire.open_signed('online-selection', response['selection'])
+        changed = wire.open_signed('online-selection', peer['selection'])
+        self.assertNotEqual(original.payload['signer_key_id'], changed.payload['signer_key_id'])
+        self.assertEqual({**changed.payload, 'signer_key_id': original.payload['signer_key_id']},
+                         original.payload)
+        self.assertEqual(peer['delegation'], response['delegation'])
+        self.assertEqual(peer['statement'], response['statement'])
+
+    def test_receipt_command_redacts_secret_references(self):
+        command = ['sign', '--signer', 'private', '--output', '/tmp/redacted.json']
+        self.assertEqual(live.display_argv(command),
+                         ['sign', '--signer', '<private fixture reference>', '--output', '/tmp/redacted.json'])
+
+    def test_observations_exclude_unrecognized_values(self):
+        with self.assertRaises(live.LifecycleError):
+            live.validate_provider({'signing': ['private'], 'wrapping': [], 'wrapped_entries': 0})
+        with self.assertRaises(live.LifecycleError):
+            live.validate_status({'version': 3, 'generation': '2', 'next_reason': 'private'})
+
+    def test_scope_stays_constant_across_stock_release_and_patch(self):
+        base = live.source_settings('app', 'https://127.0.0.1:7890', b'root')
+        patch = live.source_settings('app', 'https://127.0.0.1:7890', b'root', 'paid')
+        self.assertEqual(base['aot_patch_app_build_id'], '1.0.0+1')
+        self.assertEqual(base['aot_patch_runtime_mode'], 'native-aot')
+        self.assertEqual(patch.pop('aot_patch_license_type'), 'paid')
+        self.assertEqual(base, patch)
+
+    def test_adb_listener_requires_exact_owned_pid_and_loopback_endpoint(self):
+        port = 60234
+        self.assertTrue(live.adb_listener_owner(b'p123\nn127.0.0.1:60234\n', 123, port))
+        self.assertFalse(live.adb_listener_owner(b'p123\nn127.0.0.1:60243\n', 123, port))
+        self.assertFalse(live.adb_listener_owner(b'p456\nn127.0.0.1:60234\n', 123, port))
+        self.assertFalse(live.adb_listener_owner(b'p123\np456\nn127.0.0.1:60234\n', 123, port))
+        self.assertFalse(live.adb_listener_owner(b'p123\nn127.0.0.1:60234\nn*:60234\n', 123, port))
+
+    def test_server_build_requires_clean_vcs_provenance(self):
+        metadata = (b'/tmp/server: go1.26.10\n'
+                    b'\tpath\tgithub.com/shorebird-server/cmd/server\n'
+                    b'\tdep\tmodernc.org/sqlite\tv1.33.1\th1:fake=\n')
+        revision = b'\tbuild\tvcs.revision=' + b'a' * 40 + b'\n'
+        clean = b'\tbuild\tvcs.modified=false\n'
+        self.assertEqual(live.server_build_info(metadata + revision + clean), {
+            'go_version': 'go1.26.10', 'vcs_revision': 'a' * 40, 'vcs_modified': False,
+            'sqlite_module_version': 'v1.33.1',
+        })
+        for value in (metadata, metadata + revision, metadata + clean,
+                      metadata + revision + b'\tbuild\tvcs.modified=true\n'):
+            with self.subTest(value=value), self.assertRaises(live.LifecycleError):
+                live.server_build_info(value)
+
+    def test_local_scope_requires_independent_bytes_in_installed_inventory(self):
+        with tempfile.TemporaryDirectory() as directory:
+            private = Path(directory).resolve()
+            install = private / 'install'
+            installed = install / p4_local_scope.SCOPE_PATH
+            independent = private / 'local-scope.json'
+            transfer = private / 'transfer'
+            transfer.mkdir()
+            manifest = install / live.install_toolchain.MANIFEST
+            selection = {
+                'toolchain_id': 'sha256:' + 'a' * 64, 'catalog_sha256': 'b' * 64,
+                'security_profile': 'hardened', 'diversification_profile_id': None,
+            }
+            scope = p4_local_scope.create_scope(selection, b'signer', b'release', b'producer record')
+            independent.write_bytes(live.catalog.canonical_json(scope))
+
+            def inspect(scope_path, signer=b'signer'):
+                return live.installed_local_scope(install, scope_path, transfer, selection, signer, b'release')
+
+            self.assertIsNone(inspect(None))
+            installed.parent.mkdir(parents=True)
+            installed.write_bytes(b'other scope')
+            with self.assertRaises(live.InputRequired):
+                inspect(None)
+            with self.assertRaisesRegex(live.LifecycleError, 'differs from the independent scope'):
+                inspect(independent)
+            installed.write_bytes(independent.read_bytes())
+            manifest.write_text('')
+            with self.assertRaisesRegex(live.LifecycleError, 'missing from the managed installation inventory'):
+                inspect(independent)
+            manifest.write_text(live.install_toolchain._member_row(install, p4_local_scope.SCOPE_PATH))
+            self.assertEqual(inspect(independent), scope)
+            with self.assertRaises(p4_local_scope.ScopeError):
+                inspect(independent, b'other signer')
+
+            inside_transfer = transfer / independent.name
+            inside_transfer.write_bytes(independent.read_bytes())
+            for path in (inside_transfer, installed):
+                with self.assertRaisesRegex(p4_local_scope.ScopeError, 'outside the transfer and installation trees'):
+                    inspect(path)
+            alias = private / 'alias.json'
+            alias.symlink_to(independent)
+            parsed = live.parser().parse_args(['--local-scope', str(alias)])
+            with self.assertRaisesRegex(p4_local_scope.ScopeError, 'only real directories and files'):
+                inspect(parsed.local_scope)
+            independent.chmod(0o622)
+            with self.assertRaisesRegex(p4_local_scope.ScopeError, 'installer-controlled regular file'):
+                inspect(independent)
+
+    def test_local_record_needs_identical_inventory_and_transfer_bytes(self):
+        with tempfile.TemporaryDirectory() as directory:
+            private = Path(directory).resolve()
+            install, transfer = private / 'install', private / 'transfer'
+            installed = install / p4_local_scope.RECORD_PATH
+            supplied = transfer / p4_local_scope.RECORD_FILE
+            installed.parent.mkdir(parents=True)
+            transfer.mkdir()
+            manifest = install / live.install_toolchain.MANIFEST
+            selected, signed_catalog, scope = {}, {}, {}
+
+            def inspect():
+                live.installed_local_record(install, transfer, selected, signed_catalog, scope)
+
+            installed.write_bytes(b'local record')
+            with self.assertRaisesRegex(live.LifecycleError, 'missing from the managed install or transfer store'):
+                inspect()
+            supplied.write_bytes(b'other record')
+            with self.assertRaisesRegex(live.LifecycleError, 'differs between the managed install and transfer store'):
+                inspect()
+            supplied.write_bytes(installed.read_bytes())
+            manifest.write_text('')
+            with self.assertRaisesRegex(live.LifecycleError, 'missing from the managed installation inventory'):
+                inspect()
+            manifest.write_text(live.install_toolchain._member_row(install, p4_local_scope.RECORD_PATH))
+            with mock_patch.object(p4_local_scope, 'validate_record') as validate:
+                inspect()
+            validate.assert_called_once_with(b'local record', selected, signed_catalog, scope)
+
+    def test_storage_observation_records_only_authorization_presence(self):
+        request = live.Proxy.__new__(live.Proxy)
+        request.server = SimpleNamespace(current=live.DeviceTraffic(), storage_authorization=[])
+        request.path = '/storage/dl/fixture?presign=private'
+        request.send_bytes = Mock()
+        for headers in ({'Authorization': 'Bearer private'}, {}, {'Authorization': ''}):
+            request.headers = {**headers, 'Transfer-Encoding': 'chunked'}
+            request.forward()
+        self.assertEqual(request.server.storage_authorization, [True, False, True])
+
+    def test_cleanup_attempts_later_resources_after_errors(self):
+        actions = [('owned-socket', Mock(side_effect=OSError('redacted'))),
+                   ('owned-process', Mock(side_effect=live.LifecycleError('redacted'))),
+                   ('private-file', Mock())]
+        self.assertEqual(live.cleanup_actions(actions), ['owned-socket', 'owned-process'])
+        for _, action in actions:
+            action.assert_called_once()
+
+    def test_build_artifact_origin_requires_independent_https(self):
+        self.assertEqual(live.artifact_origin('https://artifacts.example.test/d/'),
+                         'https://artifacts.example.test/d')
+        for origin in ('http://example.test', 'https://example.test/?credential=private',
+                       'https://user@example.test', 'https://127.0.0.1:4321'):
+            with self.subTest(origin=origin), self.assertRaises(live.LifecycleError):
+                live.artifact_origin(origin)
+
+    def test_transfer_mirror_exposes_only_catalog_bound_custom_paths(self):
+        with tempfile.TemporaryDirectory() as work:
+            root = Path(work).resolve()
+            toolchain_id = 'sha256:' + 'a' * 64
+            signed = {'toolchain_id': toolchain_id, 'artifacts': [
+                {'class': 'custom-toolchain', 'revision': 'b' * 40,
+                 'path': 'flutter_infra_release/flutter/$engine/android-arm64-release/darwin-arm64.zip',
+                 'members': {'sha256': 'c' * 64}},
+                {'class': 'official', 'revision': 'd' * 40, 'path': 'tools/not-local.zip', 'members': None},
+            ]}
+            routes = live.staged_artifact_routes(root, signed)
+            prefix = '/shorebird/toolchains/' + 'a' * 64
+            self.assertIn(prefix + '/artifact-catalog.v4.json.sig', routes)
+            self.assertIn(prefix + '/members/' + 'c' * 64 + '.tsv', routes)
+            archive = routes[prefix + '/flutter_infra_release/flutter/' + 'b' * 40 +
+                             '/android-arm64-release/darwin-arm64.zip']
+            self.assertNotIn(prefix + '/tools/not-local.zip', routes)
+            self.assertNotIn('/private-keys', routes)
+            archive.parent.mkdir(parents=True)
+            archive.write_bytes(b'artifact')
+            self.assertTrue(live.staged_artifact_file(archive))
+            link = archive.with_name('symlink.zip')
+            link.symlink_to(archive)
+            self.assertFalse(live.staged_artifact_file(link))
+
+    def test_offline_cache_verification_runs_after_warm_listener_stops(self):
+        with tempfile.TemporaryDirectory() as work:
+            root = Path(work).resolve()
+            internal = root / 'bin/internal'
+            internal.mkdir(parents=True)
+            toolchain_id, catalog_digest, upstream = 'sha256:' + 'a' * 64, 'b' * 64, 'c' * 40
+            (internal / 'shorebird_install.tsv').write_text(f'{toolchain_id}\tdarwin-arm64\n')
+            endpoint = 'http://127.0.0.1:12345'
+            active = False
+
+            @contextmanager
+            def staged_source(path, signed):
+                nonlocal active
+                self.assertEqual(path, root)
+                self.assertEqual(signed, {'toolchain_id': toolchain_id})
+                active = True
+                yield endpoint, SimpleNamespace(downloads=7, authorization_seen=False)
+                active = False
+
+            def command(step, argv, *, env=None, capture=False):
+                environment = env or run.env
+                self.assertNotIn('SHOREBIRD_ARTIFACT_OFFLINE', environment)
+                if active:
+                    self.assertEqual(environment['SHOREBIRD_ARTIFACT_BASE_URL'], endpoint)
+                    self.assertNotIn('--offline', argv)
+                else:
+                    self.assertEqual(environment['SHOREBIRD_ARTIFACT_BASE_URL'], live.WARMED_ARTIFACT_ORIGIN)
+                if 'precache' in argv:
+                    self.assertNotIn('--no-universal', argv)
+                if step == 'local-gradle-version':
+                    return b'Gradle 9.3.1\n'
+                if capture:
+                    self.assertIn('--offline', argv)
+                    return live.wire.canonical_json({
+                        'toolchain_id': toolchain_id, 'catalog_sha256': catalog_digest, 'host': 'darwin-arm64',
+                        'sha256': 'd' * 64, 'upstream_engine_revision': upstream,
+                        'official_maven_url': 'https://storage.googleapis.com/download.flutter.io',
+                    })
+                return b''
+
+            run = live.Lifecycle.__new__(live.Lifecycle)
+            run.selected = {'toolchain_id': toolchain_id, 'catalog_sha256': catalog_digest,
+                            'upstream_engine_revision': upstream}
+            run.install = root
+            run.flutter = root / 'flutter/bin/flutter'
+            run.gradle = '/fixture/bin/gradle'
+            run.external_artifact_origin = None
+            run.args = SimpleNamespace(transfer_store=root)
+            run.signed_catalog = {'toolchain_id': toolchain_id}
+            run.env = {'SHOREBIRD_ARTIFACT_BASE_URL': live.WARMED_ARTIFACT_ORIGIN}
+            run.receipt = {}
+            run.command = Mock(side_effect=command)
+            run.event = Mock()
+            with mock_patch.object(live, 'staged_artifact_origin', staged_source):
+                run.prepare_build_dependencies()
+            self.assertFalse(active)
+            self.assertEqual(run.command.call_count, 7)
+            self.assertEqual(run.receipt['build_dependencies']['warm_source'], 'verified local transfer store')
+
+    def test_durable_grant_checks_generation_digest_epoch_and_target(self):
+        accepted = {'version': 3, 'generation': '2', 'epoch': '3', 'grant_sha256': 'a' * 64,
+                    'patch_number': '4', 'next_reason': 'ready'}
+        self.assertEqual(live.validate_status(accepted), accepted)
+        grant = ({'generation': '2', 'descriptor': {'epoch': '3', 'target': {'patch_number': '4'}}}, 'a' * 64)
+        live.Lifecycle.check_installed_grant({'selection': accepted}, grant)
+        with self.assertRaises(live.LifecycleError):
+            live.Lifecycle.check_installed_grant({'selection': {**accepted, 'grant_sha256': 'b' * 64}}, grant)
+
+    def test_stock_patch_action_checks_cli_receipt_and_go_state(self):
+        run = live.Lifecycle.__new__(live.Lifecycle)
+        run.app_id = '7f91ab8a-6111-49c3-911a-06f40931e0b7'
+        run.release_route = f'/api/v1/apps/{run.app_id}/releases/1'
+        run.patches = {'paid': {'patch_id': 7, 'patch_number': 5}}
+        run.authority = SimpleNamespace(generation='3', signed=SimpleNamespace(digest='a' * 64))
+        run.event = Mock()
+        run.cli_run = Mock(return_value=wire.canonical_json({
+            'status': 'success',
+            'data': {
+                'app_id': run.app_id, 'release_version': live.VERSION, 'patch_number': 5, 'action': 'rollback',
+                'receipt': {
+                    'version': 3, 'generation': '3', 'delegation_sha256': 'a' * 64,
+                    'request_id': '7714df6d-7ca3-46b7-9fcf-010d2b8a41c5', 'patch_id': '7', 'action': 'rollback',
+                },
+            },
+        }))
+        listed = {'patch_id': 7, 'patch_number': 5, 'is_rolled_back': True}
+        run.api = SimpleNamespace(send=Mock(return_value={'patches': [listed]}))
+        run.set_patch_eligibility('paid', 'rollback')
+        run.cli_run.assert_called_once_with(
+            'stock-patch-rollback', 'patches', 'rollback', '--app-id', run.app_id,
+            '--release-version', live.VERSION, '--patch-number', '5', '--json', capture=True)
+        run.api.send.assert_called_once_with('GET', run.release_route + '/patches')
+        listed['is_rolled_back'] = False
+        with self.assertRaisesRegex(live.LifecycleError, 'Go service did not record'):
+            run.set_patch_eligibility('paid', 'rollback')
+
+
+if __name__ == '__main__':
+    unittest.main()

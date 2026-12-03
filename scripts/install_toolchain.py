@@ -22,9 +22,10 @@ from pathlib import Path
 import artifact_catalog as catalog_tools
 import artifact_members as member_tools
 import dart_sdk_lock as sdk_lock
+import p4_local_scope as local_p4
 import release_trust
 from artifact_producer import _FIXTURE_KEY_IDS, _checked_members, _destination_lock
-from artifact_routes import sdk_route, toolchain_base
+from artifact_routes import materialize_route, sdk_route, toolchain_base
 
 
 class InstallError(ValueError):
@@ -99,7 +100,11 @@ def _read(path: Path, maximum: int) -> bytes:
 
 
 def _selection(path: Path) -> dict:
-    data = catalog_tools.strict_loads(_read(path, 64 * 1024))
+    return parse_selection(_read(path, 64 * 1024))
+
+
+def parse_selection(raw: bytes) -> dict:
+    data = catalog_tools.strict_loads(raw)
     if not isinstance(data, dict) or set(data) != set(IDENTITY):
         raise InstallError('the independently supplied selection is incomplete or has unknown fields')
     def matches(key, pattern):
@@ -862,8 +867,47 @@ def _swap(stage: Path, destination: Path) -> None:
         raise OSError(ctypes.get_errno(), 'atomic toolchain repair failed')
 
 
+def _local_inputs(args, selection: dict) -> tuple[bytes, bytes, bytes, dict] | None:
+    scope_path = getattr(args, 'local_scope', None)
+    if scope_path is None:
+        return None
+    local_p4.require_host(args.host)
+    if args.fixture or not args.offline or args.bundle is None or args.base_url is not None:
+        raise InstallError('a local P4 scope requires an offline non-fixture installation from a transfer store')
+    scope_bytes = local_p4.read_independent_scope(scope_path, transfer=args.bundle, managed_root=args.managed_root,
+                                                  installer_uid=os.geteuid())
+    scope = local_p4.parse_scope(scope_bytes)
+    signer = _read(args.signer_trust, 64 * 1024)
+    release = _read(args.release_trust, 32 * 1024)
+    local_p4.validate_scope_binding(scope, selection, signer, release)
+    return scope_bytes, signer, release, scope
+
+
+def _local_transfer(store: Store, private: Path, catalog: dict, selection: dict, scope: dict) -> bytes:
+    local_p4.validate_catalog(catalog)
+    record_path = private / local_p4.RECORD_FILE
+    store.obtain(local_p4.RECORD_FILE, record_path, maximum=local_p4.MAX_RECORD,
+                 expected_sha=scope['producer_record_sha256'])
+    record = record_path.read_bytes()
+    local_p4.validate_record(record, selection, catalog, scope)
+    for row in catalog['artifacts']:
+        if row['class'] != 'custom-toolchain':
+            continue
+        relative = materialize_route(row['path'], row['revision'], selection['toolchain_id'])
+        paths = [(relative, row)]
+        if pin := row['members']:
+            paths.append((f'members/{pin["sha256"]}.tsv', pin))
+        for name, expected in paths:
+            path = store.local / name
+            if not path.is_file() or path.stat().st_size != expected['size'] or (
+                    catalog_tools._sha256_file(path) != (expected['sha256'], expected['size'])):
+                raise InstallError(f'{name}: local transfer differs from the signed catalog')
+    return record
+
+
 def install(args) -> Path:
     selection = _selection(args.selection)
+    local_inputs = _local_inputs(args, selection)
     if not args.fixture and args.cache_writer is None:
         raise InstallError('provide a distinct cache-writer group ID (POSIX) or SID (Windows)')
     if not args.fixture and os.name != 'nt':
@@ -910,10 +954,14 @@ def install(args) -> Path:
             store.obtain(CATALOG, catalog_path, maximum=8 * 1024 * 1024, expected_sha=selection['catalog_sha256'])
             store.obtain(f'{CATALOG}.sig', sig_path, maximum=16 * 1024)
             catalog_bytes, signature = catalog_path.read_bytes(), sig_path.read_bytes()
-            signer = _read(args.signer_trust, 64 * 1024)
-            delegation = _read(args.release_trust, 32 * 1024)
+            if local_inputs is None:
+                signer = _read(args.signer_trust, 64 * 1024)
+                delegation = _read(args.release_trust, 32 * 1024)
+            else:
+                scope_bytes, signer, delegation, scope = local_inputs
             release = release_trust.verify_bundle(delegation, base64.b64decode(selection['release_root'], validate=True),
-                selection['min_delegations_version'], at=release_trust.now_text(), production=True)
+                selection['min_delegations_version'], at=release_trust.now_text(), production=True,
+                strict_history=local_inputs is not None)
             trust = catalog_tools.strict_loads(signer)
             catalog, _ = catalog_tools.verify_catalog(catalog_bytes, signature, trust, release_trust=release,
                 profile=selection['security_profile'], engine_revision=selection['engine_revision'],
@@ -925,7 +973,12 @@ def install(args) -> Path:
                 delegates = {key['key_id'] for role in release.delegations['roles'].values() for key in role}
                 if _FIXTURE_KEY_IDS & (keys | release.chain_root_key_ids | delegates):
                     raise InstallError('production installation rejects known P2 fixture keys')
-            lock = sdk_lock.from_verified_catalog(catalog, selection['catalog_sha256'], selection['dart_sdk_revision'])
+            if local_inputs is None:
+                lock = sdk_lock.from_verified_catalog(catalog, selection['catalog_sha256'], selection['dart_sdk_revision'])
+            else:
+                local_record = _local_transfer(store, private, catalog, selection, scope)
+                lock = sdk_lock.from_verified_local_catalog(catalog, selection['catalog_sha256'],
+                                                            selection['dart_sdk_revision'], scope_bytes)
             routes = {item['path']: item for item in catalog['artifacts']}
             sdk = sdk_route(args.host)
             collected = []
@@ -959,6 +1012,9 @@ def install(args) -> Path:
                 (source_index, deps_index, sdk_index))
             _configure_gradle_state(stage, gradle_state)
             _write(stage, CACHE_AUTHORITY, catalog_tools.canonical_json(authority))
+            if local_inputs is not None:
+                _write(stage, local_p4.SCOPE_PATH, scope_bytes)
+                _write(stage, local_p4.RECORD_PATH, local_record)
             names.update(_inventory(stage))
             data = _manifest(stage, names)
             _write(stage, MANIFEST, data)
@@ -1002,6 +1058,7 @@ def main():
     for option in ('managed-root', 'selection', 'signer-trust', 'release-trust'):
         parser.add_argument(f'--{option}', type=Path, required=True)
     parser.add_argument('--bundle', type=Path)
+    parser.add_argument('--local-scope', type=Path, help='independent pin for a local Darwin arm64 P4 transfer')
     parser.add_argument('--base-url')
     parser.add_argument('--host', choices=sdk_lock.HOSTS, required=True)
     parser.add_argument('--cache-writer', help='existing POSIX group ID or Windows SID')
