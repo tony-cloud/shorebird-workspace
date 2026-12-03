@@ -161,6 +161,50 @@ def replace_once(text, old, new):
     return text.replace(old, new, 1)
 
 
+def remove_fixture_crashlytics_upload(source):
+    # The pinned Xcode project also has an unreferenced FlutterFire phase.
+    # Follow Runner's build phases so only its active upload is removed.
+    object_id = r'[0-9A-F]{24}'
+    objects = re.finditer(
+        rf'^\t\t(?P<id>{object_id})(?: /\* (?P<comment>[^\n]*) \*/)? = \{{\n'
+        r'(?P<body>(?:\t{3}[^\n]*\n)*)\t\t\};\n',
+        source, re.M,
+    )
+    by_id = {}
+    for obj in objects:
+        require(obj['id'] not in by_id, 'Duplicate Xcode project object in the DaliMaster fixture')
+        by_id[obj['id']] = obj
+    runners = [obj['body'] for obj in by_id.values()
+               if '\t\t\tisa = PBXNativeTarget;\n' in obj['body'] and '\t\t\tname = Runner;\n' in obj['body']]
+    require(len(runners) == 1, 'Expected one Runner target in the DaliMaster fixture')
+    phase_lists = re.findall(r'^\t{3}buildPhases = \(\n((?:\t{4}[^\n]*\n)*)\t{3}\);$', runners[0], re.M)
+    require(len(phase_lists) == 1, 'Unexpected Runner build phase list in the DaliMaster fixture')
+    references = list(re.finditer(
+        rf'^\t{{4}}(?P<id>{object_id})(?: /\* (?P<comment>[^\n]*) \*/)?,\n', phase_lists[0], re.M,
+    ))
+    require(len(references) == len(phase_lists[0].splitlines()) and
+            all(ref['id'] in by_id for ref in references),
+            'Unexpected Runner build phase reference in the DaliMaster fixture')
+
+    markers = ('upload-crashlytics-symbols', 'Crashlytics/run', 'Crashlytics/upload-symbols')
+    uploads = [(ref, by_id[ref['id']]) for ref in references
+               if any(marker in ref[0] or marker in by_id[ref['id']][0] for marker in markers)]
+    if not uploads:
+        return source
+    require(len(uploads) == 1, 'Expected one Runner Crashlytics upload phase in the DaliMaster fixture')
+    ref, phase = uploads[0]
+    title = 'FlutterFire: "flutterfire upload-crashlytics-symbols"'
+    name = f'\t\t\tname = {json.dumps(title)};\n'
+    script = re.search(r'^\t{3}shellScript = "([^\n]*)";$', phase['body'], re.M)
+    require(ref['comment'] == phase['comment'] == title and name in phase['body'] and
+            '\t\t\tisa = PBXShellScriptBuildPhase;\n' in phase['body'] and script is not None and
+            script[1].count(r'\nflutterfire upload-crashlytics-symbols ') == 1 and ' --platform=macos ' in script[1],
+            'Unexpected Runner Crashlytics upload phase in the DaliMaster fixture')
+    require(len(re.findall(rf'\b{phase["id"]}\b', source)) == 2,
+            'Runner Crashlytics upload phase has additional references in the DaliMaster fixture')
+    return replace_once(replace_once(source, ref[0], ''), phase[0], '')
+
+
 def profile_claims(profile, signer_sha1, now):
     raw = profile.get('Entitlements', {})
     identifier = raw.get('com.apple.application-identifier')
@@ -174,8 +218,10 @@ def profile_claims(profile, signer_sha1, now):
     certificates = [cert for cert in profile['DeveloperCertificates']
                     if hashlib.sha1(cert).hexdigest().upper() == signer_sha1]
     require(len(certificates) == 1, 'Provisioning profile does not authorize the selected signing certificate')
-    profile_id = profile['UUID']
-    require(str(uuid.UUID(profile_id)).upper() == profile_id, 'Invalid Apple provisioning profile UUID')
+    profile_id = profile.get('UUID')
+    require(isinstance(profile_id, str) and
+            re.fullmatch(r'[0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}', profile_id),
+            'Invalid Apple provisioning profile UUID')
     return identifier, profile_id, wire.H(certificates[0])
 
 
@@ -531,7 +577,7 @@ class DaliMaster:
         document['com.apple.developer.team-identifier'] = TEAM
         entitlements.write_bytes(plistlib.dumps(document))
         project_file = project / 'macos/Runner.xcodeproj/project.pbxproj'
-        source = project_file.read_text()
+        source = remove_fixture_crashlytics_upload(project_file.read_text())
         anchor = 'CODE_SIGN_ENTITLEMENTS = Runner/Release.entitlements;\n\t\t\t\tCODE_SIGN_STYLE = Automatic;'
         sign = '\n\t\t\t\t'.join((
             'CODE_SIGN_ENTITLEMENTS = Runner/Release.entitlements;',

@@ -11,11 +11,76 @@ import threading
 from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
-import uuid
 
 import p4_apple_lifecycle as apple
 import p4_dalimaster_guest as guest
 import p4_lifecycle as harness
+
+
+class FixtureXcodeTests(unittest.TestCase):
+    upload_id = '4935459555978542117E0892'
+    title = 'FlutterFire: "flutterfire upload-crashlytics-symbols"'
+    reference = f'\t\t\t\t{upload_id} /* {title} */,\n'
+    definition = (
+        f'\t\t{upload_id} /* {title} */ = {{\n'
+        '\t\t\tisa = PBXShellScriptBuildPhase;\n'
+        '\t\t\tname = "FlutterFire: \\"flutterfire upload-crashlytics-symbols\\"";\n'
+        '\t\t\tshellPath = /bin/sh;\n'
+        '\t\t\tshellScript = "\\nflutterfire upload-crashlytics-symbols --platform=macos --default-config=default\\n";\n'
+        '\t\t};\n'
+    )
+
+    def project(self, reference='', definition='', test_reference=''):
+        orphan = self.definition.replace(self.upload_id, '72FA2E372FB2D2C500E415BB')
+        return (
+            '// !$*UTF8*$!\n{\n\tobjects = {\n'
+            '\t\t33CC10EC2044A3C60003C045 /* Runner */ = {\n'
+            '\t\t\tisa = PBXNativeTarget;\n'
+            '\t\t\tbuildPhases = (\n'
+            '\t\t\t\t3399D490228B24CF009A79C7 /* ShellScript */,\n'
+            f'{reference}'
+            '\t\t\t);\n'
+            '\t\t\tname = Runner;\n'
+            '\t\t};\n'
+            '\t\t331C80D4294CF70F00263BE5 /* RunnerTests */ = {\n'
+            '\t\t\tisa = PBXNativeTarget;\n'
+            '\t\t\tbuildPhases = (\n'
+            '\t\t\t\t331C80D1294CF70F00263BE5 /* Sources */,\n'
+            f'{test_reference}'
+            '\t\t\t);\n'
+            '\t\t\tname = RunnerTests;\n'
+            '\t\t};\n'
+            '\t\t331C80D1294CF70F00263BE5 /* Sources */ = {\n'
+            '\t\t\tisa = PBXSourcesBuildPhase;\n'
+            '\t\t};\n'
+            '\t\t3399D490228B24CF009A79C7 /* ShellScript */ = {\n'
+            '\t\t\tisa = PBXShellScriptBuildPhase;\n'
+            '\t\t\tshellScript = "macos_assemble.sh embed";\n'
+            '\t\t};\n'
+            f'{definition}'
+            f'{orphan}'
+            '\t};\n}\n'
+        )
+
+    def test_removes_only_the_runner_upload_and_is_idempotent(self):
+        source = self.project(self.reference, self.definition)
+        normalized = apple.remove_fixture_crashlytics_upload(source)
+        self.assertEqual(normalized, self.project())
+        self.assertEqual(apple.remove_fixture_crashlytics_upload(normalized), normalized)
+
+    def test_rejects_unexpected_or_ambiguous_upload(self):
+        other_id = '72FA2E362FB2D2C500E415BB'
+        for source, error in (
+            (self.project(self.reference), 'Unexpected Runner build phase reference'),
+            (self.project(self.reference, self.definition.replace('--platform=macos', '--platform=ios')),
+             'Unexpected Runner Crashlytics upload phase'),
+            (self.project(self.reference, self.definition, self.reference), 'additional references'),
+            (self.project(self.reference + self.reference.replace(self.upload_id, other_id),
+                          self.definition + self.definition.replace(self.upload_id, other_id)),
+             'Expected one Runner Crashlytics upload phase'),
+        ):
+            with self.subTest(error=error), self.assertRaisesRegex(apple.AppleError, error):
+                apple.remove_fixture_crashlytics_upload(source)
 
 
 class AppleLifecycleTests(unittest.TestCase):
@@ -115,14 +180,23 @@ class AppleLifecycleTests(unittest.TestCase):
     def test_profile_requires_exact_identity_concrete_group_and_current_all_device_scope(self):
         certificate = b'public test certificate'
         signer = hashlib.sha1(certificate).hexdigest().upper()
+        profile_id = 'a1b2c3d4-0123-4567-89ab-0123456789cd'
         profile = {
             'Platform': ['OSX'], 'TeamIdentifier': [apple.TEAM], 'ProvisionsAllDevices': True,
-            'UUID': str(uuid.uuid4()).upper(), 'CreationDate': self.now - timedelta(days=1),
+            'UUID': profile_id.upper(), 'CreationDate': self.now - timedelta(days=1),
             'ExpirationDate': self.now + timedelta(days=1), 'DeveloperCertificates': [certificate],
             'Entitlements': {'com.apple.application-identifier': self.group},
         }
-        self.assertEqual(apple.profile_claims(profile, signer, self.now),
-                         (self.group, profile['UUID'], apple.wire.H(certificate)))
+        for spelling in (profile_id, profile_id.upper(), profile_id.capitalize()):
+            with self.subTest(spelling=spelling):
+                self.assertEqual(apple.profile_claims({**profile, 'UUID': spelling}, signer, self.now),
+                                 (self.group, spelling, apple.wire.H(certificate)))
+        for invalid_id in (
+            '{' + profile_id + '}', profile_id.replace('-', ''), ' ' + profile_id, profile_id + '\n',
+            'g' + profile_id[1:], profile_id.encode(), 1234, None,
+        ):
+            with self.subTest(invalid_id=invalid_id), self.assertRaisesRegex(apple.AppleError, 'Invalid.*UUID'):
+                apple.profile_claims({**profile, 'UUID': invalid_id}, signer, self.now)
         for mutation in (
             {'Platform': ['iOS']}, {'ProvisionsAllDevices': False},
             {'DeveloperCertificates': [b'different']}, {'ExpirationDate': self.now},

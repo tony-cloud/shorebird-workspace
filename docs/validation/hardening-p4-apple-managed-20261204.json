@@ -122,8 +122,71 @@
     "private_tmp_ownership_enabled": true,
     "sudo_requires_password": true
   },
+  "progress_after_source_milestone": {
+    "workspace_milestone": "f0bf9bb57b62f05973d8665dae8ae1b2ce00f670",
+    "native_production_attempt": {
+      "evidence_class": "native macOS ARM64 PRODUCT producer attempt with isolated frozen source and a disposable public catalog delegate",
+      "isolated_source": {
+        "workspace": "5d1e9ce149103e5e9cb48eec475a29c219bcf1e7",
+        "flutter": "1cc5a258696f47fbb1c97219056bc4829ac23c65",
+        "shorebird_cli": "9436bf4bdebcc52c1ac8a9b4bf577c621f6171f4"
+      },
+      "build_volume": {
+        "filesystem": "APFS",
+        "private_image_capacity_gib": 60,
+        "mount": "/private/tmp/p4-apple-mount.QFPCE9"
+      },
+      "result": "failed",
+      "failed_step": "Dart gen_snapshot link",
+      "ninja_step": 1231,
+      "ninja_total_at_failure": 5209,
+      "failure": "Pinned ld64.lld reported unknown arm64e.x1-macos and arm64e.x1-maccatalyst targets in Xcode 27.0 SDK TAPI stubs.",
+      "ninja_exit_code": 1,
+      "log": "/private/tmp/p4-apple-mount.QFPCE9/producer/p4-producer.log",
+      "signed_transfer_produced": false,
+      "policy_bypass_used": false,
+      "explicit_macos_sdk_14_producer_selection": "under diagnosis"
+    },
+    "stock_server_build": {
+      "evidence_class": "native binary build and inspected Go build metadata",
+      "result": "passed",
+      "artifact": "/private/tmp/p4-server-build.fbOiAI/shorebird-server",
+      "sha256": "81236a411494b69663cec4addbeb930d432433c44d0d07355181a9f39ee22ce4",
+      "go_version": "1.26.10",
+      "target": "darwin/arm64",
+      "source_revision": "aec02fc28772413a1e2fef355ca8f2641ee3fd9f",
+      "vcs_modified": false,
+      "modernc_sqlite_version": "1.33.1",
+      "vcs_stamping": "GIT_DIR and GIT_WORK_TREE explicitly selected the nested server checkout.",
+      "command": "go build -buildvcs=true -o /private/tmp/p4-server-build.fbOiAI/shorebird-server ./cmd/server",
+      "log": "/private/tmp/p4-server-build.fbOiAI/build.log",
+      "temporary_build_cache_removed": true,
+      "server_launched": false
+    },
+    "dalimaster_fixture_preparation": {
+      "evidence_class": "fixture tests, pinned Xcode project structure check and source review",
+      "paths": ["scripts/p4_apple_lifecycle.py", "scripts/test_p4_apple_lifecycle.py"],
+      "reviewed_behavior": [
+        "Use the UUID spelling from the signed profile and verify the profile hash again after the build.",
+        "Remove only the unique active Runner Crashlytics upload phase before fingerprinting the private copy, preserve orphan phases and reject ambiguous matches."
+      ],
+      "tests_passed": 17,
+      "pinned_pbxproj_structure_check": "passed",
+      "source_review": "accepted with no actionable findings",
+      "signed_p4_app_built_or_launched": false
+    },
+    "privileged_install_preflight": {
+      "probe_executed": false,
+      "probe_review": "pending",
+      "host_sudo_requires_authentication": true,
+      "guest_root_prlctl_exec_available": true,
+      "guest_protected_python_available": false,
+      "actual_root_install_executed": false,
+      "distinct_uid_permission_check_executed": false
+    }
+  },
   "pending": {
-    "managed_producer": "Freeze and build the native macOS ARM64 PRODUCT toolchain and its signed transfer. For the local run, configure the delegated catalog signer's public trust in the isolated frozen producer source and keep disposable trust out of main source.",
+    "managed_producer": "Resolve SDK selection on isolated frozen source and build the native macOS ARM64 PRODUCT toolchain and its signed transfer.",
     "protected_install": "Perform a real root offline installation and check access and isolation as the distinct enrolled build UID on an ownership-enforcing volume.",
     "apple_runtime": "Build and independently verify the final signed P4 app, then launch it and record authenticated Keychain enrollment and reopening against the actual provider.",
     "lifecycle": "Complete the stock release and independently approved patch lifecycle with the real updater against disposable SQLite and PostgreSQL backends, including cold and offline activation, expiry, revocation and recovery."
