@@ -9,6 +9,7 @@ import os
 import plistlib
 import re
 import shutil
+import stat
 import struct
 import subprocess
 import sys
@@ -29,6 +30,10 @@ from package_android_maven import package
 import p4_local_scope as local
 import release_trust
 import toolchain_bootstrap_bundles as bundles
+
+
+METAL_GN_ARG = 'shorebird_metal_toolchain_path'
+METAL_SDK_GN_ARG = 'shorebird_metal_shader_sdk_path'
 
 
 def _apple_host_archive(source: Path, output: Path) -> None:
@@ -80,39 +85,173 @@ def _macos_sdk_identity(requested: Path) -> dict:
 
 def _xcode_identity() -> dict:
     platform = Path(subprocess.check_output(
-        ['/usr/bin/xcrun', '--sdk', 'macosx', '--show-sdk-platform-path'], text=True).strip()).resolve(strict=True)
+        ['/usr/bin/xcrun', '--no-cache', '--sdk', 'macosx', '--show-sdk-platform-path'],
+        text=True).strip()).resolve(strict=True)
     developer = platform.parent.parent
     toolchain = (developer / 'Toolchains/XcodeDefault.xctoolchain').resolve(strict=True)
-    swiftc = Path(subprocess.check_output(['/usr/bin/xcrun', '--find', 'swiftc'],
+    swiftc = Path(subprocess.check_output(['/usr/bin/xcrun', '--no-cache', '--find', 'swiftc'],
                                          text=True).strip()).resolve(strict=True)
     version_output = subprocess.check_output(['/usr/bin/xcodebuild', '-version'], text=True).strip()
     version = re.fullmatch(r'Xcode (\S+)\nBuild version (\S+)', version_output)
     if (platform.name != 'MacOSX.platform' or not platform.is_dir() or not toolchain.is_dir()
             or not swiftc.is_file() or not swiftc.is_relative_to(toolchain)
             or swiftc != (toolchain / 'usr/bin/swiftc').resolve(strict=True) or version is None):
-        raise producer.ProducerError('--mac-sdk-path requires an active Xcode with its default toolchain')
+        raise producer.ProducerError('explicit Apple build inputs require an active Xcode with its default toolchain')
     return {'developer_dir': str(developer), 'version': version[1], 'build': version[2],
             'macos_platform_path': str(platform), 'host_toolchain_path': str(toolchain), 'swiftc_path': str(swiftc)}
 
 
+def _metal_manifest_field(value: str) -> bytes:
+    if re.search(r'[\x00-\x1f\x7f-\x9f]', value):
+        raise producer.ProducerError(f'Metal toolchain manifest field contains a control character: {value!r}')
+    return value.encode('utf-8')
+
+
+def _metal_link_target(path: Path, root: Path) -> str:
+    target = os.readlink(path)
+    if Path(target).is_absolute():
+        raise producer.ProducerError(f'{path}: Metal toolchain links must have relative targets inside {root}')
+    resolved = path.parent
+    for component in Path(target).parts:
+        try:
+            resolved = (resolved / component).resolve(strict=True)
+        except (OSError, RuntimeError) as error:
+            raise producer.ProducerError(f'{path}: invalid Metal toolchain link: {error}') from None
+        if not resolved.is_relative_to(root):
+            raise producer.ProducerError(f'{path}: Metal toolchain link escapes {root}')
+    return target
+
+
+def _metal_manifest(root: Path) -> dict:
+    # Canonical UTF-8 TSV, sorted by relative POSIX path. Hash regular files
+    # and record raw relative symlink targets without descending through links.
+    rows = {}
+    seen = set()
+    directories = [root]
+    regular_files = symlinks = regular_bytes = 0
+    while directories:
+        for path in directories.pop().iterdir():
+            name = _metal_manifest_field(path.relative_to(root).as_posix())
+            if name in seen:
+                raise producer.ProducerError(f'{path}: duplicate Metal toolchain manifest path')
+            seen.add(name)
+            info = path.lstat()
+            mode = str(stat.S_IMODE(info.st_mode)).encode('ascii')
+            if stat.S_ISDIR(info.st_mode):
+                directories.append(path)
+            elif stat.S_ISREG(info.st_mode):
+                digest, size = catalog._sha256_file(path)
+                if size != info.st_size:
+                    raise producer.ProducerError(f'{path}: Metal toolchain file changed during verification')
+                rows[name] = b'\t'.join((name, b'F', mode, str(size).encode('ascii'), digest.encode('ascii')))
+                regular_files += 1
+                regular_bytes += size
+            elif stat.S_ISLNK(info.st_mode):
+                target = _metal_manifest_field(_metal_link_target(path, root))
+                rows[name] = b'\t'.join((name, b'L', mode, target))
+                symlinks += 1
+            else:
+                raise producer.ProducerError(f'{path}: unsupported Metal toolchain file type')
+    manifest = b''.join(rows[name] + b'\n' for name in sorted(rows))
+    return {'manifest_sha256': local.sha256(manifest), 'regular_files': regular_files,
+            'symlinks': symlinks, 'regular_bytes': regular_bytes}
+
+
+def _metal_toolchain_identity(requested: Path, expected_sha256: str) -> dict:
+    if not re.fullmatch(r'[0-9a-f]{64}', expected_sha256):
+        raise producer.ProducerError('--metal-toolchain-sha256 requires a lowercase SHA-256 digest')
+    if not requested.is_absolute():
+        raise producer.ProducerError('--metal-toolchain-path requires an absolute path')
+    if requested.is_symlink():
+        raise producer.ProducerError(f'{requested}: expected a real Metal.xctoolchain directory')
+    root = requested.resolve(strict=True)
+    if root.name != 'Metal.xctoolchain' or not root.is_dir():
+        raise producer.ProducerError(f'{requested}: expected a real Metal.xctoolchain directory')
+    producer.ht.gn_fragment({METAL_GN_ARG: str(root)})
+    manifest = _metal_manifest(root)
+    if manifest['manifest_sha256'] != expected_sha256:
+        raise producer.ProducerError(f'{root}: Metal toolchain differs from the independently supplied SHA-256')
+
+    metadata_path = root / 'ToolchainInfo.plist'
+    metadata = plistlib.loads(metadata_path.read_bytes())
+    identifier = metadata.get('Identifier') if isinstance(metadata, dict) else None
+    if not isinstance(identifier, str) or not re.fullmatch(r'com\.apple\.dt\.toolchain\.Metal\.[0-9]+(?:\.[0-9]+)*', identifier):
+        raise producer.ProducerError(f'{metadata_path}: expected an Apple Metal toolchain identifier')
+
+    identity = {'path': str(root), 'identifier': identifier, **manifest}
+    for name, relative in (('launcher', 'usr/bin/metal'), ('compiler', 'usr/metal/current/bin/metal'),
+                           ('linker', 'usr/metal/current/bin/air-lld')):
+        binary = (root / relative).resolve(strict=True)
+        mode = binary.stat().st_mode
+        if not binary.is_relative_to(root) or not stat.S_ISREG(mode) or not mode & 0o111:
+            raise producer.ProducerError(f'{root / relative}: expected an executable inside the Metal toolchain')
+        subprocess.run(['/usr/bin/codesign', '--verify', '--strict', '-R=anchor apple', str(binary)], check=True)
+        identity[f'{name}_path'] = str(binary)
+
+    version_output = subprocess.check_output([identity['compiler_path'], '--version'], text=True)
+    version = re.match(r'Apple metal version ([0-9]+(?:\.[0-9]+)+)\b', version_output)
+    if version is None:
+        raise producer.ProducerError(f'{identity["compiler_path"]}: expected an Apple Metal compiler version')
+    return {**identity, 'compiler_version': version[1]}
+
+
+def _read_apple_build_inputs(args) -> dict | None:
+    if (args.metal_toolchain_path is None) != (args.metal_toolchain_sha256 is None):
+        raise producer.ProducerError('--metal-toolchain-path and --metal-toolchain-sha256 must be supplied together')
+    inputs = {}
+    if args.mac_sdk_path is not None:
+        inputs['macos_sdk'] = _macos_sdk_identity(args.mac_sdk_path)
+    if args.metal_toolchain_path is not None:
+        inputs['metal_toolchain'] = _metal_toolchain_identity(args.metal_toolchain_path, args.metal_toolchain_sha256)
+    if not inputs:
+        return None
+    inputs['xcode'] = _xcode_identity()
+    if 'metal_toolchain' in inputs:
+        env = os.environ.copy()
+        env.pop('TOOLCHAINS', None)
+        env.pop('SDKROOT', None)
+        shader_sdk_path = Path(subprocess.check_output(
+            ['/usr/bin/xcrun', '--no-cache', '--sdk', 'macosx', '--show-sdk-path'], text=True, env=env).strip())
+        if not shader_sdk_path.is_absolute():
+            raise producer.ProducerError('xcrun did not report an absolute macOS shader SDK path')
+        shader_sdk = _macos_sdk_identity(shader_sdk_path)
+        sdk_root = Path(inputs['xcode']['macos_platform_path']) / 'Developer/SDKs'
+        if not Path(shader_sdk['path']).is_relative_to(sdk_root):
+            raise producer.ProducerError(f'the Metal shader SDK must be inside the active Xcode: {sdk_root}')
+        inputs['metal_shader_sdk'] = shader_sdk
+    return inputs
+
+
+def _metal_gn_paths(inputs: dict) -> dict:
+    return {METAL_GN_ARG: inputs['metal_toolchain']['path'], METAL_SDK_GN_ARG: inputs['metal_shader_sdk']['path']}
+
+
 class LocalBuild(Build):
-    def __init__(self, args, work: Path, transfer: Path):
+    def __init__(self, args, work: Path, transfer: Path, apple_build_inputs: dict | None):
         super().__init__(argparse.Namespace(**{**vars(args), 'host': local.HOST, 'output': work / 'producer'}))
         self.payload = transfer / toolchain_base(self.selection['toolchain_id'])
         self.transfer = transfer
         self.scope = args.scope
         self._build_label = 'p4_' + work.name.removeprefix('p4-build-')
-        self.engine_outputs = []
+        self.engine_outputs = {}
         self.sdk_output = self.dart / 'xcodebuild/ReleaseARM64'
-        self.requested_mac_sdk = args.mac_sdk_path
-        self.apple_build_inputs = self._read_apple_build_inputs() if self.requested_mac_sdk is not None else None
+        self.apple_build_inputs = apple_build_inputs
 
-    def _read_apple_build_inputs(self) -> dict:
-        return {'macos_sdk': _macos_sdk_identity(self.requested_mac_sdk), 'xcode': _xcode_identity()}
-
-    def _check_macos_sdk_args(self, output: Path, *, dart: bool = False) -> None:
+    def _check_apple_args(self, output: Path, *, mac_engine: bool = False, dart: bool = False) -> None:
+        if self.apple_build_inputs is None:
+            return
         args_path = output / 'args.gn'
         fields = producer.ht.parse_args_gn(args_path.read_text(encoding='utf-8'))
+        if mac_engine and 'metal_toolchain' in self.apple_build_inputs:
+            for name, path in _metal_gn_paths(self.apple_build_inputs).items():
+                if fields.get(name) != producer.ht._gn_value(path):
+                    raise producer.ProducerError(f'{args_path}: {name} must select {path}')
+        else:
+            for name in (METAL_GN_ARG, METAL_SDK_GN_ARG):
+                if name in fields:
+                    raise producer.ProducerError(f'{args_path}: unexpected {name}')
+        if 'macos_sdk' not in self.apple_build_inputs or not (mac_engine or dart):
+            return
         sdk = self.apple_build_inputs['macos_sdk']['path']
         if fields.get('mac_sdk_path') != producer.ht._gn_value(sdk):
             raise producer.ProducerError(f'{args_path}: mac_sdk_path must select {sdk}')
@@ -133,21 +272,19 @@ class LocalBuild(Build):
     def check_apple_build_inputs(self) -> None:
         if self.apple_build_inputs is None:
             return
-        if self._read_apple_build_inputs() != self.apple_build_inputs:
-            raise producer.ProducerError('the macOS SDK or Xcode inputs changed during the local P4 build')
-        self._check_macos_sdk_args(self.sdk_output, dart=True)
-        for output in self.engine_outputs:
-            self._check_macos_sdk_args(output)
+        if _read_apple_build_inputs(self.options) != self.apple_build_inputs:
+            raise producer.ProducerError('the Apple build inputs changed during the local P4 build')
+        self._check_apple_args(self.sdk_output, dart=True)
+        for output, mac_engine in self.engine_outputs.items():
+            self._check_apple_args(output, mac_engine=mac_engine)
 
     def configure_sdk(self, options: list[str]) -> None:
-        if self.apple_build_inputs is None:
-            super().configure_sdk(options)
-            return
-        fragment = producer.ht.gn_fragment({'mac_sdk_path': self.apple_build_inputs['macos_sdk']['path'],
-                                            'mac_enable_relative_sdk_path': False})
-        options = [f'{option} {fragment}' if option.startswith('--gn-args=') else option for option in options]
+        if self.apple_build_inputs and 'macos_sdk' in self.apple_build_inputs:
+            fragment = producer.ht.gn_fragment({'mac_sdk_path': self.apple_build_inputs['macos_sdk']['path'],
+                                                'mac_enable_relative_sdk_path': False})
+            options = [f'{option} {fragment}' if option.startswith('--gn-args=') else option for option in options]
         super().configure_sdk(options)
-        self._check_macos_sdk_args(self.sdk_output, dart=True)
+        self._check_apple_args(self.sdk_output, dart=True)
 
     def sdk(self):
         output_root = self.sdk_output.parent
@@ -164,12 +301,16 @@ class LocalBuild(Build):
         path = self.engine / 'out' / target
         if path.exists() or path.is_symlink():
             raise producer.ProducerError(f'expected a fresh GN output at {path}')
-        self.engine_outputs.append(path)
-        if self.apple_build_inputs is not None:
-            options = (*options, '--mac-sdk-path=' + self.apple_build_inputs['macos_sdk']['path'])
+        mac_engine = '--mac' in options
+        self.engine_outputs[path] = mac_engine
+        if mac_engine and self.apple_build_inputs:
+            if 'macos_sdk' in self.apple_build_inputs:
+                options = (*options, '--mac-sdk-path=' + self.apple_build_inputs['macos_sdk']['path'])
+            if 'metal_toolchain' in self.apple_build_inputs:
+                fragment = producer.ht.gn_fragment(_metal_gn_paths(self.apple_build_inputs))
+                options = (*options, '--gn-args=' + fragment)
         output = super().configure_engine(target, mode, options, interpreter=interpreter, ios=ios)
-        if self.apple_build_inputs is not None:
-            self._check_macos_sdk_args(output)
+        self._check_apple_args(output, mac_engine=mac_engine)
         return output
 
     def check_source_inputs(self):
@@ -349,9 +490,8 @@ def _measure_catalog(build: LocalBuild, args, work: Path, flutter_lock: bytes) -
 
 
 def produce(args) -> Path:
-    if args.mac_sdk_path is not None and args.scope != local.APPLE_SCOPE:
-        raise producer.ProducerError('--mac-sdk-path requires the macOS ARM64 interpreter scope')
     local.require_host(local.HOST)
+    apple_build_inputs = _read_apple_build_inputs(args)
     args.workspace_root = catalog.ROOT.resolve()
     args.profile = 'hardened'
     args.diversification_profile = None
@@ -368,7 +508,7 @@ def produce(args) -> Path:
         installer._protect_private_stage(work)
         stage = work / 'output'
         stage.mkdir(mode=0o700)
-        build = LocalBuild(args, work, stage / 'store')
+        build = LocalBuild(args, work, stage / 'store', apple_build_inputs)
         build.check_source_inputs()
         if build.sdk_output.exists() or build.sdk_output.is_symlink():
             raise producer.ProducerError(f'local provenance needs a fresh SDK output at {build.sdk_output}')
@@ -466,7 +606,9 @@ def main(argv=None):
     parser.add_argument('--release-trust', required=True, type=Path)
     parser.add_argument('--signing-key', required=True, type=Path)
     parser.add_argument('--pub-mirror', action='append', nargs=2, default=[], metavar=('REPOSITORY', 'MIRROR'))
-    parser.add_argument('--mac-sdk-path', type=Path, help='Absolute path to an installed SDK for the macOS ARM64 scope')
+    parser.add_argument('--mac-sdk-path', type=Path, help='Absolute path to an installed SDK for the Darwin builds')
+    parser.add_argument('--metal-toolchain-path', type=Path, help='Absolute path to an external Apple Metal.xctoolchain')
+    parser.add_argument('--metal-toolchain-sha256', help='Independently pinned SHA-256 of the full Metal toolchain manifest')
     parser.add_argument('--output', required=True, type=Path)
     args = parser.parse_args(argv)
     try:

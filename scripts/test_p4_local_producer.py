@@ -1,6 +1,9 @@
 import json
+import os
 from pathlib import Path
 import plistlib
+import shutil
+import stat
 import sys
 import tempfile
 from types import SimpleNamespace
@@ -44,13 +47,13 @@ class AppleBuildInputsTest(unittest.TestCase):
 
     def new_build(self):
         build = local_producer.LocalBuild.__new__(local_producer.LocalBuild)
-        build.requested_mac_sdk = self.sdk
+        build.options = SimpleNamespace(mac_sdk_path=self.sdk, metal_toolchain_path=None, metal_toolchain_sha256=None)
         build.apple_build_inputs = {'macos_sdk': local_producer._macos_sdk_identity(self.sdk), 'xcode': self.xcode}
         build.dart = self.root / 'dart'
         build.engine = self.root / 'engine'
         build.os = 'darwin'
         build.sdk_output = build.dart / 'xcodebuild/ReleaseARM64'
-        build.engine_outputs = []
+        build.engine_outputs = {}
         build._build_label = 'p4_test'
         build.selection = {'dart_sdk_revision': 'a' * 40}
         build.description = {'security_profile': 'hardened', 'gn': {}}
@@ -69,8 +72,8 @@ class AppleBuildInputsTest(unittest.TestCase):
             'system_version_sha256': local.sha256(self.system.read_bytes()),
         })
         commands = {
-            ('/usr/bin/xcrun', '--sdk', 'macosx', '--show-sdk-platform-path'): str(self.platform),
-            ('/usr/bin/xcrun', '--find', 'swiftc'): str(self.swiftc),
+            ('/usr/bin/xcrun', '--no-cache', '--sdk', 'macosx', '--show-sdk-platform-path'): str(self.platform),
+            ('/usr/bin/xcrun', '--no-cache', '--find', 'swiftc'): str(self.swiftc),
             ('/usr/bin/xcodebuild', '-version'): 'Xcode 27.0\nBuild version 27A266a\n',
         }
         with mock.patch.object(local_producer.subprocess, 'check_output',
@@ -119,8 +122,12 @@ class AppleBuildInputsTest(unittest.TestCase):
             build.configure_sdk(options)
             run.assert_called_once_with([sys.executable, 'tools/gn.py', *options], build.dart)
 
-    def test_both_engine_configurations_use_the_dedicated_sdk_argument(self):
+    def test_only_macos_engine_configurations_use_explicit_sdk_and_metal(self):
         build = self.new_build()
+        metal = self.root / 'Metal.xctoolchain'
+        shader_sdk = self.platform / 'Developer/SDKs/MacOSX.sdk'
+        build.apple_build_inputs['metal_toolchain'] = {'path': str(metal)}
+        build.apple_build_inputs['metal_shader_sdk'] = {'path': str(shader_sdk)}
         platform_link = self.root / 'platform-link'
         platform_link.symlink_to(self.platform)
         toolchain_link = self.root / 'toolchain-link'
@@ -128,17 +135,67 @@ class AppleBuildInputsTest(unittest.TestCase):
 
         def run(command, cwd):
             self.assertEqual(cwd, build.engine)
-            self.assertEqual(command.count('--mac-sdk-path=' + str(self.sdk)), 1)
+            sdk_arg = '--mac-sdk-path=' + str(self.sdk)
+            metal_arg = (f'--gn-args=shorebird_metal_toolchain_path="{metal}" '
+                         f'shorebird_metal_shader_sdk_path="{shader_sdk}"')
+            output = build.engine / 'out' / command[2].split('=', 1)[1]
             self.assertNotIn('mac_sdk_path', command[-1])
-            self.write_gn(build.engine / 'out' / command[2].split('=', 1)[1], f'mac_sdk_path = "{self.sdk}"',
-                          f'mac_platform_path = "{platform_link}"', f'mac_host_toolchain_path = "{toolchain_link}"',
+            if '--android' in command:
+                self.assertNotIn(sdk_arg, command)
+                self.assertFalse(any('shorebird_metal_' in arg for arg in command))
+                self.write_gn(output, 'target_os = "android"', 'mac_sdk_path = "/default.sdk"')
+                return
+            self.assertEqual(command.count(sdk_arg), 1)
+            self.assertEqual(command.count(metal_arg), 1)
+            self.write_gn(output, f'mac_sdk_path = "{self.sdk}"', f'shorebird_metal_toolchain_path = "{metal}"',
+                          f'shorebird_metal_shader_sdk_path = "{shader_sdk}"', f'mac_platform_path = "{platform_link}"',
+                          f'mac_host_toolchain_path = "{toolchain_link}"',
                           f'swift_toolchain_path = "{toolchain_link}"')
 
         with mock.patch.object(build_inputs, 'run', side_effect=run) as gn:
             for label, mode in (('host', 'debug'), ('font', 'release')):
                 self.assertEqual(build.configure_engine(label, mode, ('--mac', '--mac-cpu=arm64'), interpreter=True),
                                  build.engine / 'out' / f'p4_test_{label}')
-            self.assertEqual(gn.call_count, 2)
+            build.configure_engine('android_arm64', 'release', ('--android', '--android-cpu=arm64'), interpreter=False)
+            self.assertEqual(gn.call_count, 3)
+
+    def test_gn_rejects_missing_wrong_duplicate_or_cross_target_metal(self):
+        build = self.new_build()
+        del build.apple_build_inputs['macos_sdk']
+        metal = self.root / 'Metal.xctoolchain'
+        shader_sdk = self.platform / 'Developer/SDKs/MacOSX.sdk'
+        build.apple_build_inputs['metal_toolchain'] = {'path': str(metal)}
+        build.apple_build_inputs['metal_shader_sdk'] = {'path': str(shader_sdk)}
+        metal_field = f'shorebird_metal_toolchain_path = "{metal}"'
+        sdk_field = f'shorebird_metal_shader_sdk_path = "{shader_sdk}"'
+        output = self.root / 'out'
+        for fields, error_type in (((sdk_field,), ProducerError), ((metal_field,), ProducerError),
+                                   (('shorebird_metal_toolchain_path = "/wrong"', sdk_field), ProducerError),
+                                   ((metal_field, 'shorebird_metal_shader_sdk_path = "/wrong"'), ProducerError),
+                                   ((metal_field, metal_field, sdk_field), ToolchainError),
+                                   ((metal_field, sdk_field, sdk_field), ToolchainError)):
+            with self.subTest(fields=fields):
+                self.write_gn(output, *fields)
+                with self.assertRaisesRegex(error_type, 'shorebird_metal_(toolchain|shader_sdk)_path'):
+                    build._check_apple_args(output, mac_engine=True)
+        self.write_gn(output, metal_field, sdk_field)
+        build._check_apple_args(output, mac_engine=True)
+        for dart in (True, False):
+            for field in (metal_field, sdk_field):
+                self.write_gn(output, field)
+                with (self.subTest(dart=dart, field=field),
+                      self.assertRaisesRegex(ProducerError, 'unexpected shorebird_metal_(toolchain|shader_sdk)_path')):
+                    build._check_apple_args(output, dart=dart)
+
+    def test_metal_only_does_not_change_dart_gn_command(self):
+        build = self.new_build()
+        build.apple_build_inputs = {'metal_toolchain': {'path': str(self.root / 'Metal.xctoolchain')},
+                                    'metal_shader_sdk': {'path': str(self.platform / 'Developer/SDKs/MacOSX.sdk')}}
+        options = build_inputs.sdk_gn_options(build.selection, build.description, 'arm64')
+        self.write_gn(build.sdk_output, 'target_os = "mac"')
+        with mock.patch.object(build_inputs, 'run') as run:
+            build.configure_sdk(options)
+            run.assert_called_once_with([sys.executable, 'tools/gn.py', *options], build.dart)
 
     def test_gn_rejects_missing_wrong_or_duplicate_sdk_and_wrong_xcode(self):
         build = self.new_build()
@@ -148,10 +205,10 @@ class AppleBuildInputsTest(unittest.TestCase):
             with self.subTest(fields=fields):
                 self.write_gn(build.sdk_output, *fields)
                 with self.assertRaisesRegex(error_type, 'mac_sdk_path|mac_enable_relative_sdk_path'):
-                    build._check_macos_sdk_args(build.sdk_output, dart=True)
+                    build._check_apple_args(build.sdk_output, dart=True)
         self.write_gn(build.sdk_output, sdk_field, f'mac_platform_path = "{self.developer}"')
         with self.assertRaisesRegex(ProducerError, 'mac_platform_path must resolve to active Xcode'):
-            build._check_macos_sdk_args(build.sdk_output)
+            build._check_apple_args(build.sdk_output, mac_engine=True)
 
     def test_gn_requires_the_active_xcode_swift_toolchain(self):
         build = self.new_build()
@@ -161,7 +218,7 @@ class AppleBuildInputsTest(unittest.TestCase):
             with self.subTest(swift_fields=swift_fields):
                 self.write_gn(build.sdk_output, *fields, *swift_fields)
                 with self.assertRaisesRegex(ProducerError, 'swift_toolchain_path must resolve to active Xcode'):
-                    build._check_macos_sdk_args(build.sdk_output)
+                    build._check_apple_args(build.sdk_output, mac_engine=True)
 
     def test_prepublication_rechecks_inputs_and_generated_args(self):
         build = self.new_build()
@@ -175,12 +232,147 @@ class AppleBuildInputsTest(unittest.TestCase):
             with self.assertRaisesRegex(ProducerError, 'inputs changed'):
                 build.check_apple_build_inputs()
 
-    def test_non_apple_scope_rejects_sdk_before_any_host_or_build_work(self):
-        args = SimpleNamespace(scope=local.SCOPE, mac_sdk_path=self.sdk)
-        with mock.patch.object(local, 'require_host') as require_host:
-            with self.assertRaisesRegex(ProducerError, 'requires the macOS ARM64 interpreter scope'):
-                local_producer.produce(args)
-            require_host.assert_not_called()
+    def test_each_scope_keeps_shader_sdk_separate_from_explicit_host_sdk(self):
+        shader_sdk = self.platform / 'Developer/SDKs/MacOSX.sdk'
+        shutil.copytree(self.sdk, shader_sdk)
+        (shader_sdk / self.settings.relative_to(self.sdk)).write_text(
+            json.dumps({'Version': '27.0', 'CanonicalName': 'macosx27.0'}), encoding='utf-8')
+        (shader_sdk / self.system.relative_to(self.sdk)).write_bytes(plistlib.dumps({
+            'ProductVersion': '27.0', 'ProductBuildVersion': '26A425',
+        }))
+        toolchain = self.root / 'Metal.xctoolchain'
+        metal_identity = {'path': str(toolchain), 'manifest_sha256': 'a' * 64}
+        for scope in local.SCOPES:
+            with (self.subTest(scope=scope),
+                  mock.patch.object(local_producer, '_metal_toolchain_identity', return_value=metal_identity) as metal,
+                  mock.patch.object(local_producer, '_xcode_identity', return_value=self.xcode),
+                  mock.patch.object(local_producer.subprocess, 'check_output', return_value=f'{shader_sdk}\n') as xcrun):
+                args = SimpleNamespace(scope=scope, mac_sdk_path=self.sdk, metal_toolchain_path=toolchain,
+                                       metal_toolchain_sha256='a' * 64)
+                inputs = local_producer._read_apple_build_inputs(args)
+                self.assertEqual(inputs['macos_sdk']['path'], str(self.sdk))
+                self.assertEqual(inputs['metal_toolchain'], metal_identity)
+                self.assertEqual(inputs['metal_shader_sdk']['path'], str(shader_sdk))
+                self.assertEqual(inputs['metal_shader_sdk']['version'], '27.0')
+                metal.assert_called_once_with(toolchain, 'a' * 64)
+                self.assertEqual(xcrun.call_args.args[0],
+                                 ['/usr/bin/xcrun', '--no-cache', '--sdk', 'macosx', '--show-sdk-path'])
+
+    def test_metal_options_are_paired_before_source_or_tool_work(self):
+        for toolchain, pin in ((self.root / 'Metal.xctoolchain', None), (None, 'a' * 64)):
+            args = SimpleNamespace(mac_sdk_path=None, metal_toolchain_path=toolchain, metal_toolchain_sha256=pin)
+            with (self.subTest(toolchain=toolchain), mock.patch.object(local, 'require_host'),
+                  mock.patch.object(local_producer, 'LocalBuild') as build,
+                  mock.patch.object(local_producer, '_xcode_identity') as xcode):
+                with self.assertRaisesRegex(ProducerError, 'must be supplied together'):
+                    local_producer.produce(args)
+                build.assert_not_called()
+                xcode.assert_not_called()
+
+
+class MetalToolchainTest(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.parent = Path(temporary.name).resolve()
+        self.root = self.parent / 'Metal.xctoolchain'
+        self.identifier = 'com.apple.dt.toolchain.Metal.1234.5.6'
+        self.launcher = 'usr/bin/metal'
+        self.compiler = 'usr/metal/1234/bin/metal'
+        self.linker = 'usr/metal/1234/bin/air-lld'
+        self.header = 'usr/metal/1234/include/metal_stdlib'
+        self.metadata = plistlib.dumps({'Identifier': self.identifier})
+        self.files = {
+            'ToolchainInfo.plist': (0o644, self.metadata),
+            self.launcher: (0o755, b'Apple launcher'),
+            self.compiler: (0o755, b'Apple compiler'),
+            self.linker: (0o755, b'Apple linker'),
+            self.header: (0o644, b'Apple Metal standard library'),
+        }
+        for name, (mode, data) in self.files.items():
+            path = self.root / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(data)
+            path.chmod(mode)
+        link = self.root / 'usr/metal/current'
+        link.symlink_to('1234')
+        rows = [f'{name}\tF\t{mode}\t{len(data)}\t{local.sha256(data)}\n' for name, (mode, data) in self.files.items()]
+        rows.append(f'usr/metal/current\tL\t{stat.S_IMODE(link.lstat().st_mode)}\t1234\n')
+        self.pin = local.sha256(''.join(sorted(rows)).encode('utf-8'))
+
+    def test_pin_identity_and_apple_anchor_validation(self):
+        with (mock.patch.object(local_producer.subprocess, 'run') as verify,
+              mock.patch.object(local_producer.subprocess, 'check_output',
+                                return_value='Apple metal version 1234.5 (metalfe-1234.5.6)\n') as version):
+            identity = local_producer._metal_toolchain_identity(self.root, self.pin)
+        self.assertEqual(identity, {
+            'path': str(self.root), 'identifier': self.identifier, 'manifest_sha256': self.pin,
+            'compiler_version': '1234.5', 'regular_files': 5, 'symlinks': 1,
+            'regular_bytes': sum(len(data) for _, data in self.files.values()),
+            'launcher_path': str(self.root / self.launcher), 'compiler_path': str(self.root / self.compiler),
+            'linker_path': str(self.root / self.linker),
+        })
+        self.assertEqual(verify.call_args_list, [mock.call(
+            ['/usr/bin/codesign', '--verify', '--strict', '-R=anchor apple', str(self.root / binary)], check=True
+        ) for binary in (self.launcher, self.compiler, self.linker)])
+        version.assert_called_once_with([str(self.root / self.compiler), '--version'], text=True)
+
+    def test_bad_pins_and_header_or_linker_mutations_prevent_tool_execution(self):
+        with (mock.patch.object(local_producer.subprocess, 'run') as verify,
+              mock.patch.object(local_producer.subprocess, 'check_output') as version):
+            for pin, error in (('a' * 63, 'lowercase SHA-256'), ('a' * 64, 'independently supplied SHA-256')):
+                with self.subTest(pin=pin), self.assertRaisesRegex(ProducerError, error):
+                    local_producer._metal_toolchain_identity(self.root, pin)
+            for name in (self.header, self.linker):
+                data = self.files[name][1]
+                path = self.root / name
+                path.write_bytes(data[::-1])
+                with self.subTest(name=name), self.assertRaisesRegex(ProducerError, 'independently supplied SHA-256'):
+                    local_producer._metal_toolchain_identity(self.root, self.pin)
+                path.write_bytes(data)
+            verify.assert_not_called()
+            version.assert_not_called()
+
+    def test_prepublication_rejects_changed_metal_tree(self):
+        build = local_producer.LocalBuild.__new__(local_producer.LocalBuild)
+        build.options = SimpleNamespace(mac_sdk_path=None, metal_toolchain_path=self.root,
+                                        metal_toolchain_sha256=self.pin)
+        build.apple_build_inputs = {'metal_toolchain': {'manifest_sha256': self.pin}}
+        (self.root / self.header).write_bytes(b'changed')
+        with mock.patch.object(local_producer.subprocess, 'run') as verify:
+            with self.assertRaisesRegex(ProducerError, 'independently supplied SHA-256'):
+                build.check_apple_build_inputs()
+            verify.assert_not_called()
+
+    def test_manifest_rejects_escape_control_characters_and_special_files(self):
+        outside = self.parent / 'outside'
+        outside.touch()
+        unexpected = self.root / 'unexpected'
+        for destination, error in (('../outside', 'escapes'), (str(self.root / self.launcher), 'relative targets')):
+            unexpected.symlink_to(destination)
+            with self.subTest(destination=destination), self.assertRaisesRegex(ProducerError, error):
+                local_producer._metal_manifest(self.root)
+            unexpected.unlink()
+        bad_name = self.root / 'bad\tname'
+        bad_name.touch()
+        with self.assertRaisesRegex(ProducerError, 'control character'):
+            local_producer._metal_manifest(self.root)
+        bad_name.unlink()
+        os.mkfifo(unexpected)
+        with self.assertRaisesRegex(ProducerError, 'unsupported Metal toolchain file type'):
+            local_producer._metal_manifest(self.root)
+
+    def test_toolchain_path_must_be_absolute_gn_safe_and_a_real_root(self):
+        with self.assertRaisesRegex(ProducerError, 'requires an absolute path'):
+            local_producer._metal_toolchain_identity(Path(self.root.name), self.pin)
+        link = self.parent / 'alias'
+        link.symlink_to(self.root)
+        with self.assertRaisesRegex(ProducerError, 'real Metal.xctoolchain directory'):
+            local_producer._metal_toolchain_identity(link, self.pin)
+        unsafe = self.parent / 'GN unsafe'
+        unsafe.mkdir()
+        with self.assertRaisesRegex(ToolchainError, 'unexpected GN value'):
+            local_producer._metal_toolchain_identity(self.root.rename(unsafe / self.root.name), self.pin)
 
 
 if __name__ == '__main__':

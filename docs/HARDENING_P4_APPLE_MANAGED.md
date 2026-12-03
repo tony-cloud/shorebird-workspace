@@ -8,7 +8,11 @@ Freeze the workspace and fork commits after updating the Flutter `DEPS` and CLI 
 
 Select the operator's release pins, signed release delegations and delegated production catalog signer. Pin the signer's public key in the frozen Flutter source. Supply the locked Flutter tools dependencies and version metadata described in the managed installer guide. [Managed installer guide](HARDENING_MANAGED_INSTALL.md)
 
+For this validation, keep the frozen sources, build outputs, transfer staging, caches and logs on TonyCL6APFS. Set `external_tmp` to an existing writable absolute directory on that storage before running the producer. Confirm the image file's host location if the directory is inside a mounted image. The private transfer parent must be outside the frozen workspace and backed by the same external storage. [Storage correction](HARDENING_STORAGE_CORRECTION_20261204.md)
+
 ```sh
+export TMPDIR="$external_tmp"
+test -d "$TMPDIR" && test -w "$TMPDIR" &&
 python3 scripts/p4_local_producer.py \
   --scope darwin-arm64-macos-arm64-interpreter-full \
   --release-pins "$release_pins" --release-trust "$release_trust" \
@@ -33,7 +37,26 @@ Add `--mac-sdk-path /Library/Developer/CommandLineTools/SDKs/MacOSX14.0.sdk` to 
 
 Keep full Xcode active and the synced engine platform and toolchain paths pointed at that installation. The engine uses that Xcode toolchain for Swift. The producer verifies the generated GN configuration and records the resolved SDK path, version, build, metadata digests and active Xcode in `operator-receipt.json`.
 
+### Select an external Metal toolchain
+
+Supply `--metal-toolchain-path "$metal_toolchain"` and `--metal-toolchain-sha256 "$metal_manifest_sha256"` together. Use the absolute path to an operator-approved Apple `Metal.xctoolchain` and obtain the manifest digest from an independently verified source. Keep the toolchain and Xcode selection fixed during the build. The producer checks the full manifest and Apple code signatures and records the toolchain and shader SDK identities in `operator-receipt.json`.
+
+The manifest is UTF-8. Sort the rows by the UTF-8 bytes of their relative POSIX paths. Separate fields with tabs and terminate each row with LF. Use the following fields in order.
+
+| Entry | Fields |
+| --- | --- |
+| Regular file | Path, `F`, decimal `stat.S_IMODE`, byte size, SHA-256 of the file |
+| Symbolic link | Path, `L`, decimal `stat.S_IMODE`, raw relative link target |
+
+Omit directory rows and traverse only real directories. The producer rejects links that escape the toolchain. The SHA-256 of the manifest's complete byte stream is the value for `--metal-toolchain-sha256`.
+
+The Darwin engine shader action uses the active Xcode macOS SDK, which the producer resolves and pins in GN. In the focused Ninja checks, Xcode 27.0 supplied the macOS 27.0 shader SDK. Use `--mac-sdk-path` to select macOS 14.0 for Dart and the engine C and C++ builds. The action keeps its module cache under the engine GN output. With both Metal options omitted, Impeller uses its default `xcrun` compiler command.
+
+Focused Ninja builds passed for both debug and release Metal shaders with these inputs, including the release `.metallibsym`. The full producer and signed transfer are still pending.
+
 ## Install and resolve the signed artifacts
+
+For this validation, run the root installation commands inside the duplicated macOS guest once its virtual disk is backed by TonyCL6APFS. The guest's boot Data volume then resides on the required external storage. The physical Mac's boot Data volume is on its internal disk. [Storage correction](HARDENING_STORAGE_CORRECTION_20261204.md) · [External signing guide](HARDENING_P4_EXTERNAL_SIGNING.md)
 
 Provision `installer-selection.json`, `local-scope.json`, `signer-trust.json` and `release-trust.json` on the running macOS boot Data volume through the operator's root-controlled path, outside the transfer and installation trees. The installation also belongs on boot Data. Use a root installer and enroll an existing non-root build account by numeric UID. The build account needs search access through the ancestors of the managed root. Use real paths such as `/Library/...`, with no symlink aliases. The transfer store, producer build directory, and producer SDK input can use other supported storage.
 
