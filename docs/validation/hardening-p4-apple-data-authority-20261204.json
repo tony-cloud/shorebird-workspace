@@ -1,7 +1,7 @@
 {
   "date": "2026-12-04",
   "record": "P4 managed Apple boot Data authority checkpoint",
-  "status": "focused_checks_passed_and_source_review_accepted",
+  "status": "source_milestone_and_live_host_permission_probe_passed",
   "p4_status": "incomplete",
   "contract": "docs/HARDENING_IMPLEMENTATION_CONTRACT.md#p4-separate-selection-executable-approval-and-key-provisioning",
   "checkpoint": "docs/HARDENING_RESUME_20261204.md",
@@ -30,6 +30,7 @@
     "final_source_review": "Accepted with no actionable findings after the final Flutter regular-resolve and CLI Apple classification corrections."
   },
   "component_milestones": {
+    "workspace": "9b1b9b544ca1b55c45a5b122d623cdc1ba1e7851",
     "flutter": "e1a264862e6869eb05fdaa4ddd5054db81bd7fee",
     "shorebird_cli": "4a49640bd9253d97a93daa9572afb95fa19e0c8c",
     "shorebird_cli_flutter_pin": "e1a264862e6869eb05fdaa4ddd5054db81bd7fee"
@@ -154,6 +155,7 @@
   },
   "privileged_install_preflight": {
     "evidence_class": "privileged permission probe preparation",
+    "scope": "Historical checkpoint before the physical host fixture attempts.",
     "probe_source": "/Users/tonylu/shorebird-validation-5a7c6853af6563ea/permission-probe.py",
     "expected_host_receipt": "/Users/tonylu/shorebird-validation-5a7c6853af6563ea/permission-receipt.json",
     "first_manual_attempt": "The command ran in the Parallels guest Terminal and raised FileNotFoundError. The host fixture did not run.",
@@ -176,9 +178,86 @@
     "actual_root_install_executed": false,
     "distinct_uid_permission_check_executed": false
   },
+  "replacement_probe_outcome": {
+    "probe_source_sha256": "f3bb6b65446ee552beb1175f57f6f1ac79846cf28fd256562b87576703b79ce5",
+    "result": "failed_before_validator_execution",
+    "evidence_class": "authenticated physical Mac host fixture attempt",
+    "receipt": "/Users/tonylu/shorebird-validation-5a7c6853af6563ea/permission-probe-receipt-20261204.json",
+    "failure": "The authenticated run created the fixture. Setting the 17-group list with setgroups failed before the unprivileged validator could run.",
+    "fixture_cleanup_completed": true
+  },
+  "live_host_permission_probe": {
+    "evidence_class": "privileged permission and validator probe on a disposable physical Mac host boot Data fixture",
+    "result": "passed",
+    "host": "macOS 26.7.2 arm64",
+    "python": "Apple Command Line Tools Python 3.9.6",
+    "probe_source": "/Users/tonylu/shorebird-validation-5a7c6853af6563ea/permission-probe-739e06eb24fb51ef.py",
+    "probe_source_sha256": "736bf958bc7d2ae9ec973aa214538f4aef865b9bb96cb327ae562f70992d24cb",
+    "bootstrap": "Touch ID authenticated sudo and the root bootstrap verified and executed the same source bytes.",
+    "root_uid": 0,
+    "build_account": {
+      "name": "tonylu",
+      "uid": 501,
+      "gid": 20,
+      "group_count": 17,
+      "identity_switch": "Protected native sudo -u loaded the account's full group list."
+    },
+    "permissions": {
+      "protected_attempts_denied": 9,
+      "protected_operations": ["write", "replace", "rename"],
+      "protected_errno": 13,
+      "protected_error": "EACCES",
+      "state_operations_allowed": 9
+    },
+    "validator": {
+      "clean_tree": "accepted",
+      "extended_acl": "The explicit ACL grant allowed an actual build-account write. The validator then rejected the extended ACL.",
+      "acl_removed": "accepted"
+    },
+    "fixture_cleanup": "Verified the exact disposable fixture path was absent.",
+    "probe_exit_code": 0,
+    "receipt_reader_exit_code": 0,
+    "operator_receipt": "/Users/tonylu/shorebird-validation-5a7c6853af6563ea/permission-probe-receipt-739e06eb24fb51ef.json",
+    "operator_receipt_uid": 501,
+    "operator_receipt_mode": "0600",
+    "original_root_receipt": "/private/tmp/shorebird-apple-probe-739e06eb24fb51ef.receipt.json",
+    "original_root_receipt_uid": 0,
+    "original_root_receipt_mode": "0600",
+    "actual_root_install_executed": false,
+    "signed_app_vm_and_keychain_exercised": false
+  },
+  "canonical_producer": {
+    "evidence_class": "active native macOS ARM64 PRODUCT producer using frozen copies of the reviewed authority source",
+    "status": "engine_ninja_in_progress",
+    "isolated_source": {
+      "workspace": "f7269586ae83691c6d294b038061c0de72c8fc55",
+      "flutter": "d1f8efda4988295756f26536c73a931d78d48a1a",
+      "shorebird_cli": "3f18bbe81bc4313f4b7d9dbbdb201b1ff3d7bc96"
+    },
+    "version_metadata": {
+      "path": "/private/tmp/p4-apple-mount.QFPCE9/producer/run-data-20261204/version-metadata/flutter-version.json",
+      "sha256": "f83a808e18fa2d21dc7723f1545cede4386c849e06b2c2f7967fed2bda7cd017"
+    },
+    "gen_snapshot_lc_build_version": { "platform": "MACOS", "minos": "14.0", "sdk": "14.0" },
+    "dart_sdk": "passed_build_only",
+    "cargo": "passed_build_only",
+    "engine_build": {
+      "status": "in_progress",
+      "ninja_steps_completed": 4269,
+      "ninja_steps_total": 6549,
+      "errors_observed": 0,
+      "gn_sdk": "MacOSX14.0.sdk",
+      "gn_deployment_target": "12.0",
+      "swift_sdk": "MacOSX14.0.sdk",
+      "swift_deployment_target": "12.0",
+      "swift_toolchain": "Active Xcode 27 toolchain"
+    },
+    "build_image_free_gib": 59,
+    "signed_transfer_produced": false
+  },
   "pending": {
-    "managed_producer": "Build the full native macOS ARM64 PRODUCT interpreter toolchain and signed transfer from frozen reviewed source.",
-    "protected_install": "Run the permission probe on the physical Mac, perform a real root offline install on boot Data, and verify access and isolation as the distinct enrolled build UID.",
+    "managed_producer": "Finish the native macOS ARM64 PRODUCT interpreter toolchain build and collect its signed transfer.",
+    "protected_install": "Perform a real root offline install on boot Data and verify access and isolation on the installed payload as the distinct enrolled build UID.",
     "apple_runtime": "Build and independently verify the final signed P4 DaliMaster app, then launch it in the Parallels guest and record authenticated Data Protection Keychain enrollment and reopening.",
     "lifecycle": "Complete the stock release and independently approved patch lifecycle with the real updater against disposable SQLite and PostgreSQL backends, including cold and offline activation, expiry, revocation and recovery."
   }
