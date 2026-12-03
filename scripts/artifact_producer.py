@@ -10,6 +10,7 @@ from contextlib import contextmanager
 import hashlib
 import os
 from pathlib import Path
+import plistlib
 import re
 import shutil
 import stat
@@ -23,7 +24,7 @@ import zipfile
 
 import artifact_catalog as ac
 import artifact_members as am
-from artifact_routes import (ANALYZER_ROUTE, BOOTSTRAP_PACKAGES, BOOTSTRAP_SOURCES, CATALOG_V4,
+from artifact_routes import (ANALYZER_ROUTE, APPLE_INTERPRETER_ROUTE, BOOTSTRAP_PACKAGES, BOOTSTRAP_SOURCES, CATALOG_V4,
                              ENGINE_PREFIX, HOSTS, MAVEN_EXTENSIONS, MAVEN_MODULES, materialize_route,
                              maven_route, safe_https_base, sdk_route, toolchain_base, validate_route)
 import dart_sdk_lock as sdk
@@ -44,6 +45,11 @@ _ARTIFACT_FIELDS = {'path', 'host', 'platform', 'sha256', 'size', 'configuration
 _GN_CONFIGURATIONS = {'release-engine', 'dart-sdk', 'host-kernel', 'platform-kernel', 'font-tools',
                       'snapshot-analyzer', 'aot-tools-kernel'}
 _MAC_COMPOSED = {ENGINE_PREFIX + f'darwin-x64-release/{name}.zip' for name in ('framework', 'gen_snapshot')}
+_APPLE_XCFRAMEWORK = 'FlutterMacOS.xcframework'
+_APPLE_FRAMEWORK = f'{_APPLE_XCFRAMEWORK}/macos-arm64/FlutterMacOS.framework'
+_APPLE_ENGINE = f'{_APPLE_FRAMEWORK}/Versions/A/FlutterMacOS'
+_APPLE_TOOLS = ('gen_snapshot_arm64', 'analyze_snapshot_arm64')
+MACOS_PACKAGING_MARKERS = {'entitlements.txt', 'without_entitlements.txt', 'unsigned_binaries.txt'}
 _PUBLIC_POLICY_FIELDS = ('shorebird_security_profile', 'shorebird_toolchain_id', 'shorebird_release_root',
                          'shorebird_release_min_delegations_version', 'shorebird_security_development_exceptions')
 OFFICIAL_COMPANIONS = (
@@ -148,6 +154,8 @@ def _expected_build_args(description: dict, route: str, platform: str, selection
             expected['shorebird_use_interpreter'] = 'true'
         else:
             expected.update(shorebird_use_interpreter='false', shorebird_enable_aot_patching='true')
+        if route == APPLE_INTERPRETER_ROUTE:
+            expected.update(is_debug='false')
     elif config == 'dart-sdk':
         expected.update(is_debug='false', is_release='true', is_product='false', verify_sdk_hash='true',
                         dart_sdk_verification_hash=f'"{selection["dart_sdk_revision"][:10]}"')
@@ -391,6 +399,9 @@ def _checked_members(archive: Path, route: str, host: str) -> dict[str, am.Membe
     if route == ENGINE_PREFIX + 'ios-release/artifacts.zip':
         executable.update(('gen_snapshot_arm64', 'analyze_snapshot_arm64'))
         files.update(('Flutter.xcframework/Info.plist', 'Flutter.xcframework/ios-arm64/Flutter.framework/Flutter'))
+    if route == APPLE_INTERPRETER_ROUTE:
+        executable.update(_APPLE_TOOLS)
+        files.update((f'{_APPLE_XCFRAMEWORK}/Info.plist', _APPLE_ENGINE))
     if route == ENGINE_PREFIX + 'darwin-x64-release/gen_snapshot.zip':
         executable.update(('gen_snapshot_arm64', 'gen_snapshot_x64'))
     if route == ENGINE_PREFIX + 'darwin-x64-release/artifacts.zip':
@@ -420,7 +431,49 @@ def _checked_members(archive: Path, route: str, host: str) -> dict[str, am.Membe
             raise ProducerError(f'{route}: missing regular member {name}')
         if name in executable and not suffix and not member.executable:
             raise ProducerError(f'{route}: {name} is not executable')
+    if route == APPLE_INTERPRETER_ROUTE:
+        _validate_apple_members(archive, members)
     return members
+
+
+def _validate_apple_members(path: Path, members: dict[str, am.Member]) -> None:
+    plist = f'{_APPLE_XCFRAMEWORK}/Info.plist'
+    if any(name.rsplit('/', 1)[-1] in MACOS_PACKAGING_MARKERS for name in members):
+        raise ProducerError(f'{path}: the macOS interpreter projection excludes legacy packaging metadata')
+    if any(name not in (*_APPLE_TOOLS, plist) and not name.startswith(_APPLE_FRAMEWORK + '/')
+           for name in members):
+        raise ProducerError(f'{path}: unexpected member outside the ARM64 macOS framework and tools')
+    framework = {name.removeprefix(_APPLE_FRAMEWORK + '/'): member for name, member in members.items()
+                 if name.startswith(_APPLE_FRAMEWORK + '/')}
+    am._verify_links(am._namespace({name: member.kind for name, member in framework.items()}), framework,
+                     confined=False)
+    links = {'Versions/Current': 'A', 'FlutterMacOS': 'Versions/Current/FlutterMacOS',
+             **{name: f'Versions/Current/{name}' for name in ('Headers', 'Modules', 'Resources')}}
+    if any((member := members.get(f'{_APPLE_FRAMEWORK}/{name}')) is None or member.link != target
+           for name, target in links.items()):
+        raise ProducerError(f'{path}: the macOS framework version links are incomplete or invalid')
+    if members[plist].size > 32 * 1024:
+        raise ProducerError(f'{path}: oversized XCFramework Info.plist')
+    with zipfile.ZipFile(path) as archive:
+        metadata = plistlib.loads(archive.read(plist))
+        libraries = metadata.get('AvailableLibraries') if isinstance(metadata, dict) else None
+        if not isinstance(libraries, list) or len(libraries) != 1 or not isinstance(libraries[0], dict):
+            raise ProducerError(f'{path}: expected one library in the macOS XCFramework')
+        library = libraries[0]
+        expected = {'LibraryIdentifier': 'macos-arm64', 'LibraryPath': 'FlutterMacOS.framework',
+                    'SupportedArchitectures': ['arm64'], 'SupportedPlatform': 'macos'}
+        if any(library.get(key) != value for key, value in expected.items()) or 'SupportedPlatformVariant' in library:
+            raise ProducerError(f'{path}: expected the ARM64 macOS XCFramework library')
+        for name, filetype in ((_APPLE_ENGINE, 6), *((tool, 2) for tool in _APPLE_TOOLS)):
+            data = archive.read(name)
+            try:
+                binary = parse_macho(data)
+            except (FormatError, struct.error) as error:
+                raise ProducerError(f'{path}: invalid macOS Mach-O member {name}: {error}') from None
+            if (binary['os'], binary['arch'], binary['macho_filetype']) != ('macos', 'arm64', filetype):
+                raise ProducerError(f'{path}: {name} is not a thin ARM64 macOS Mach-O of the expected type')
+            if filetype == 2:
+                _verify_program_entry(data, name)
 
 
 def _check_maven(payload: Path, selection: dict) -> None:
@@ -588,37 +641,41 @@ def _check_tooling_closure(entries: dict[str, dict], indexes: dict[str, dict],
 def _measure_official_companions(directory: Path, selection: dict, base: str, *,
                                  routes: tuple[str, ...] = OFFICIAL_COMPANIONS) -> list[dict]:
     """Fetch official members of shared install directories at the selected upstream revision."""
+    directory.mkdir()
+    upstream = selection['upstream_engine_revision']
+    result = []
+    for index, route in enumerate(routes):
+        relative = materialize_route(route, upstream, selection['toolchain_id'])
+        digest, size = _measure_official_archive(directory / f'{index}.zip', base, relative)
+        result.append({'path': route, 'host': 'any', 'platform': ac.route_platform(route),
+                       'sha256': digest, 'size': size, 'members': None, 'required': True,
+                       'origin': 'flutter-official', 'class': 'official-unchanged', 'revision': upstream})
+    return result
+
+
+def _measure_official_archive(output: Path, base: str, route: str) -> tuple[str, int]:
     base = base.rstrip('/')
     if not safe_https_base(base):
         raise ProducerError('official companion origin must be an operator-selected HTTPS base')
-    directory.mkdir()
+    request = urllib.request.Request(f'{base}/{route}', headers={'Accept-Encoding': 'identity'})
     opener = urllib.request.build_opener(RejectOfficialRedirect())
-    upstream = selection['upstream_engine_revision']
-    result = []
     maximum = 1024 * 1024 * 1024
-    for index, route in enumerate(routes):
-        relative = materialize_route(route, upstream, selection['toolchain_id'])
-        request = urllib.request.Request(f'{base}/{relative}', headers={'Accept-Encoding': 'identity'})
-        output = directory / f'{index}.zip'
-        size = 0
-        digest = hashlib.sha256()
-        with opener.open(request, timeout=60) as response, output.open('xb') as stream:
-            length = response.headers.get('Content-Length')
-            if length is not None and (not length.isdecimal() or not 0 < int(length) <= maximum):
-                raise ProducerError(f'{route}: official archive size is outside the supported bound')
-            for block in iter(lambda: response.read(1024 * 1024), b''):
-                size += len(block)
-                if size > maximum:
-                    raise ProducerError(f'{route}: official archive exceeds its size bound')
-                stream.write(block)
-                digest.update(block)
-        if size == 0 or length is not None and size != int(length):
-            raise ProducerError(f'{route}: official archive is empty or incomplete')
-        am.measure_zip(output)
-        result.append({'path': route, 'host': 'any', 'platform': ac.route_platform(route),
-                       'sha256': digest.hexdigest(), 'size': size, 'members': None, 'required': True,
-                       'origin': 'flutter-official', 'class': 'official-unchanged', 'revision': upstream})
-    return result
+    size = 0
+    digest = hashlib.sha256()
+    with opener.open(request, timeout=60) as response, output.open('xb') as stream:
+        length = response.headers.get('Content-Length')
+        if length is not None and (not length.isdecimal() or not 0 < int(length) <= maximum):
+            raise ProducerError(f'{route}: official archive size is outside the supported bound')
+        for block in iter(lambda: response.read(1024 * 1024), b''):
+            size += len(block)
+            if size > maximum:
+                raise ProducerError(f'{route}: official archive exceeds its size bound')
+            stream.write(block)
+            digest.update(block)
+    if size == 0 or length is not None and size != int(length):
+        raise ProducerError(f'{route}: official archive is empty or incomplete')
+    am.measure_zip(output)
+    return digest.hexdigest(), size
 
 
 def _tree(directory: Path) -> dict[str, tuple[str, int] | None]:

@@ -1,12 +1,15 @@
 #!/usr/bin/env python3
-"""Build the local Darwin arm64 Android P4 transfer from a frozen checkout."""
+"""Build a native Darwin arm64 P4 transfer from a frozen checkout."""
 
 import argparse
 import base64
+from copy import copy
 from pathlib import Path
 import re
 import os
+import plistlib
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
@@ -17,8 +20,8 @@ import artifact_catalog as catalog
 import artifact_members as members
 import artifact_producer as producer
 from artifact_routes import (BOOTSTRAP_PACKAGES, BOOTSTRAP_SOURCES, CATALOG_V4, ENGINE_PREFIX,
-                             MAVEN_EXTENSIONS, maven_route, safe_https_base, sdk_route, toolchain_base)
-from build_hardened_artifact_inputs import ANDROID, ANDROID_ARCHES, ARCHIVES, Build, ninja
+                             MAVEN_EXTENSIONS, materialize_route, maven_route, safe_https_base, sdk_route, toolchain_base)
+from build_hardened_artifact_inputs import ANDROID, ANDROID_ARCHES, ARCHIVES, Build, ninja, run, tree
 import install_toolchain as installer
 from inventory_release_binaries import FormatError
 from package_android_maven import package
@@ -27,10 +30,22 @@ import release_trust
 import toolchain_bootstrap_bundles as bundles
 
 
+def _apple_host_archive(source: Path, output: Path) -> None:
+    runtime = members.measure_zip(source).keys() - producer.MACOS_PACKAGING_MARKERS
+    output.parent.mkdir(parents=True, exist_ok=True)
+    with zipfile.ZipFile(source) as raw, zipfile.ZipFile(output, 'x') as archive:
+        for name in sorted(runtime):
+            info = copy(raw.getinfo(name))
+            with raw.open(name) as reader, archive.open(info, 'w', force_zip64=True) as writer:
+                shutil.copyfileobj(reader, writer, length=1024 * 1024)
+
+
 class LocalBuild(Build):
     def __init__(self, args, work: Path, transfer: Path):
         super().__init__(argparse.Namespace(**{**vars(args), 'host': local.HOST, 'output': work / 'producer'}))
         self.payload = transfer / toolchain_base(self.selection['toolchain_id'])
+        self.transfer = transfer
+        self.scope = args.scope
         self._build_label = 'p4_' + work.name.removeprefix('p4-build-')
         self.engine_outputs = []
         self.sdk_output = self.dart / 'xcodebuild/ReleaseARM64'
@@ -55,7 +70,8 @@ class LocalBuild(Build):
 
     def check_source_inputs(self):
         for name, path in (('dart', self.dart), ('updater', self.root / 'updater')):
-            if (self.engine / f'flutter/third_party/{name}').resolve(strict=True) != path:
+            linked = self.engine / f'flutter/third_party/{name}'
+            if not linked.is_symlink() or linked.resolve(strict=True) != path:
                 raise producer.ProducerError(f'the engine must build from the frozen workspace {name} checkout')
         deps = (self.root / 'flutter/DEPS').read_text(encoding='utf-8')
         updater = re.findall(r'"updater_rev":\s*"([0-9a-f]{40})"', deps)
@@ -73,21 +89,44 @@ class LocalBuild(Build):
                                    configuration=producer.configuration(route), component_args={local.HOST: evidence},
                                    component_binaries={}, tooling_proof=None, analyzer_execution=None))
 
+    def _host_archive(self, output: Path, filename: str) -> None:
+        suffix = f'{local.HOST}/{filename}'
+        source = output / 'zip_archives' / suffix
+        route = ENGINE_PREFIX + suffix
+        if self.scope == local.APPLE_SCOPE:
+            # GN emits two different signing lists named without_entitlements.txt
+            # in archives that share one runtime directory. Flutter discards them.
+            _apple_host_archive(source, self._path(route))
+            self.record(route, local.HOST, local.HOST, output / 'args.gn')
+        else:
+            self.copy(source, route, local.HOST, local.HOST, output / 'args.gn')
+
     def native(self):
         self.sdk()
         self.patch()
         options = ('--mac', '--mac-cpu=arm64')
         debug = self.configure_engine('host', 'debug', options, interpreter=True)
         ninja(self.engine, debug, ARCHIVES + 'artifacts', ARCHIVES + 'flutter_patched_sdk')
-        suffix = f'{local.HOST}/artifacts.zip'
-        self.copy(debug / 'zip_archives' / suffix, ENGINE_PREFIX + suffix, local.HOST, local.HOST, debug / 'args.gn')
+        self._host_archive(debug, 'artifacts.zip')
         self._record_dill(local.PLATFORM_DILLS[0], debug)
 
         release = self.configure_engine('font', 'release', options, interpreter=True)
         ninja(self.engine, release, 'flutter/tools/font_subset:font_subset', ARCHIVES + 'flutter_patched_sdk')
-        suffix = f'{local.HOST}/font-subset.zip'
-        self.copy(release / 'zip_archives' / suffix, ENGINE_PREFIX + suffix, local.HOST, local.HOST, release / 'args.gn')
+        self._host_archive(release, 'font-subset.zip')
         self._record_dill(local.PLATFORM_DILLS[1], release)
+        if self.scope == local.APPLE_SCOPE:
+            self.apple(release)
+
+    def apple(self, output):
+        ninja(self.engine, output, 'flutter/shell/platform/darwin/macos:flutter_framework',
+              'flutter/lib/snapshot:create_macos_gen_snapshot_arm64_arm64',
+              'flutter/lib/snapshot:create_macos_analyze_snapshot_arm64_arm64')
+        files = tree(output / 'FlutterMacOS.xcframework', 'FlutterMacOS.xcframework')
+        for name, flag in (('gen_snapshot_arm64', '--version'), ('analyze_snapshot_arm64', '--sdk_version')):
+            tool = output / 'artifacts_arm64' / name
+            run([str(tool), flag], self.engine)
+            files[name] = tool
+        self.archive(local.APPLE_ROUTE, local.HOST, local.HOST, files, output / 'args.gn')
 
     def android(self):
         for arch, module in ANDROID_ARCHES.items():
@@ -167,7 +206,8 @@ def _frozen_sources(build: LocalBuild, work: Path):
 
 def _measure_catalog(build: LocalBuild, args, work: Path, flutter_lock: bytes) -> dict:
     measured = {item['path']: item for item in build.artifacts}
-    if measured.keys() != local.CUSTOM.keys() or len(measured) != len(build.artifacts):
+    custom, official = local.artifact_routes(build.scope)
+    if measured.keys() != custom.keys() or len(measured) != len(build.artifacts):
         raise producer.ProducerError('local P4 build did not produce the exact route closure')
     artifacts = []
     indexes = {}
@@ -188,11 +228,19 @@ def _measure_catalog(build: LocalBuild, args, work: Path, flutter_lock: bytes) -
                     producer._verify_darwin_executable(archive.read('gen_snapshot'), route, 'any')
         artifacts.append(producer._entry(item, build.selection['engine_revision'], index))
     producer._check_tooling_closure(measured, indexes, flutter_lock, None, fixture=False)
-    producer._check_maven(build.payload, build.selection)
-    artifacts.extend(producer._measure_official_companions(work / 'official', build.selection, args.official_base_url,
-                                                          routes=local.OFFICIAL))
+    if build.scope == local.SCOPE:
+        producer._check_maven(build.payload, build.selection)
+    official_dir = work / 'official'
+    companions = producer._measure_official_companions(official_dir, build.selection, args.official_base_url,
+                                                       routes=official)
+    if build.scope == local.APPLE_SCOPE:
+        for index, pin in enumerate(companions):
+            destination = build.transfer / materialize_route(pin['path'], pin['revision'], build.selection['toolchain_id'])
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            (official_dir / f'{index}.zip').rename(destination)
+    artifacts.extend(companions)
     result = catalog.build_v4_catalog(build.selection, args.artifact_origin, args.official_base_url, artifacts)
-    local.validate_catalog(result)
+    local.validate_catalog(result, {'scope': build.scope})
     return result
 
 
@@ -221,6 +269,10 @@ def produce(args) -> Path:
         sources = list(_frozen_sources(build, work))
         flutter = next(repository for repository, _, checkout in sources if checkout == build.root / 'flutter')
         trust, delegation, release, key = _verify_signer(build, args, flutter)
+        fonts_route = None
+        if build.scope == local.APPLE_SCOPE:
+            revision = build.selection['fork']['flutter']['revision']
+            fonts_route = local.material_fonts_route(flutter.git('show', f'{revision}:{local.MATERIAL_FONTS_VERSION}'))
         selection = {field: build.selection[field] for field in (
             'toolchain_id', 'security_profile', 'diversification_profile_id', 'engine_revision',
             'upstream_engine_revision', 'dart_sdk_revision', 'min_delegations_version')}
@@ -233,7 +285,8 @@ def produce(args) -> Path:
         for repository, revision, checkout in sources:
             repository.check_worktree(revision, checkout)
         build.native()
-        build.android()
+        if build.scope == local.SCOPE:
+            build.android()
         build.tool_archives(args, work)
         if producer._production_selection(args)[0] != build.selection:
             raise producer.ProducerError('frozen source pins changed during the local P4 build')
@@ -241,18 +294,30 @@ def produce(args) -> Path:
         for repository, revision, checkout in sources:
             repository.check_worktree(revision, checkout)
         selected_catalog = _measure_catalog(build, args, work, flutter_lock)
+        material_fonts = None
+        if fonts_route is not None:
+            fonts = build.transfer / fonts_route
+            fonts.parent.mkdir(parents=True)
+            fonts_sha, fonts_size = producer._measure_official_archive(fonts, args.official_base_url, fonts_route)
+            material_fonts = {'route': fonts_route, 'sha256': fonts_sha, 'size': fonts_size}
         data = catalog.canonical_json(selected_catalog)
         selection['catalog_sha256'] = local.sha256(data)
-        record = local.make_record(build.selection, build.artifacts)
-        scope = local.create_scope(selection, trust, delegation, record)
+        record = local.make_record(build.selection, build.artifacts, kind=build.scope, material_fonts=material_fonts)
+        scope = local.create_scope(selection, trust, delegation, record, kind=build.scope)
         local.validate_record(record, selection, selected_catalog, scope)
         signature = catalog.canonical_json(catalog.sign_catalog(data, args.signing_key, backend='openssl'))
         verified, _ = catalog.verify_catalog(data, signature, catalog.strict_loads(trust), profile='hardened',
             engine_revision=selection['engine_revision'], release_trust=release, toolchain_id=selection['toolchain_id'],
             upstream_engine_revision=selection['upstream_engine_revision'], catalog_sha256=selection['catalog_sha256'])
         producer._write_object(build.payload / local.RECORD_FILE, record)
-        installer._local_transfer(installer.Store(stage / 'store', None, selection, offline=True, loopback=False),
-                                  work, verified, selection, scope)
+        store = installer.Store(stage / 'store', None, selection, offline=True, loopback=False)
+        installer._local_transfer(store, work, verified, selection, scope)
+        if build.scope == local.APPLE_SCOPE:
+            verification = work / 'verify-apple-transfer'
+            verification.mkdir()
+            payloads = installer._apple_payloads(store, verification,
+                {row['path']: row for row in verified['artifacts']}, selection, material_fonts)
+            installer._apple_projection_members(payloads, {})
         producer._write_object(build.payload / CATALOG_V4, data)
         producer._write_object(build.payload / (CATALOG_V4 + '.sig'), signature)
         for name, content in (
@@ -260,7 +325,7 @@ def produce(args) -> Path:
             ('local-scope.json', catalog.canonical_json(scope)),
             ('signer-trust.json', trust), ('release-trust.json', delegation),
             ('operator-receipt.json', catalog.canonical_json({
-                'schema': 'open-shorebird.p4-local-producer-receipt', 'contract_version': 1,
+                'schema': 'open-shorebird.p4-local-producer-receipt', 'contract_version': scope['contract_version'],
                 'scope_sha256': local.sha256(catalog.canonical_json(scope)), 'scope': scope,
                 'catalog_signer_key_id': key, 'build': build.selection,
                 'gn_outputs': list(map(str, (build.sdk_output, *build.engine_outputs))),
@@ -280,6 +345,7 @@ def produce(args) -> Path:
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--scope', choices=local.SCOPES, default=local.SCOPE)
     parser.add_argument('--release-root')
     parser.add_argument('--release-pins')
     parser.add_argument('--min-delegations-version', type=int, default=0)
@@ -297,7 +363,7 @@ def main(argv=None):
     try:
         print(produce(args))
     except (OSError, ValueError, KeyError, subprocess.SubprocessError, zipfile.BadZipFile,
-            producer.ht.ToolchainError, FormatError, ParseError) as error:
+            producer.ht.ToolchainError, FormatError, ParseError, plistlib.InvalidFileException, struct.error) as error:
         parser.exit(2, f'Local P4 producer: {error}\n')
 
 

@@ -1,7 +1,8 @@
 {
   "date": "2026-12-04",
   "record": "P4 DaliMaster Apple signing checkpoint",
-  "status": "ios_signing_checkpoint_passed",
+  "status": "ios_and_macos_signing_checkpoints_passed",
+  "prior_status": "ios_signing_checkpoint_passed",
   "p4_status": "open",
   "contract": "docs/HARDENING_IMPLEMENTATION_CONTRACT.md#p4-separate-selection-executable-approval-and-key-provisioning",
   "checkpoint": "docs/HARDENING_P4_DALIMASTER_SIGNING.md",
@@ -93,6 +94,75 @@
       "developer_id_application_identity_available": true,
       "matching_all_device_developer_id_profile_available_at_signing_check": false
     },
+    "macos_developer_id_export": {
+      "evidence_class": "real Xcode source archive and Developer ID distribution export with strict signature and production provisioning helper verification",
+      "receipt": "/private/tmp/dm_apple_signing_validation/RESULT_RECEIPT.md",
+      "dalimaster_commit": "4e515e0e02ec3fbd00beec6cab15c76bbf0682a8",
+      "original_checkout_modified": false,
+      "snapshot": "/private/tmp/dm_macos_devid_work/project",
+      "environment": "Xcode 27.0 (27A266a) and Dart 3.14.0-edge on macOS arm64",
+      "archive": {
+        "path": "/private/tmp/dm_macos_devid_work/DaliMaster-macos.xcarchive",
+        "result": "ARCHIVE SUCCEEDED",
+        "configuration": "Release",
+        "architectures": ["arm64"],
+        "signer_class": "Apple Development",
+        "profile_class": "device-limited Mac development",
+        "log": "/private/tmp/dm_macos_devid_work/archive-after-pods.log",
+        "result_bundle": "/private/tmp/dm_macos_devid_work/archive-after-pods.xcresult",
+        "warning_line_count": 30,
+        "logged_package_resolution_diagnostic": "Invalid Resource 'Resources': File not found."
+      },
+      "cocoapods": {
+        "deployment_install": "passed in the private snapshot",
+        "podfile_lock_sha256": "94dedf8e76a4c260fc7e305510d9eebe6e7dac9db35d5c34f6c1096d59f62a15",
+        "generated_manifest_matches_podfile_lock": true,
+        "private_package_provenance": "/private/tmp/dm_macos_devid_work/package-provenance.txt"
+      },
+      "export": {
+        "path": "/private/tmp/dm_macos_devid_work/developer-id-export/dalimaster.app",
+        "size_bytes": 155105502,
+        "method": "developer-id",
+        "result": "EXPORT SUCCEEDED",
+        "options": "/private/tmp/dm_macos_devid_work/ExportOptions.plist",
+        "log": "/private/tmp/dm_macos_devid_work/export.log",
+        "bundle_identifier": "org.tonycloud.dalimaster.dalimaster",
+        "team_identifier": "43FN6K7B4C",
+        "signer_class": "Developer ID Application",
+        "signing_leaf_der_sha256": "7825605513443c82fd5ead0f40751eb3e6b33a962fe8254ad806253a177e82a9",
+        "hardened_runtime": true,
+        "strict_deep_verification": "passed",
+        "verification_command": "codesign --verify --strict --deep <exported-app>",
+        "nested_items_passing_individual_strict_verification": 11,
+        "nested_item_signing_team_matches": true,
+        "signed_entitlements": {
+          "prefixed_application_identifier_and_team_match": true,
+          "app_sandbox": true,
+          "explicit_keychain_groups": 0,
+          "get_task_allow_present": false,
+          "allow_unsigned_executable_memory_present": false
+        }
+      },
+      "profile": {
+        "path": "/private/tmp/dm_macos_devid_work/developer-id-export/dalimaster.app/Contents/embedded.provisionprofile",
+        "sha256": "d61faba96599f9ae6111bb7ae09680c56174ef9175678d5398b506385d7db296",
+        "platform": "OSX",
+        "provisions_all_devices": true,
+        "device_list_present": false,
+        "signed_team_and_application_identifier_match": true,
+        "expiration_as_recorded": "2044-11-28T17:02:25",
+        "helper_entry_point": "verifyShorebirdAppleProvisioning",
+        "helper_sha256": "36678eb5be0f2d532c1f994546841a5e659284cdec7cf13bbf3a0655913b747d",
+        "harness": "/private/tmp/dm_macos_devid_work/verify_macos_profile.dart",
+        "trust_anchors": "production Apple anchors",
+        "result": "developer-id-application"
+      },
+      "artifact_disposition": "Archive and exported app retained in private temporary storage.",
+      "external_symbol_upload": false,
+      "private_key_exported": false,
+      "installed_or_launched": false,
+      "built_with_p4_producer": false
+    },
     "macos_guest": {
       "evidence_class": "Parallels guest startup and desktop observation with a command-transport probe",
       "selected_target": "existing Parallels macOS guest",
@@ -103,10 +173,11 @@
       "command_transport_exit_code": 255
     }
   },
+  "subsequent_checkpoint": "docs/validation/hardening-p4-apple-managed-20261204.json",
   "pending": {
     "producer": "Produce matching hardened Apple releases and independently verify the actual final signed packages with the final host verifier.",
-    "macos_provisioning": "Obtain and verify a matching all-device Developer ID distribution profile.",
-    "guest_transport": "Establish guest file transfer and command execution or an interactive equivalent in the selected Parallels macOS guest.",
+    "macos_provisioning": "Verify the matching all-device Developer ID distribution profile and actual signed host facts on the final P4 producer-built package.",
+    "guest_transport": "Use the validated SSH/SCP and loopback TLS adapter with the final signed P4 app on the selected Parallels macOS guest.",
     "runtime": "Run the compiled P4 host and updater with authenticated Keychain enrollment, provider reopen, release and approved patch, cold and offline use, expiry, and revocation recovery. Record real iOS device and macOS results separately."
   }
 }

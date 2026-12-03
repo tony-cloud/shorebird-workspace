@@ -1,0 +1,131 @@
+{
+  "date": "2026-12-04",
+  "record": "P4 managed macOS ARM64 interpreter integration checkpoint",
+  "status": "component_checks_passed_and_guest_transport_observed",
+  "p4_status": "incomplete",
+  "contract": "docs/HARDENING_IMPLEMENTATION_CONTRACT.md#p4-separate-selection-executable-approval-and-key-provisioning",
+  "checkpoint": "docs/HARDENING_RESUME_20261204.md",
+  "producer_guide": "docs/HARDENING_P4_APPLE_MANAGED.md",
+  "phase_status_under_december_contract": {
+    "p0": "passed_local_gate",
+    "p1": "passed_local_gate",
+    "p2": "passed_local_gate",
+    "p3": "passed_local_gate",
+    "p4_wire": "passed_local_gate",
+    "p4": "incomplete",
+    "p5": "not_started",
+    "p6": "not_started"
+  },
+  "retained_records": [
+    "docs/validation/hardening-p4-wire-20261203.json",
+    "docs/validation/hardening-p4-resume-20261203.json",
+    "docs/validation/hardening-p4-dalimaster-signing-20261204.json"
+  ],
+  "source_inputs": {
+    "workspace_parent": "1beb9287ce864e5b9f50e995028f00fc0ab71a35",
+    "flutter_parent": "a87e68743879fba6b1b6e0d7cf3d68573f1c7ba2",
+    "shorebird_cli_parent": "fe4ec652e4fd5183b34be8a76e9a137dc9de66ff",
+    "source_state_at_checks": "Managed macOS ARM64 and Apple lifecycle adapter changes under test on their working trees."
+  },
+  "component_milestones": {
+    "flutter": "15dc5f47dbf5183f9cd6d5d497df30bb7cf4dcf4",
+    "shorebird_cli": "95dfef5eff7410a959d1935e7cbb99ac726092cb",
+    "shorebird_cli_flutter_pin": "15dc5f47dbf5183f9cd6d5d497df30bb7cf4dcf4"
+  },
+  "validation": {
+    "workspace_python": {
+      "evidence_class": "Python workspace tests",
+      "passed": 86,
+      "skipped": 2,
+      "skip_scope": "Windows-only coverage"
+    },
+    "local_scope": {
+      "evidence_class": "managed local producer scope contract tests",
+      "passed": 16,
+      "skipped": 0
+    },
+    "managed_installer": {
+      "evidence_class": "managed installer fixture tests",
+      "passed": 12,
+      "skipped": 2,
+      "skip_reasons": [
+        "optional macOS cache-writer sandbox",
+        "optional real Dart fixture with macOS network sandbox"
+      ],
+      "earlier_log_with_matching_counts": "/private/tmp/p4-managed-check-20261204/python-installer-post-edits.log"
+    },
+    "protected_installer_bootstrap": {
+      "evidence_class": "protected Apple system Python import and help smoke check",
+      "interpreter": "Apple Command Line Tools Python 3.9.6",
+      "environment": "empty environment with fixed PATH and DEVELOPER_DIR",
+      "python_flags": ["-I", "-S", "-B"],
+      "installer_help_import": "passed",
+      "transfer_tar_flags_smoke": "passed",
+      "whitespace_check": "passed",
+      "privileged_install_executed": false
+    },
+    "flutter_tools": {
+      "evidence_class": "focused Flutter tools tests and targeted analyzer",
+      "passed": 141,
+      "skipped": 1,
+      "test_log": "/private/tmp/p4-apple-consumer-tests-run4.log",
+      "targeted_fatal_analyzer": "passed",
+      "analyzer_log": "/private/tmp/p4-apple-consumer-analyze-run4.log"
+    },
+    "shorebird_cli": {
+      "evidence_class": "CLI tests and targeted analyzer",
+      "passed": 503,
+      "test_log": "/private/tmp/shorebird-p4-apple-cli-tests.log",
+      "isolated_run_passed": 91,
+      "isolated_suite": "test/src/shorebird_flutter_test.dart",
+      "isolated_test_log": "/private/tmp/shorebird-p4-apple-cli-flutter-test.log",
+      "targeted_fatal_analyzer": "passed"
+    },
+    "perl_bootstrap": {
+      "evidence_class": "local syntax, exact-byte comparison and fail-closed fixture probes",
+      "files": [
+        "flutter/bin/internal/shorebird_sdk_members.pl",
+        "shorebird/bin/internal/shorebird_sdk_members.pl"
+      ],
+      "syntax": "passed for both copies",
+      "byte_identical": true,
+      "fail_closed_probes": "passed"
+    },
+    "parallels_guest_transport": {
+      "evidence_class": "real Parallels VM with a disposable SSH, SCP and loopback TLS transport fixture",
+      "receipt": "/private/tmp/parallels-adapter-seam-87f4a5a0919d464ca9667f2aef2ecdb5/evidence.json",
+      "guest": "VirtualMac2,1, macOS 27.2",
+      "strict_pinned_key_ssh": "passed",
+      "host_to_guest_sftp_based_scp": "passed",
+      "loopback_bind_and_listener_checked_before_host_accept_loop": true,
+      "loopback_trusted_tls": "Guest curl with the copied CA reached /health through the tunnel. The host fixture received one request.",
+      "guest_offline_check": "passed after tunnel teardown",
+      "harness_status": "failed",
+      "harness_failure": "The auxiliary fixture sshd ownership assertion rejected the whitespace formatting of otherwise correct ps output.",
+      "independent_ownership_check": "Confirmed that the same nonce-scoped sshd remained active with UID 501, PID 1703 and parent PID 1702.",
+      "fixture_cleanup_receipt": "/private/tmp/parallels-fixture-ready-CD5D9A38-58F5-4450-8CCC-4C06F4969B78.txt",
+      "fixture_cleanup": "The isolated sshd was stopped, its port was closed and the two guest nonce directories and host nonce directory containing the ephemeral client key were removed. The VM remained running."
+    },
+    "source_review": {
+      "managed_cache": "no actionable findings",
+      "protected_system_python_compatibility": "accepted",
+      "apple_lifecycle_adapter": "no actionable findings",
+      "apple_lifecycle_adapter_reviewed": [
+        "Host fixture starts serving only after exclusive guest loopback checks.",
+        "Guest netstat errors propagate as failures.",
+        "Actual stock lifecycle call sites enforce protected inventory checks."
+      ]
+    }
+  },
+  "host_permissions": {
+    "workspace_volume_ownership_enabled": false,
+    "private_tmp_ownership_enabled": true,
+    "sudo_requires_password": true
+  },
+  "pending": {
+    "managed_producer": "Freeze and build the native macOS ARM64 PRODUCT toolchain and its signed transfer. For the local run, configure the delegated catalog signer's public trust in the isolated frozen producer source and keep disposable trust out of main source.",
+    "protected_install": "Perform a real root offline installation and check access and isolation as the distinct enrolled build UID on an ownership-enforcing volume.",
+    "apple_runtime": "Build and independently verify the final signed P4 app, then launch it and record authenticated Keychain enrollment and reopening against the actual provider.",
+    "lifecycle": "Complete the stock release and independently approved patch lifecycle with the real updater against disposable SQLite and PostgreSQL backends, including cold and offline activation, expiry, revocation and recovery."
+  }
+}

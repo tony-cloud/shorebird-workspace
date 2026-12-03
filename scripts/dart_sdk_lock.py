@@ -63,7 +63,7 @@ class LockError(ValueError):
     pass
 
 
-def parse(text: str, *, local_scope_sha256: str | None = None) -> dict:
+def parse(text: str, *, local_scope_sha256: str | None = None, local_scope_kind: str | None = None) -> dict:
     lock: dict = {'assets': {}}
     for number, raw in enumerate(text.splitlines(), 1):
         line = raw.strip()
@@ -121,8 +121,10 @@ def parse(text: str, *, local_scope_sha256: str | None = None) -> dict:
         _check_v2(lock)
     else:
         _check_hardened(lock)
+        expected_scope = local.SCOPE if local_scope_kind is None else local_scope_kind
         if (local_scope_sha256 is None or _SHA256.fullmatch(local_scope_sha256) is None
-            or lock.get('local_scope') != local.SCOPE or lock.get('local_scope_sha256') != local_scope_sha256
+            or expected_scope not in local.SCOPES or lock.get('local_scope') != expected_scope
+            or lock.get('local_scope_sha256') != local_scope_sha256
             or lock['security_profile'] != 'hardened' or 'base_url' in lock
             or set(lock['assets']) != {f'dart-sdk-{local.HOST}.zip'}
             or any('members' not in row for row in lock['assets'].values())):
@@ -173,7 +175,7 @@ def render(lock: dict) -> str:
             row += f' {asset["members"]["sha256"]} {asset["members"]["size"]}'
         lines.append(row)
     text = '\n'.join(lines) + '\n'
-    parse(text, local_scope_sha256=lock.get('local_scope_sha256'))
+    parse(text, local_scope_sha256=lock.get('local_scope_sha256'), local_scope_kind=lock.get('local_scope'))
     return text
 
 
@@ -189,12 +191,12 @@ def from_verified_catalog(catalog: dict, catalog_sha256: str, dart_revision: str
 
 def from_verified_local_catalog(catalog: dict, catalog_sha256: str, dart_revision: str, scope: bytes) -> dict:
     selection = local.parse_scope(scope)
-    local.validate_catalog(catalog)
+    local.validate_catalog(catalog, selection)
     if (selection['toolchain_id'] != catalog['toolchain_id']
         or selection['catalog_sha256'] != catalog_sha256):
         raise LockError('local P4 scope does not select this signed catalog')
     lock = _catalog_pins(catalog, catalog_sha256, dart_revision, (local.HOST,))
-    lock.update(contract_version='3', local_scope=local.SCOPE, local_scope_sha256=local.sha256(scope))
+    lock.update(contract_version='3', local_scope=selection['scope'], local_scope_sha256=local.sha256(scope))
     render(lock)
     return lock
 

@@ -3,27 +3,75 @@ from contextlib import contextmanager
 import os
 from pathlib import Path
 import platform
+import plistlib
+import struct
 import subprocess
 import sys
 import tempfile
 from types import SimpleNamespace
 import unittest
 from unittest import mock
+import zipfile
 
 import artifact_catalog as ac
+import artifact_members as am
 import artifact_producer as producer
-from artifact_routes import (BOOTSTRAP_PACKAGES, BOOTSTRAP_SOURCES, materialize_route, sdk_route,
-                             toolchain_base)
+from artifact_routes import (BOOTSTRAP_PACKAGES, BOOTSTRAP_SOURCES, ENGINE_PREFIX, materialize_route,
+                             sdk_route, toolchain_base, validate_route)
 import dart_sdk_lock as sdk
 import install_toolchain as installer
-from p4_local_producer import LocalBuild
+from p4_local_producer import LocalBuild, _apple_host_archive
 import p4_local_scope as local
 from validate_hardening_contracts import toolchain_id
 
 
+FONT_ROUTE = f'flutter_infra_release/flutter/fonts/{"a" * 40}/fonts.zip'
+
+
+def write_archive(path, files, *, executable=(), links=None):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with zipfile.ZipFile(path, 'x') as archive:
+        for name, data in files.items():
+            entry = zipfile.ZipInfo(name)
+            entry.create_system = 3
+            entry.external_attr = (0o100755 if name in executable else 0o100644) << 16
+            archive.writestr(entry, data)
+        for name, target in (links or {}).items():
+            entry = zipfile.ZipInfo(name)
+            entry.create_system = 3
+            entry.external_attr = 0o120777 << 16
+            archive.writestr(entry, target)
+    return path
+
+
+def macho(filetype, cpu=0x0100000c):
+    version = struct.pack('<6I', 0x32, 24, 1, 0, 0, 0)
+    main = struct.pack('<2I2Q', 0x80000028, 24, 152, 0)
+    text = struct.pack('<2I16s4Q4I', 0x19, 72, b'__TEXT', 0, 153, 0, 153, 5, 5, 0, 0)
+    commands = version + (text + main if filetype == 2 else b'')
+    return struct.pack('<8I', 0xfeedfacf, cpu, 0, filetype, 3 if filetype == 2 else 1,
+                       len(commands), 0, 0) + commands + b'\0'
+
+
+def apple_archive(path, overrides=None, *, link_overrides=None):
+    framework = producer._APPLE_FRAMEWORK
+    library = {'LibraryIdentifier': 'macos-arm64', 'LibraryPath': 'FlutterMacOS.framework',
+               'SupportedArchitectures': ['arm64'], 'SupportedPlatform': 'macos'}
+    aliases = {'Versions/Current': 'A', 'FlutterMacOS': 'Versions/Current/FlutterMacOS',
+               **{name: f'Versions/Current/{name}' for name in ('Headers', 'Modules', 'Resources')}}
+    files = {f'{producer._APPLE_XCFRAMEWORK}/Info.plist': plistlib.dumps({'AvailableLibraries': [library]}),
+             producer._APPLE_ENGINE: macho(6), **{name: macho(2) for name in producer._APPLE_TOOLS},
+             **{f'{framework}/Versions/A/{name}/file': b'data' for name in ('Headers', 'Modules', 'Resources')}}
+    return write_archive(path, files | (overrides or {}), executable=(*producer._APPLE_TOOLS, producer._APPLE_ENGINE),
+                         links={f'{framework}/{name}': target
+                                for name, target in (aliases | (link_overrides or {})).items()})
+
+
 class LocalP4ScopeTest(unittest.TestCase):
     def setUp(self):
-        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
         self.selection = {
             'security_profile': 'hardened',
             'diversification_profile_id': None, 'engine_revision': 'b' * 40,
@@ -55,16 +103,17 @@ class LocalP4ScopeTest(unittest.TestCase):
         self.payload = self.root / toolchain_base(self.selection['toolchain_id'])
         (self.payload / local.RECORD_FILE).write_bytes(self.record)
 
-    def make_transfer(self):
+    def make_transfer(self, kind=local.SCOPE):
         build = self.build
         index_bytes = b'indexed archive'
         index = {'sha256': local.sha256(index_bytes), 'size': len(index_bytes)}
         payload = self.root / toolchain_base(build['toolchain_id'])
-        (payload / 'members').mkdir(parents=True)
+        (payload / 'members').mkdir(parents=True, exist_ok=True)
         (payload / 'members' / f'{index["sha256"]}.tsv').write_bytes(index_bytes)
         records = []
         rows = []
-        for route, (host, target) in local.CUSTOM.items():
+        custom, official = local.artifact_routes(kind)
+        for route, (host, target) in custom.items():
             path = payload / materialize_route(route, build['engine_revision'], build['toolchain_id'])
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(route, encoding='ascii')
@@ -84,10 +133,229 @@ class LocalP4ScopeTest(unittest.TestCase):
                           for actual in actual_targets}}
             records.append(record)
             rows.append(producer._entry(record, build['engine_revision'], index if route.endswith('.zip') else None))
-        rows.extend({'path': route, 'host': 'any', 'platform': 'darwin-x64', 'sha256': '4' * 64, 'size': 1,
+        rows.extend({'path': route, 'host': 'any', 'platform': ac.route_platform(route), 'sha256': '4' * 64, 'size': 1,
                      'origin': 'flutter-official', 'class': 'official-unchanged', 'required': True,
-                     'members': None, 'revision': build['upstream_engine_revision']} for route in local.OFFICIAL)
+                     'members': None, 'revision': build['upstream_engine_revision']} for route in official)
         return ac.build_v4_catalog(build, 'https://local.invalid', 'https://official.invalid', rows), records
+
+    def test_apple_scope_has_its_own_record_sdk_lock_and_route_closure(self):
+        catalog, artifacts = self.make_transfer(local.APPLE_SCOPE)
+        selected = {**self.selection, 'catalog_sha256': local.sha256(ac.canonical_json(catalog))}
+        fonts = {'route': FONT_ROUTE, 'sha256': '1' * 64, 'size': 512}
+        record = local.make_record(self.build, artifacts, kind=local.APPLE_SCOPE, material_fonts=fonts)
+        scope = local.create_scope(selected, b'signer policy', b'release trust', record, kind=local.APPLE_SCOPE)
+        encoded = ac.canonical_json(scope)
+        self.assertEqual(local.parse_scope(encoded), scope)
+        self.assertEqual((scope['contract_version'], scope['target']), (2, 'macos-arm64'))
+        local.validate_catalog(catalog, scope)
+        local.validate_record(record, selected, catalog, scope)
+        with self.assertRaisesRegex(local.ScopeError, 'routes differ'):
+            local.validate_catalog(catalog, self.scope)
+        with self.assertRaisesRegex(local.ScopeError, 'invalid canonical'):
+            local.parse_scope(ac.canonical_json({**scope, 'contract_version': 1}))
+        with self.assertRaisesRegex(local.ScopeError, 'independent digest'):
+            local.validate_record(self.record, selected, catalog, scope)
+        with self.assertRaisesRegex(local.ScopeError, 'Material Fonts'):
+            local.make_record(self.build, artifacts, kind=local.APPLE_SCOPE)
+        for change in ({'route': 'https://example.invalid/fonts.zip'}, {'sha256': 'x' * 64}, {'size': True}):
+            with self.subTest(change=change), self.assertRaisesRegex(local.ScopeError, 'Material Fonts'):
+                local.make_record(self.build, artifacts, kind=local.APPLE_SCOPE, material_fonts=fonts | change)
+        changed_record = local.make_record(self.build, artifacts, kind=local.APPLE_SCOPE,
+                                           material_fonts=fonts | {'sha256': '0' * 64})
+        with self.assertRaisesRegex(local.ScopeError, 'independent digest'):
+            local.validate_record(changed_record, selected, catalog, scope)
+        lock = sdk.from_verified_local_catalog(catalog, selected['catalog_sha256'], selected['dart_sdk_revision'], encoded)
+        self.assertEqual(lock['local_scope'], local.APPLE_SCOPE)
+        with self.assertRaises(sdk.LockError):
+            sdk.parse(sdk.render(lock), local_scope_sha256=local.sha256(encoded))
+        swapped = sdk.render(lock).replace(local.APPLE_SCOPE, local.SCOPE)
+        with self.assertRaises(sdk.LockError):
+            sdk.parse(swapped, local_scope_sha256=local.sha256(encoded), local_scope_kind=local.APPLE_SCOPE)
+        route = next(row for row in catalog['artifacts'] if row['path'] == local.APPLE_ROUTE)
+        self.assertIsNone(validate_route(route))
+        for fields in ({'host': 'any'}, {'platform': 'darwin-x64'}, {'required': False}):
+            self.assertIsNotNone(validate_route({**route, **fields}))
+        engine = next(row for row in artifacts if row['path'] == local.APPLE_ROUTE)
+        self.assertEqual(set(engine['component_args']), {local.HOST})
+        evidence = engine['component_args'][local.HOST]['fields']
+        wrong_gn = {**evidence, 'shorebird_security_development_exceptions': 'true'}
+        args = '\n'.join(f'{key}={value}' for key, value in wrong_gn.items()).encode()
+        with self.assertRaisesRegex(producer.ProducerError, 'shorebird_security_development_exceptions'):
+            producer.check_build_args(self.description, local.APPLE_ROUTE, local.HOST, args, selection=self.build)
+
+    def test_apple_archive_requires_single_arm64_slice_regular_tools_and_framework_links(self):
+        framework = producer._APPLE_FRAMEWORK
+        info = f'{producer._APPLE_XCFRAMEWORK}/Info.plist'
+        library = {'LibraryIdentifier': 'macos-arm64', 'LibraryPath': 'FlutterMacOS.framework',
+                   'SupportedArchitectures': ['arm64'], 'SupportedPlatform': 'macos'}
+        good = producer._checked_members(apple_archive(self.root / 'valid.zip'), local.APPLE_ROUTE, local.HOST)
+        self.assertEqual(good[producer._APPLE_ENGINE].kind, 'F')
+        self.assertEqual(good['gen_snapshot_arm64'].sha256, local.sha256(macho(2)))
+        for case, overrides in (
+            ('x64', {'gen_snapshot_arm64': macho(2, 0x01000007)}),
+            ('universal', {info: plistlib.dumps({'AvailableLibraries': [
+                library | {'SupportedArchitectures': ['arm64', 'x86_64']}]})}),
+            ('extra-slice', {'FlutterMacOS.xcframework/macos-x86_64/info': b'bad'}),
+            ('legacy-metadata', {f'{framework}/Versions/A/Resources/entitlements.txt': b'bad'}),
+        ):
+            with self.subTest(case=case), self.assertRaises(producer.ProducerError):
+                producer._checked_members(apple_archive(self.root / f'{case}.zip', overrides),
+                                          local.APPLE_ROUTE, local.HOST)
+        with self.assertRaisesRegex(producer.ProducerError, 'version links'):
+            invalid = apple_archive(self.root / 'alternate-link.zip',
+                                    link_overrides={'FlutterMacOS': 'Versions/A/FlutterMacOS'})
+            producer._checked_members(invalid, local.APPLE_ROUTE, local.HOST)
+
+    @unittest.skipUnless(os.name == 'posix', 'Apple framework links require POSIX')
+    def test_apple_payloads_extract_private_verified_archives_and_reject_collisions(self):
+        transfer = self.root / 'apple-transfer'
+        custom = transfer / toolchain_base(self.selection['toolchain_id'])
+        routes = {}
+        patch = f'tools/patch-{local.HOST}.zip'
+        host = ENGINE_PREFIX + f'{local.HOST}/artifacts.zip'
+        fonts = ENGINE_PREFIX + f'{local.HOST}/font-subset.zip'
+        archives = {
+            **{route: ({f'{Path(route).stem}/platform_strong.dill': b'dill'}, ()) for route in local.PLATFORM_DILLS},
+            host: ({'gen_snapshot': b'compiler', 'frontend_server_aot.dart.snapshot': b'frontend'}, ('gen_snapshot',)),
+            fonts: ({'font-subset': b'subsetter', 'const_finder.dart.snapshot': b'const finder'}, ('font-subset',)),
+            patch: ({'patch': b'patcher', 'COPYING': b'patch license'}, ('patch',)),
+        }
+        revision = self.selection['engine_revision']
+        for route in (*archives, local.APPLE_ROUTE):
+            relative = materialize_route(route, revision, self.selection['toolchain_id'])
+            path = custom / relative
+            if route == local.APPLE_ROUTE:
+                apple_archive(path)
+            else:
+                files, executable = archives[route]
+                if route in (host, fonts):
+                    raw = write_archive(self.root / 'gn' / path.name,
+                                        files | {'without_entitlements.txt': route}, executable=executable)
+                    _apple_host_archive(raw, path)
+                else:
+                    write_archive(path, files, executable=executable)
+            digest, size = ac._sha256_file(path)
+            index = am.render(am.measure_zip(path))
+            index_digest = local.sha256(index)
+            installer._write(custom, f'members/{index_digest}.tsv', index)
+            routes[route] = {'host': local.HOST, 'revision': revision, 'sha256': digest, 'size': size,
+                             'members': {'sha256': index_digest, 'size': len(index)}}
+        revision = self.selection['upstream_engine_revision']
+        for route in local.APPLE_OFFICIAL:
+            package = Path(route).stem
+            relative = materialize_route(route, revision, self.selection['toolchain_id'])
+            path = write_archive(transfer / relative, {f'{package}/pubspec.yaml': f'name: {package}'})
+            digest, size = ac._sha256_file(path)
+            routes[route] = {'revision': revision, 'sha256': digest, 'size': size}
+        fonts_source = write_archive(transfer / FONT_ROUTE, {'MaterialIcons-Regular.otf': b'font'})
+        digest, size = ac._sha256_file(fonts_source)
+        material_fonts = {'route': FONT_ROUTE, 'sha256': digest, 'size': size}
+        record = local.make_record(self.build, [], kind=local.APPLE_SCOPE, material_fonts=material_fonts)
+        stage = self.root / 'install'
+        installer._write(stage, 'flutter/' + local.MATERIAL_FONTS_VERSION, FONT_ROUTE.encode())
+        self.assertEqual(installer._apple_material_fonts_pin(stage, record), material_fonts)
+        wrong_fonts = FONT_ROUTE.replace('a' * 40, 'b' * 40)
+        (stage / 'flutter' / local.MATERIAL_FONTS_VERSION).write_text(wrong_fonts, encoding='ascii')
+        with self.assertRaisesRegex(installer.InstallError, 'staged Flutter Material Fonts'):
+            installer._apple_material_fonts_pin(stage, record)
+
+        store = installer.Store(transfer, None, self.selection, offline=True, loopback=False, untrusted_transfer=True)
+        private = self.root / 'private'
+        private.mkdir()
+        payloads = installer._apple_payloads(store, private, routes, self.selection, material_fonts)
+        projected = installer._apple_projection_members(payloads, {})
+        with self.assertRaisesRegex(installer.InstallError, 'projections overlap'):
+            installer._apple_projection_members([*payloads, payloads[0]], {})
+        host_executable = 'flutter/bin/cache/artifacts/engine/darwin-x64/gen_snapshot'
+        with self.assertRaisesRegex(am.MemberError, 'host-colliding'):
+            installer._apple_projection_members(payloads, {host_executable.upper(): projected[host_executable]})
+
+        # Mutating the transfer after verification cannot change the copy used for extraction.
+        fonts_source.write_bytes(b'0' * size)
+        for copied, members, prefix, _ in payloads:
+            installer._extract(stage, copied, members, prefix)
+        cache = stage / 'flutter/bin/cache'
+        self.assertEqual((cache / 'artifacts/material_fonts/MaterialIcons-Regular.otf').read_bytes(), b'font')
+        self.assertEqual((stage / 'bin/internal/tools/patch/COPYING').read_bytes(), b'patch license')
+        self.assertTrue(os.access(stage / host_executable, os.X_OK))
+        self.assertFalse(any(name.endswith('/without_entitlements.txt') for name in projected))
+        self.assertTrue((cache / 'artifacts/engine/darwin-x64-release' / producer._APPLE_ENGINE).is_file())
+        self.assertEqual(len([name for name in projected if name.endswith('/platform_strong.dill')]), 2)
+        self.assertTrue(all((cache / 'pkg' / package / 'pubspec.yaml').is_file()
+                            for package in ('sky_engine', 'flutter_gpu')))
+        retry = self.root / 'retry'
+        retry.mkdir()
+        with self.assertRaisesRegex(installer.InstallError, 'transfer differs'):
+            installer._apple_payloads(store, retry, routes, self.selection, material_fonts)
+
+    @unittest.skipUnless(sys.platform == 'darwin', 'Darwin volume and ACL checks')
+    def test_apple_inventory_prunes_only_state_and_rejects_modes_owner_and_acl_drift(self):
+        root = self.root / 'install'
+        state = root / installer.APPLE_STATE
+        state.mkdir(parents=True, mode=0o700)
+        installer._write(root, installer.CACHE_AUTHORITY, b'fixture authority')
+        artifact = 'flutter/bin/cache/artifacts/material_fonts/font.otf'
+        installer._write(root, artifact, b'font')
+        for directory, _, _ in os.walk(root):
+            if Path(directory) != state:
+                Path(directory).chmod(0o755)
+        # Same-user fixture checks structural validation and drift detection. It does
+        # not exercise enrollment or cross-user access on a production installation.
+        uid = os.geteuid()
+        installer._assert_apple_permissions(root, uid, uid)
+        names = set(installer._inventory(root, mutable=installer.APPLE_MUTABLE))
+        expected = installer._manifest(root, names, mutable=installer.APPLE_MUTABLE)
+        installer._write(root, installer.MANIFEST, expected)
+        installer._write(state, 'nested/state.json', b'build-user data')
+        installer._assert_apple_permissions(root, uid, uid)
+        self.assertEqual(installer._manifest(root, names, mutable=installer.APPLE_MUTABLE), expected)
+        (root / artifact).write_bytes(b'fake')
+        self.assertNotEqual(installer._manifest(root, names, mutable=installer.APPLE_MUTABLE), expected)
+        with self.assertRaisesRegex(installer.InstallError, 'wrong mount or owner'):
+            installer._assert_apple_permissions(root, uid, uid + 1)
+        state.chmod(0o750)
+        with self.assertRaisesRegex(installer.InstallError, 'mode 700'):
+            installer._assert_apple_permissions(root, uid, uid)
+        state.chmod(0o700)
+        (root / artifact).chmod(0o664)
+        with self.assertRaisesRegex(installer.InstallError, 'mode 644'):
+            installer._assert_apple_permissions(root, uid, uid)
+        (root / artifact).chmod(0o644)
+        subprocess.run(['/bin/chmod', '+a', 'everyone allow write', str(root / artifact)], check=True)
+        with self.assertRaisesRegex(installer.InstallError, 'extended ACL'):
+            installer._assert_apple_permissions(root, uid, uid)
+
+    def test_apple_mount_rejects_remote_and_ignored_ownership(self):
+        for flags in (0, 0x00201000):
+            with (self.subTest(flags=flags), mock.patch.object(installer, '_darwin_mount_flags', return_value=flags),
+                  self.assertRaisesRegex(installer.InstallError, 'ownership-enforcing')):
+                installer._assert_apple_mount(self.root)
+
+    @unittest.skipUnless(os.name == 'posix', 'Apple account enrollment uses POSIX UIDs')
+    def test_apple_enrollment_requires_existing_distinct_nonroot_build_uid(self):
+        args = SimpleNamespace(apple_build_uid=0)
+        with self.assertRaisesRegex(installer.InstallError, 'existing non-root'):
+            installer._apple_runtime_access(args, self.root)
+        args.apple_build_uid = 1234
+        with mock.patch.object(installer.os, 'geteuid', return_value=1234):
+            with self.assertRaisesRegex(installer.InstallError, 'requires a root installer'):
+                installer._apple_runtime_access(args, self.root)
+        args.gradle_user = '1234'
+        with self.assertRaisesRegex(installer.InstallError, 'rejects cache-writer and Gradle'):
+            installer._apple_runtime_access(args, self.root)
+        del args.gradle_user
+        with (mock.patch.object(installer.os, 'geteuid', return_value=0),
+              mock.patch('pwd.getpwuid', side_effect=KeyError(1234))):
+            with self.assertRaisesRegex(installer.InstallError, 'existing account'):
+                installer._apple_runtime_access(args, self.root)
+        with (mock.patch.object(installer.os, 'geteuid', return_value=0),
+              mock.patch('pwd.getpwuid', return_value=SimpleNamespace(pw_name='build', pw_gid=200)),
+              mock.patch.object(installer.os, 'getgrouplist', return_value=[200]),
+              mock.patch.object(installer, '_posix_runtime_traversal') as traversal):
+            authority = installer._apple_runtime_access(args, self.root)
+            self.assertEqual(authority, {'schema_version': 1, 'layout': 'shorebird-apple-immutable-v1',
+                                         'build_uid': 1234})
+            traversal.assert_called_once_with(self.root, 1234, {200}, 'Apple build account')
 
     def test_independent_scope_binds_catalog_signer_and_root(self):
         scope = local.read_scope(self.scope_path)

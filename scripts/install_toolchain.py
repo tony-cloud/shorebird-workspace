@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Install an authenticated P2 toolchain into an installer-owned directory."""
 
+from __future__ import annotations
+
 import argparse
 import base64
 import ctypes
@@ -25,7 +27,7 @@ import dart_sdk_lock as sdk_lock
 import p4_local_scope as local_p4
 import release_trust
 from artifact_producer import _FIXTURE_KEY_IDS, _checked_members, _destination_lock
-from artifact_routes import materialize_route, sdk_route, toolchain_base
+from artifact_routes import ENGINE_PREFIX, materialize_route, sdk_route, toolchain_base
 
 
 class InstallError(ValueError):
@@ -39,6 +41,9 @@ MANIFEST = '.shorebird-install/members.tsv'
 GRADLE_MAPPING = 'flutter/packages/flutter_tools/gradle/.gradle'
 GRADLE_STATE = '.shorebird-install/gradle-state.json'
 CACHE_AUTHORITY = '.shorebird-install/cache-authority.json'
+APPLE_LAYOUT = 'shorebird-apple-immutable-v1'
+APPLE_STATE = 'flutter/bin/cache/shorebird/state'
+APPLE_MUTABLE = (APPLE_STATE,)
 MUTABLE = (
     'bin/cache',
     'flutter/bin/cache/artifacts',
@@ -154,7 +159,7 @@ def _protect_parent(path: Path, *, verify_windows_acl: bool, additional_owner: s
     elif sys.platform == 'darwin':
         acl = _mac_acl([path, *path.parents])
         for entry in acl:
-            if re.search(r'\ballow\b.*\b(?:write\w*|delete\w*|add_file|add_subdirectory|chown)\b', entry):
+            if re.search(r'\ballow\b.*\b(?:write\w*|append|delete\w*|add_file|add_subdirectory|chown)\b', entry):
                 raise InstallError('deployment ancestors grant write or replacement authority through an ACL')
             if re.search(r'\bdeny\b.*\b(?:search|execute)\b', entry):
                 raise InstallError('deployment ancestor ACLs prevent traversal by the runtime accounts')
@@ -193,19 +198,30 @@ class _Redirect(urllib.request.HTTPRedirectHandler):
 
 
 class Store:
-    def __init__(self, local: Path | None, url: str | None, selection: dict, *, offline: bool, loopback: bool):
+    def __init__(self, local: Path | None, url: str | None, selection: dict, *, offline: bool, loopback: bool,
+                 untrusted_transfer: bool = False):
         prefix = toolchain_base(selection['toolchain_id'])
-        self.local = _long_path(local) / prefix if local else None
+        self.local_root = _long_path(local) if local else None
+        self.local = self.local_root / prefix if self.local_root else None
         self.remote = f'{_network_base(url, loopback)}/{prefix}' if url else None
         self.offline = offline
+        self.untrusted_transfer = untrusted_transfer
         self.opener = urllib.request.build_opener(_Redirect())
 
     def obtain(self, relative: str, destination: Path, *, maximum: int,
-               expected_sha: str | None = None, expected_size: int | None = None) -> bytes | None:
-        local = self.local / relative if self.local else None
-        if local is not None and local.is_file():
+               expected_sha: str | None = None, expected_size: int | None = None,
+               official: bool = False) -> None:
+        base = self.local_root if official else self.local
+        local = base / relative if base else None
+        if local is not None and (self.untrusted_transfer or official):
+            fd = os.open(local, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+            stream = os.fdopen(fd, 'rb')
+            if not stat.S_ISREG(os.fstat(fd).st_mode):
+                stream.close()
+                raise InstallError(f'{relative}: transfer input must be a regular file')
+        elif local is not None and local.is_file():
             stream = local.open('rb')
-        elif self.offline or not self.remote:
+        elif official or self.offline or not self.remote:
             raise InstallError(f'missing local transfer input {relative}')
         else:
             url = f'{self.remote}/{urllib.parse.quote(relative, safe="/")}'
@@ -275,8 +291,10 @@ def _archive(store: Store, private: Path, route: str, relative: str, pin: dict, 
         store.obtain(f'members/{digest}.tsv', index_path, maximum=index_pin['size'],
                      expected_sha=digest, expected_size=index_pin['size'])
     index = _read(index_path, index_pin['size'])
+    if len(index) != index_pin['size']:
+        raise InstallError(f'{relative}: member index differs from the authenticated size')
     indexed = member_tools.parse(index)
-    archive = private / ('sdk.zip' if host else Path(relative).name)
+    archive = private / Path(relative).name
     store.obtain(relative, archive, maximum=pin['size'],
                  expected_sha=pin['sha256'], expected_size=pin['size'])
     actual = _checked_members(archive, route, host) if host else member_tools.measure_zip(archive)
@@ -419,17 +437,21 @@ def _member_row(root: Path, name: str) -> str:
     return f'{kind}\t{size}\t{digest}\t{name}\n'
 
 
-def _fixed_paths(root: Path):
+def _fixed_paths(root: Path, *, mutable=MUTABLE):
+    def fail(error):
+        raise error
+
     yield '', root, True
-    for parent, dirs, files in os.walk(root, followlinks=False):
+    for parent, dirs, files in os.walk(root, followlinks=False, onerror=fail):
         directory = Path(parent)
         for child in sorted(dirs + files):
             path = directory / child
             name = path.relative_to(root).as_posix()
             info = path.lstat()
-            if name in MUTABLE:
+            if name in mutable:
                 _real_directory(path)
-                dirs.remove(child)
+                if child in dirs:
+                    dirs.remove(child)
                 yield name, path, True
             elif stat.S_ISLNK(info.st_mode) or not stat.S_ISDIR(info.st_mode):
                 if child in dirs:
@@ -440,17 +462,18 @@ def _fixed_paths(root: Path):
                 yield name, path, True
 
 
-def _inventory(root: Path):
-    return (name for name, _, directory in _fixed_paths(root) if not directory and name != MANIFEST)
+def _inventory(root: Path, *, mutable=MUTABLE):
+    return (name for name, _, directory in _fixed_paths(root, mutable=mutable)
+            if not directory and name != MANIFEST)
 
 
-def _manifest(root: Path, names: set[str]) -> bytes:
-    fixed = list(_fixed_paths(root))
+def _manifest(root: Path, names: set[str], *, mutable=MUTABLE) -> bytes:
+    fixed = list(_fixed_paths(root, mutable=mutable))
     actual = {name for name, _, directory in fixed if not directory and name != MANIFEST}
     if actual != names:
         raise InstallError(f'installed member inventory differs: {min(actual ^ names)}')
-    expected_dirs = {'', *MUTABLE}
-    for member in (*names, MANIFEST, *MUTABLE):
+    expected_dirs = {'', *mutable}
+    for member in (*names, MANIFEST, *mutable):
         for directory in Path(member).parents:
             if directory != Path('.'):
                 expected_dirs.add(directory.as_posix())
@@ -460,7 +483,8 @@ def _manifest(root: Path, names: set[str]) -> bytes:
     return ''.join(_member_row(root, name) for name in sorted(names)).encode()
 
 
-def _install_overlay(stage, selection, host, catalog_bytes, signature, signer, delegation, lock, indices):
+def _install_overlay(stage, selection, host, catalog_bytes, signature, signer, delegation, lock, indices,
+                     *, apple=False):
     descriptor = {
         'schema': 'open-shorebird.toolchain-security',
         'contract_version': 3 if selection['diversification_profile_id'] else 2,
@@ -503,12 +527,17 @@ def _install_overlay(stage, selection, host, catalog_bytes, signature, signer, d
         path = stage / f'.shorebird-install/indices/{digest}.tsv'
         if not path.exists():
             _write(stage, path.relative_to(stage).as_posix(), index)
-    sdk_index, sdk_bytes = indices[-1]
-    _write(stage, f'flutter/bin/internal/members/{sdk_index}.tsv', sdk_bytes)
+    for digest, index in indices[2:]:
+        path = stage / f'flutter/bin/internal/members/{digest}.tsv'
+        if not path.exists():
+            _write(stage, path.relative_to(stage).as_posix(), index)
     _write(stage, '.shorebird-install/selection.json', catalog_tools.canonical_json(selection))
+    if apple:
+        (stage / APPLE_STATE).mkdir(parents=True, mode=0o700)
+        return
     for relative in MUTABLE:
         (stage / relative).mkdir(parents=True)
-    (stage / 'flutter/bin/cache/shorebird/state').mkdir()
+    (stage / APPLE_STATE).mkdir()
     for name, target in MAPPINGS.items():
         mapping = stage / name
         (mapping.parent / target).mkdir(parents=True)
@@ -651,6 +680,77 @@ def _mac_acl(paths: list[Path]) -> list[str]:
         output = subprocess.check_output(['/bin/ls', '-lde', *map(str, batch)], text=True)
         entries.extend(line for line in output.splitlines() if re.match(r'^\s+\d+: ', line))
     return entries
+
+
+class _DarwinStatfs(ctypes.Structure):
+    # Darwin's 64-bit struct statfs from sys/mount.h.
+    _fields_ = [
+        ('block_size', ctypes.c_uint32), ('io_size', ctypes.c_int32),
+        ('block_and_file_counts', ctypes.c_uint64 * 5), ('filesystem_id', ctypes.c_int32 * 2),
+        ('owner', ctypes.c_uint32), ('filesystem_type', ctypes.c_uint32), ('flags', ctypes.c_uint32),
+        ('subtype', ctypes.c_uint32), ('type_name', ctypes.c_char * 16), ('mounted_at', ctypes.c_char * 1024),
+        ('mounted_from', ctypes.c_char * 1024), ('extended_flags', ctypes.c_uint32),
+        ('reserved', ctypes.c_uint32 * 7),
+    ]
+
+
+def _darwin_mount_flags(path: Path) -> int:
+    statfs = ctypes.CDLL(None, use_errno=True).statfs
+    statfs.argtypes = (ctypes.c_char_p, ctypes.POINTER(_DarwinStatfs))
+    statfs.restype = ctypes.c_int
+    info = _DarwinStatfs()
+    if statfs(os.fsencode(path), ctypes.byref(info)):
+        error = ctypes.get_errno()
+        raise OSError(error, os.strerror(error), path)
+    return info.flags
+
+
+def _assert_apple_mount(path: Path) -> None:
+    mnt_local = 0x00001000
+    mnt_ignore_ownership = 0x00200000
+    flags = _darwin_mount_flags(path)
+    if not flags & mnt_local or flags & mnt_ignore_ownership:
+        raise InstallError(f'Apple installation requires a local ownership-enforcing volume at {path}')
+
+
+def _assert_apple_permissions(root: Path, installer_uid: int, build_uid: int) -> None:
+    disk = _real_directory(root).st_dev
+    _assert_apple_mount(root)
+    paths = []
+    state_seen = False
+    for name, path, directory in _fixed_paths(root, mutable=APPLE_MUTABLE):
+        info = path.lstat()
+        state = name == APPLE_STATE
+        state_seen |= state
+        expected_uid = build_uid if state else installer_uid
+        if info.st_dev != disk or info.st_uid != expected_uid:
+            raise InstallError(f'Apple installation has the wrong mount or owner at {path}')
+        paths.append(path)
+        if stat.S_ISLNK(info.st_mode):
+            continue
+        if not directory and not stat.S_ISREG(info.st_mode):
+            raise InstallError(f'Apple installation contains a special file at {path}')
+        mode = 0o700 if state else 0o755 if directory or info.st_mode & 0o111 else 0o644
+        if stat.S_IMODE(info.st_mode) != mode:
+            raise InstallError(f'Apple installation requires mode {mode:o} at {path}')
+    if not state_seen:
+        raise InstallError('Apple installation is missing its enrolled runtime state directory')
+    if _mac_acl(paths):
+        raise InstallError('Apple installation has an extended ACL')
+
+
+def _apple_permissions(stage: Path, build_uid: int) -> None:
+    fixed = list(_fixed_paths(stage, mutable=APPLE_MUTABLE))
+    regular = [path for _, path, _ in fixed if not path.is_symlink()]
+    for index in range(0, len(regular), 128):
+        subprocess.run(['/bin/chmod', '-N', *map(str, regular[index:index + 128])], check=True)
+    for name, path, directory in fixed:
+        if name == APPLE_STATE:
+            os.chown(path, build_uid, -1)
+            path.chmod(0o700)
+        elif not path.is_symlink():
+            path.chmod(0o755 if directory or path.stat().st_mode & 0o111 else 0o644)
+    _assert_apple_permissions(stage, os.geteuid(), build_uid)
 
 
 def _linux_local_filesystem(path: Path) -> None:
@@ -884,12 +984,16 @@ def _local_inputs(args, selection: dict) -> tuple[bytes, bytes, bytes, dict] | N
 
 
 def _local_transfer(store: Store, private: Path, catalog: dict, selection: dict, scope: dict) -> bytes:
-    local_p4.validate_catalog(catalog)
+    local_p4.validate_catalog(catalog, scope)
     record_path = private / local_p4.RECORD_FILE
     store.obtain(local_p4.RECORD_FILE, record_path, maximum=local_p4.MAX_RECORD,
                  expected_sha=scope['producer_record_sha256'])
     record = record_path.read_bytes()
     local_p4.validate_record(record, selection, catalog, scope)
+    if scope['scope'] == local_p4.APPLE_SCOPE:
+        # The Apple installer authenticates each object as it copies it into
+        # private staging. Only those copies are opened to measure or extract.
+        return record
     for row in catalog['artifacts']:
         if row['class'] != 'custom-toolchain':
             continue
@@ -905,26 +1009,125 @@ def _local_transfer(store: Store, private: Path, catalog: dict, selection: dict,
     return record
 
 
+def _apple_payloads(store: Store, private: Path, routes: dict, selection: dict, material_fonts: dict):
+    cache = 'flutter/bin/cache/'
+    engine = cache + 'artifacts/engine/'
+    projections = {
+        **dict.fromkeys(local_p4.PLATFORM_DILLS, engine + 'common/'),
+        ENGINE_PREFIX + f'{local_p4.HOST}/artifacts.zip': engine + 'darwin-x64/',
+        ENGINE_PREFIX + f'{local_p4.HOST}/font-subset.zip': engine + 'darwin-x64/',
+        local_p4.APPLE_ROUTE: engine + 'darwin-x64-release/',
+        f'tools/patch-{local_p4.HOST}.zip': 'bin/internal/tools/patch/',
+    }
+    payloads = []
+    for route, prefix in projections.items():
+        pin = routes[route]
+        relative = materialize_route(route, pin['revision'], selection['toolchain_id'])
+        copied, members, index = _archive(store, private, route, relative, pin, pin['host'])
+        payloads.append((copied, members, prefix, index))
+    official = [(materialize_route(route, routes[route]['revision'], selection['toolchain_id']),
+                 routes[route], cache + 'pkg/', Path(route).stem) for route in local_p4.APPLE_OFFICIAL]
+    official.append((material_fonts['route'], material_fonts, cache + 'artifacts/material_fonts/', None))
+    for route, pin, prefix, package in official:
+        copied = private / Path(route).name
+        store.obtain(route, copied, maximum=pin['size'], expected_size=pin['size'], expected_sha=pin['sha256'],
+                     official=True)
+        members = member_tools.measure_zip(copied)
+        if package:
+            pubspec = members.get(f'{package}/pubspec.yaml')
+            if (pubspec is None or pubspec.kind != 'F' or pubspec.size == 0
+                or any(not name.startswith(f'{package}/') for name in members)):
+                raise InstallError(f'{route}: expected the complete {package} package')
+        payloads.append((copied, members, prefix, None))
+    return payloads
+
+
+def _apple_material_fonts_pin(stage: Path, record: bytes) -> dict:
+    pin = catalog_tools.strict_loads(record)['material_fonts']
+    source = stage / 'flutter' / local_p4.MATERIAL_FONTS_VERSION
+    if local_p4.material_fonts_route(_read(source, 4096)) != pin['route']:
+        raise InstallError('staged Flutter Material Fonts version differs from the Apple producer record')
+    return pin
+
+
+def _apple_projection_members(payloads: list, installed: dict) -> dict:
+    projected = dict(installed)
+    for _, members, prefix, _ in payloads:
+        for relative, member in members.items():
+            name = prefix + relative
+            if name in projected:
+                raise InstallError(f'Apple payload projections overlap at {name}')
+            projected[name] = member
+    member_tools._namespace({name: member.kind for name, member in projected.items()})
+    return projected
+
+
+def _apple_runtime_access(args, identity: Path) -> dict:
+    import pwd
+
+    if any(getattr(args, name, None) is not None for name in
+           ('cache_writer', 'cache_writer_uid', 'gradle_state_root', 'gradle_user')):
+        raise InstallError('the Apple installer uses --apple-build-uid and rejects cache-writer and Gradle options')
+    uid = getattr(args, 'apple_build_uid', None)
+    if type(uid) is not int or not 0 < uid < 0xffffffff:
+        raise InstallError('provide an existing non-root account with --apple-build-uid')
+    if os.geteuid() != 0:
+        raise InstallError('the Apple installation requires a root installer to enroll the build account')
+    try:
+        account = pwd.getpwuid(uid)
+    except KeyError as error:
+        raise InstallError(f'Apple build UID {uid} does not name an existing account') from error
+    groups = set(os.getgrouplist(account.pw_name, account.pw_gid))
+    _posix_runtime_traversal(identity, uid, groups, 'Apple build account')
+    return {'schema_version': 1, 'layout': APPLE_LAYOUT, 'build_uid': uid}
+
+
+def _apple_repair_identity(destination: Path, authority: bytes, scope: bytes) -> None:
+    _protect_parent(destination / '.shorebird-install', verify_windows_acl=False)
+    for relative, expected in ((CACHE_AUTHORITY, authority), (local_p4.SCOPE_PATH, scope)):
+        path = destination / relative
+        info = path.lstat()
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o022 or _mac_acl([path])
+            or _read(path, len(expected)) != expected):
+            raise InstallError('Apple repair requires the same protected build UID and producer scope')
+
+
 def install(args) -> Path:
     selection = _selection(args.selection)
     local_inputs = _local_inputs(args, selection)
-    if not args.fixture and args.cache_writer is None:
-        raise InstallError('provide a distinct cache-writer group ID (POSIX) or SID (Windows)')
-    if not args.fixture and os.name != 'nt':
-        writer = args.cache_writer_uid
-        if writer is None or writer <= 0 or writer == os.geteuid():
-            raise InstallError('provide a non-root cache-writer UID distinct from the installer')
+    apple = local_inputs is not None and local_inputs[3]['scope'] == local_p4.APPLE_SCOPE
+    if not apple:
+        if getattr(args, 'apple_build_uid', None) is not None:
+            raise InstallError('--apple-build-uid requires the Apple local producer scope')
+        if not args.fixture and args.cache_writer is None:
+            raise InstallError('provide a distinct cache-writer group ID (POSIX) or SID (Windows)')
+        if not args.fixture and os.name != 'nt':
+            writer = args.cache_writer_uid
+            if writer is None or writer <= 0 or writer == os.geteuid():
+                raise InstallError('provide a non-root cache-writer UID distinct from the installer')
     if args.repair and not args.quiesced:
         raise InstallError('stop all readers of the installation before requesting atomic repair')
     root = _long_path(args.managed_root)
     _protect_parent(root, verify_windows_acl=not args.fixture)
+    if apple:
+        scope_parent = _long_path(args.local_scope).parent
+        for parent in {root, *root.parents, scope_parent, *scope_parent.parents}:
+            _assert_apple_mount(parent)
     identity = root / selection['toolchain_id'][7:]
     identity.mkdir(exist_ok=True)
     _protect_parent(identity, verify_windows_acl=not args.fixture)
     destination = identity / args.host
-    gradle_state = _gradle_state(args, selection, root)
-    authority = _runtime_access(args, identity)
-    store = Store(args.bundle, args.base_url, selection, offline=args.offline, loopback=args.fixture)
+    if apple:
+        _assert_apple_mount(identity)
+        authority = _apple_runtime_access(args, identity)
+        gradle_state = None
+    else:
+        gradle_state = _gradle_state(args, selection, root)
+        authority = _runtime_access(args, identity)
+    authority_bytes = catalog_tools.canonical_json(authority)
+    mutable = APPLE_MUTABLE if apple else MUTABLE
+    store = Store(args.bundle, args.base_url, selection, offline=args.offline, loopback=args.fixture,
+                  untrusted_transfer=apple)
     lock_file = identity / f'.{args.host}.install.lock'
     try:
         fd = os.open(lock_file, os.O_CREAT | os.O_EXCL | os.O_RDWR, 0o600)
@@ -974,6 +1177,8 @@ def install(args) -> Path:
                 if _FIXTURE_KEY_IDS & (keys | release.chain_root_key_ids | delegates):
                     raise InstallError('production installation rejects known P2 fixture keys')
             if local_inputs is None:
+                if any(row['path'] == local_p4.APPLE_ROUTE for row in catalog['artifacts']):
+                    raise InstallError('the macOS full interpreter archive requires a protected local P4 scope')
                 lock = sdk_lock.from_verified_catalog(catalog, selection['catalog_sha256'], selection['dart_sdk_revision'])
             else:
                 local_record = _local_transfer(store, private, catalog, selection, scope)
@@ -999,41 +1204,57 @@ def install(args) -> Path:
             if sdk_lock.checkout_identity(stage / 'flutter') != (selection['engine_revision'], selection['dart_sdk_revision']):
                 raise InstallError('installed Flutter source revisions disagree with the selection')
             _configs(stage, source, deps, sdk_members)
-            names = set(source) | set(deps) | {f'flutter/bin/cache/{path}' for path in sdk_members}
-            inputs = source | deps
-            for name in names:
-                expected = inputs.get(name)
-                if expected is None:
-                    expected = sdk_members[name.removeprefix('flutter/bin/cache/')]
+            installed = source | deps | {f'flutter/bin/cache/{name}': member for name, member in sdk_members.items()}
+            indices = [source_index, deps_index, sdk_index]
+            if apple:
+                payloads = _apple_payloads(store, private, routes, selection,
+                                           _apple_material_fonts_pin(stage, local_record))
+                installed = _apple_projection_members(payloads, installed)
+                for copied, members, prefix, _ in payloads:
+                    _extract(stage, copied, members, prefix)
+                indices.extend(index for _, _, _, index in payloads if index is not None)
+            for name, expected in installed.items():
                 kind, size, digest, _ = _member_row(stage, name).split('\t', 3)
-                if (('F' if kind == 'X' else kind), int(size), digest) != (expected.kind, expected.size, expected.sha256):
+                expected_kind = 'X' if apple and expected.executable else expected.kind
+                if not apple and kind == 'X':
+                    kind = 'F'
+                if (kind, int(size), digest) != (expected_kind, expected.size, expected.sha256):
                     raise InstallError(f'extracted bytes changed at {name}')
-            _install_overlay(stage, selection, args.host, catalog_bytes, signature, signer, delegation, lock,
-                (source_index, deps_index, sdk_index))
+            _install_overlay(stage, selection, args.host, catalog_bytes, signature, signer, delegation, lock, indices,
+                             apple=apple)
             _configure_gradle_state(stage, gradle_state)
-            _write(stage, CACHE_AUTHORITY, catalog_tools.canonical_json(authority))
+            _write(stage, CACHE_AUTHORITY, authority_bytes)
             if local_inputs is not None:
                 _write(stage, local_p4.SCOPE_PATH, scope_bytes)
                 _write(stage, local_p4.RECORD_PATH, local_record)
-            names.update(_inventory(stage))
-            data = _manifest(stage, names)
+            names = set(installed) | set(_inventory(stage, mutable=mutable))
+            data = _manifest(stage, names, mutable=mutable)
             _write(stage, MANIFEST, data)
-            _permissions(stage, args.cache_writer, args.gradle_user)
-            if _read(stage / MANIFEST, len(data)) != data or _manifest(stage, names) != data:
+            if apple:
+                _apple_permissions(stage, authority['build_uid'])
+            else:
+                _permissions(stage, args.cache_writer, args.gradle_user)
+            if _read(stage / MANIFEST, len(data)) != data or _manifest(stage, names, mutable=mutable) != data:
                 raise InstallError('the staged toolchain changed while applying the deployment permissions')
             if not os.path.lexists(destination):
                 stage.rename(destination)
             else:
                 _real_directory(destination)
                 try:
+                    if apple:
+                        _assert_apple_permissions(destination, os.geteuid(), authority['build_uid'])
                     valid = (_read(destination / MANIFEST, len(data)) == data
-                             and _manifest(destination, names) == data
-                             and _same_permissions(stage, destination))
+                             and _manifest(destination, names, mutable=mutable) == data
+                             and (apple or _same_permissions(stage, destination)))
                 except (InstallError, OSError):
                     valid = False
                 if not valid:
                     if not args.repair:
                         raise InstallError('published installation differs from verified inputs; repair with the installer')
+                    if apple:
+                        _apple_repair_identity(destination, authority_bytes, scope_bytes)
+                        _swap(stage, destination)
+                        return destination
                     previous = destination / '.shorebird-install/selection.json'
                     try:
                         prior = catalog_tools.strict_loads(_read(previous, 64 * 1024))
@@ -1063,6 +1284,7 @@ def main():
     parser.add_argument('--host', choices=sdk_lock.HOSTS, required=True)
     parser.add_argument('--cache-writer', help='existing POSIX group ID or Windows SID')
     parser.add_argument('--cache-writer-uid', type=int, help='existing distinct POSIX cache-writer account')
+    parser.add_argument('--apple-build-uid', type=int, help='existing non-root build account for the Apple local scope')
     parser.add_argument('--gradle-state-root', type=Path, help='protected root for the caller-owned per-identity Gradle state')
     parser.add_argument('--gradle-user', help='trusted Gradle caller UID (POSIX) or SID (Windows)')
     parser.add_argument('--offline', action='store_true')

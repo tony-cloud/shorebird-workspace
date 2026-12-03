@@ -9,6 +9,8 @@ HOSTS = tuple(f'{os}-{arch}' for os in ('darwin', 'linux', 'windows') for arch i
 MAVEN_MODULES = ('flutter_embedding_release', 'armeabi_v7a_release', 'arm64_v8a_release', 'x86_64_release')
 MAVEN_EXTENSIONS = ('pom', 'jar')
 ENGINE_PREFIX = 'flutter_infra_release/flutter/$engine/'
+APPLE_INTERPRETER_ROUTE = ENGINE_PREFIX + 'darwin-arm64-release/shorebird-interpreter-full.zip'
+MATERIAL_FONTS_ROUTE = re.compile(r'flutter_infra_release/flutter/fonts/[0-9a-f]{40}/fonts\.zip')
 CATALOG_V4 = 'artifact-catalog.v4.json'
 BOOTSTRAP_SOURCES = 'tools/bootstrap-sources.zip'
 BOOTSTRAP_PACKAGES = 'tools/bootstrap-packages.zip'
@@ -76,6 +78,9 @@ def validate_route(entry: dict) -> str | None:
             return 'unsafe engine route segment'
         if not custom and custom_route(path):
             return 'an official artifact must never satisfy a custom route'
+        if path == APPLE_INTERPRETER_ROUTE and (
+                not entry['required'] or (host, platform) != ('darwin-arm64', 'darwin-arm64')):
+            return 'the macOS full interpreter archive must be required and bound to Darwin arm64'
         for sdk_host in HOSTS:
             if path == sdk_route(sdk_host) and (host, platform) != (sdk_host, sdk_host):
                 return 'SDK host and platform must match the route'

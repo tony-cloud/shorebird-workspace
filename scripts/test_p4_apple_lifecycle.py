@@ -1,0 +1,377 @@
+"""Focused Apple harness checks without launching DaliMaster or changing Keychain."""
+
+from datetime import datetime, timedelta
+import hashlib
+import http.client
+from pathlib import Path
+import socket
+import ssl
+import tempfile
+import threading
+from types import SimpleNamespace
+import unittest
+from unittest.mock import Mock, patch
+import uuid
+
+import p4_apple_lifecycle as apple
+import p4_dalimaster_guest as guest
+import p4_lifecycle as harness
+
+
+class AppleLifecycleTests(unittest.TestCase):
+    def setUp(self):
+        self.now = datetime(2026, 12, 4)
+        self.group = '12345ABCDE.' + apple.BUNDLE_ID
+
+    def test_managed_apple_inventory_detects_changes_and_ignores_only_state(self):
+        with tempfile.TemporaryDirectory() as directory:
+            identity = 'a' * 64
+            root = Path(directory).resolve() / identity / apple.HOST
+            authority = root / apple.install_toolchain.CACHE_AUTHORITY
+            inventory = root / apple.install_toolchain.MANIFEST
+            state = root / apple.STATE_LEAF
+            state.mkdir(parents=True)
+            files = {
+                apple.install_toolchain.CACHE_AUTHORITY: apple.catalog.canonical_json({
+                    'schema_version': 1, 'layout': apple.IMMUTABLE_LAYOUT, 'build_uid': 501,
+                }),
+                'bin/shorebird': b'publisher',
+                'flutter/bin/flutter': b'flutter',
+            }
+            for name, content in files.items():
+                path = root / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(content)
+                if name != apple.install_toolchain.CACHE_AUTHORITY:
+                    path.chmod(0o755)
+            inventory.write_bytes(apple.install_toolchain._manifest(
+                root, set(files), mutable=apple.install_toolchain.APPLE_MUTABLE,
+            ))
+            with patch.object(apple.os, 'getuid', return_value=501), \
+                 patch.object(apple.os, 'geteuid', return_value=501) as effective_uid, \
+                 patch.object(apple.ManagedAppleCache, 'verify_ancestors'), \
+                 patch.object(apple.install_toolchain, '_assert_apple_permissions') as permissions:
+                cache = apple.ManagedAppleCache.open(root, 'sha256:' + identity)
+                permissions.assert_called_with(root, 0, 501)
+                self.assertEqual(cache.evidence()['protected_inventory_sha256'], apple.sha256(inventory))
+                (state / 'ordinary-lock').touch()
+                cache.verify()
+                (root / 'bin/shorebird').write_bytes(b'changed')
+                with self.assertRaisesRegex(apple.AppleError, 'inventory changed'):
+                    cache.verify()
+                (root / 'bin/shorebird').write_bytes(files['bin/shorebird'])
+                authority.write_bytes(authority.read_bytes().replace(b'501', b'502'))
+                with self.assertRaisesRegex(apple.AppleError, 'inventory changed'):
+                    cache.verify()
+                effective_uid.return_value = 0
+                with self.assertRaisesRegex(apple.AppleInputError, 'nonroot'):
+                    cache.verify()
+
+    def test_managed_command_rechecks_protected_inventory_on_command_failure(self):
+        test_run = harness.Lifecycle.__new__(harness.Lifecycle)
+        test_run.apple_cache = Mock()
+        test_run.command = Mock(side_effect=harness.LifecycleError('stock command failed'))
+        test_run.event = Mock()
+        test_run.apple_cache.evidence.return_value = {'build_uid': 501}
+        with self.assertRaisesRegex(harness.LifecycleError, 'stock command failed'):
+            test_run.apple_managed_command('build', ['flutter', 'build', 'macos'])
+        self.assertEqual(test_run.apple_cache.verify.call_count, 2)
+        test_run.event.assert_called_once_with(
+            'protected-apple-inventory-verified', step='build', build_uid=501,
+        )
+
+    def test_apple_dependencies_call_only_stock_offline_verification(self):
+        with tempfile.TemporaryDirectory() as directory:
+            test_run = harness.Lifecycle.__new__(harness.Lifecycle)
+            test_run.install = Path(directory).resolve()
+            test_run.flutter = test_run.install / 'flutter/bin/flutter'
+            test_run.selected = {'toolchain_id': 'sha256:' + 'a' * 64, 'catalog_sha256': 'b' * 64}
+            test_run.receipt = {}
+            members = ('patch', 'macos-full-engine', 'macos-full-gen-snapshot')
+            test_run.apple_cache = SimpleNamespace(names=frozenset(members))
+            for member in members:
+                (test_run.install / member).write_text(member)
+
+            def resolved(_step, argv, **_):
+                self.assertIn('--offline', argv)
+                if 'precache' in argv:
+                    self.assertIn('--macos', argv)
+                    return b''
+                tool = argv[argv.index('--tool') + 1]
+                path = test_run.install / tool
+                return apple.wire.canonical_json({
+                    **test_run.selected, 'host': apple.HOST, 'path': str(path), 'size': path.stat().st_size,
+                    'sha256': apple.sha256(path),
+                })
+
+            test_run.apple_managed_command = Mock(side_effect=resolved)
+            with patch.object(harness, 'staged_artifact_origin') as mirror:
+                test_run.prepare_apple_build_dependencies()
+                mirror.assert_not_called()
+            self.assertEqual(test_run.apple_managed_command.call_count, 4)
+            self.assertEqual(test_run.receipt['build_dependencies']['resolution'], 'offline verify-only')
+            self.assertEqual(set(test_run.receipt['build_dependencies']['tools']), set(members))
+
+    def test_profile_requires_exact_identity_concrete_group_and_current_all_device_scope(self):
+        certificate = b'public test certificate'
+        signer = hashlib.sha1(certificate).hexdigest().upper()
+        profile = {
+            'Platform': ['OSX'], 'TeamIdentifier': [apple.TEAM], 'ProvisionsAllDevices': True,
+            'UUID': str(uuid.uuid4()).upper(), 'CreationDate': self.now - timedelta(days=1),
+            'ExpirationDate': self.now + timedelta(days=1), 'DeveloperCertificates': [certificate],
+            'Entitlements': {'com.apple.application-identifier': self.group},
+        }
+        self.assertEqual(apple.profile_claims(profile, signer, self.now),
+                         (self.group, profile['UUID'], apple.wire.H(certificate)))
+        for mutation in (
+            {'Platform': ['iOS']}, {'ProvisionsAllDevices': False},
+            {'DeveloperCertificates': [b'different']}, {'ExpirationDate': self.now},
+            {'Entitlements': {'com.apple.application-identifier': self.group + '*'}},
+            {'Entitlements': {**profile['Entitlements'], 'com.apple.security.get-task-allow': True}},
+        ):
+            with self.subTest(mutation=mutation), self.assertRaises(apple.AppleError):
+                apple.profile_claims({**profile, **mutation}, signer, self.now)
+
+    def test_signing_and_wrapping_metadata_is_bound_to_signed_group(self):
+        info = {
+            'store': 'AppleDataProtectionKeychain', 'group': self.group,
+            'signing': ['secure_enclave_reported'], 'wrapping': ['device_local_keychain'], 'wrapped_entries': 1,
+        }
+        self.assertEqual(apple.validate_provider(info, self.group), info)
+        for bad in ({'group': self.group + '.else'}, {'wrapped_entries': 0}, {'signing': ['unknown']}):
+            with self.subTest(bad=bad), self.assertRaises(apple.AppleError):
+                apple.validate_provider({**info, **bad}, self.group)
+
+    def test_publisher_key_release_requires_token_and_every_authorized_tuple_field(self):
+        keys = apple.ArtifactKeys()
+        raw_key = b'K' * 32
+        scope = {'app_id': 'fixture', 'release_version': '1.0.0+1'}
+        statement = SimpleNamespace(digest='1' * 64, payload={
+            'release': scope, 'target_id': '2' * 64, 'platform': apple.PLATFORM,
+            'runtime_profile': apple.RUNTIME, 'encryption': 'artifact-aes-256-gcm',
+            'artifact_key_id': 'id-a', 'artifact': {'sha256': '3' * 64}, 'offline_expires_at': None,
+        })
+        grant = {
+            'statement_sha256': statement.digest, 'target_id': '2' * 64, 'installation_key_id': 'install',
+            'descriptor': {'target': {'artifact_hash': '3' * 64, 'artifact_key_id': 'id-a'},
+                           'entitlement_revision': 'current', 'offline_valid_until': '200'},
+        }
+        binding = {'installation_key_id': 'install', 'binding_revision': '1'}
+        query = {**scope, 'client_id_hash': 'bound'}
+        keys.remember(statement, 'id-a', raw_key)
+        keys.authorize(query, grant, binding, statement, 300)
+        body = {
+            **query, **binding, 'target_id': '2' * 64, 'entitlement_revision': 'current',
+            'statement_sha256': '1' * 64, 'artifact_sha256': '3' * 64, 'requested_key_id': 'id-a',
+        }
+        bearer = 'Bearer ' + keys.token
+        with patch.object(apple.time, 'time', return_value=100):
+            self.assertEqual(keys.resolve(bearer, body), (200, raw_key))
+            self.assertEqual(keys.resolve('Bearer invalid', body), (403, b''))
+            self.assertEqual(keys.resolve(bearer, {**body, 'unused': 'bad'}), (403, b''))
+            for field in body:
+                self.assertEqual(keys.resolve(bearer, {**body, field: 'wrong'}), (403, b''))
+        with patch.object(apple.time, 'time', return_value=200):
+            self.assertEqual(keys.resolve(bearer, body), (403, b''))
+        keys.clear_authorization()
+        self.assertEqual(keys.resolve(bearer, body), (403, b''))
+        self.assertNotIn(keys.token, repr(keys))
+        self.assertNotIn(raw_key.decode(), repr(keys))
+
+    def test_unowned_local_container_does_not_trigger_launch_or_removal(self):
+        with tempfile.TemporaryDirectory() as directory:
+            run = SimpleNamespace(app_id='test', stop=Mock(), event=Mock())
+            app = apple.DaliMaster(run)
+            app.container = Path(directory) / 'unowned'
+            app.container.mkdir()
+            app.uid = app.container.stat().st_uid
+            app.group = self.group
+            (app.container / 'user-data').touch()
+            app.app = Path(directory) / apple.APP_NAME
+            with self.assertRaisesRegex(apple.AppleError, 'ownership'):
+                app.cleanup()
+            self.assertTrue((app.container / 'user-data').exists())
+            run.stop.assert_not_called()
+
+    def test_publisher_https_listener_uses_a_separate_ca_and_refuses_missing_credential(self):
+        with tempfile.TemporaryDirectory() as directory:
+            tls = harness.fixture_tls(Path(directory))
+            keys = apple.ArtifactKeys()
+            listener = apple.KeyListener(keys, harness.tls_server(
+                tls['provider-ip-leaf.pem'], tls['provider-ip-leaf-key.pem'],
+            ))
+            try:
+                wrong = http.client.HTTPSConnection(
+                    '127.0.0.1', listener.server_port, timeout=5,
+                    context=harness.tls_client(tls['update-ca.pem']),
+                )
+                try:
+                    with self.assertRaises(ssl.SSLCertVerificationError):
+                        wrong.request('POST', apple.PROVIDER_PATH)
+                finally:
+                    wrong.close()
+                right = http.client.HTTPSConnection(
+                    '127.0.0.1', listener.server_port, timeout=5,
+                    context=harness.tls_client(tls['provider-ca.pem']),
+                )
+                try:
+                    right.request('POST', apple.PROVIDER_PATH, b'{}', {'Content-Type': 'application/json'})
+                    response = right.getresponse()
+                    self.assertEqual((response.status, response.read()), (403, b''))
+                    right.request('GET', apple.PROVIDER_PATH)
+                    response = right.getresponse()
+                    self.assertEqual(response.status, 501)
+                    response.read()
+                finally:
+                    right.close()
+                self.assertEqual(keys.matching, [(403, '')])
+                self.assertEqual(keys.activity_since((0, 0, 0)), (2, [(403, '')], []))
+            finally:
+                listener.stop()
+
+    def test_unverified_guest_bind_cannot_negotiate_tls_and_closes_the_recorder(self):
+        with tempfile.TemporaryDirectory() as directory:
+            test_run = harness.Lifecycle.__new__(harness.Lifecycle)
+            test_run.tls = harness.fixture_tls(Path(directory))
+            test_run.client_tls = harness.tls_client(test_run.tls['update-ca.pem'])
+            test_run.go_port = 1
+            test_run.apple = object()
+            opened = []
+
+            def reject_bind(port):
+                opened.append(port)
+                with socket.create_connection(('127.0.0.1', port), timeout=0.2) as raw:
+                    with self.assertRaises(TimeoutError):
+                        test_run.client_tls.wrap_socket(raw, server_hostname='127.0.0.1')
+                raise apple.AppleError('Guest had a non-loopback listener')
+
+            test_run.host = SimpleNamespace(connect_runtime=reject_bind)
+            with self.assertRaisesRegex(apple.AppleError, 'non-loopback'):
+                test_run.start_proxy()
+            self.assertFalse(test_run.proxy_thread.is_alive())
+            with socket.socket() as raw:
+                raw.settimeout(0.5)
+                self.assertNotEqual(raw.connect_ex(('127.0.0.1', opened[0])), 0)
+
+    def test_provider_barrier_holds_an_authorized_https_key_response(self):
+        with tempfile.TemporaryDirectory() as directory:
+            tls = harness.fixture_tls(Path(directory))
+            keys = apple.ArtifactKeys()
+            statement, secret = '1' * 64, b'K' * 32
+            body = {field: statement for field in apple.PROVIDER_FIELDS}
+            keys.published[statement] = {}, secret
+            keys.authorized = body
+            keys.deadline = int(apple.time.time()) + 60
+            listener = apple.KeyListener(keys, harness.tls_server(
+                tls['provider-ip-leaf.pem'], tls['provider-ip-leaf-key.pem'],
+            ))
+            responses = []
+
+            def request_key():
+                client = http.client.HTTPSConnection(
+                    '127.0.0.1', listener.server_port, timeout=5,
+                    context=harness.tls_client(tls['provider-ca.pem']),
+                )
+                try:
+                    client.request('POST', apple.PROVIDER_PATH, apple.wire.canonical_json(body), {
+                        'Content-Type': 'application/json', 'Authorization': 'Bearer ' + keys.token,
+                    })
+                    reply = client.getresponse()
+                    responses.append((reply.status, reply.read()))
+                finally:
+                    client.close()
+
+            requester = threading.Thread(target=request_key, daemon=True)
+            try:
+                with keys.hold_resolution(statement) as barrier:
+                    requester.start()
+                    self.assertTrue(barrier.entered.wait(5))
+                    self.assertEqual(keys.activity_since((0, 0, 0)), (1, [(200, statement)], []))
+                    self.assertFalse(responses)
+                    keys.clear_authorization()
+                requester.join(timeout=5)
+                self.assertEqual(responses, [(200, secret)])
+                harness.wait_for(
+                    lambda: keys.activity_since((0, 0, 0)) == (1, [(200, statement)], [statement]),
+                    5, 'HTTPS publisher did not record a completed key write',
+                )
+            finally:
+                listener.stop()
+
+    def test_ssh_preflight_keeps_publisher_on_host_and_authenticates_the_guest(self):
+        with tempfile.TemporaryDirectory() as directory:
+            known = Path(directory) / 'known_hosts'
+            known.write_text('public fixture\n')
+            args = SimpleNamespace(apple_vm_ssh='fixture@mac.test', apple_vm_known_hosts=known,
+                                   apple_vm_ssh_port=45679,
+                                   apple_vm_ssh_key=None)
+            command = Mock(return_value=b'501\t26.7.2\tVirtualMac2,1\n')
+            adapter = guest.ParallelsDaliMaster(
+                SimpleNamespace(args=args, command=command, work=Path(directory).resolve()),
+            )
+            outcome = adapter.preflight_runtime()
+            self.assertEqual(outcome['hardware_model'], 'VirtualMac2,1')
+            self.assertIn('StrictHostKeyChecking=yes', command.call_args.args[1])
+            self.assertIn('BatchMode=yes', command.call_args.args[1])
+            self.assertIn('Port=45679', command.call_args.args[1])
+            scoped_pin = Path(directory).resolve() / 'guest-known-hosts'
+            self.assertIn('UserKnownHostsFile=' + str(scoped_pin), command.call_args.args[1])
+            self.assertEqual(scoped_pin.read_bytes(), known.read_bytes())
+            original_sha = outcome['ssh_known_hosts_sha256']
+            known.write_text('changed outside the fixture\n')
+            self.assertEqual(apple.sha256(scoped_pin), original_sha)
+            self.assertIsNone(adapter.guest_state)
+            args.apple_vm_ssh = '-oProxyCommand=unsafe'
+            with self.assertRaises(apple.AppleInputError):
+                adapter.preflight_runtime()
+
+    def test_guest_container_cleanup_preserves_unknown_data(self):
+        adapter = guest.ParallelsDaliMaster(SimpleNamespace())
+        adapter.guest_state = '/private/tmp/p4-dalimaster-guest.ABC12345'
+        adapter.slots['original'] = {}
+        adapter.remote = Mock(return_value=b'present\n')
+        adapter.owner = Mock(return_value=None)
+        with self.assertRaisesRegex(apple.AppleError, 'ownership'):
+            adapter.cleanup()
+        adapter.cleanup()
+        self.assertEqual([call.args[0] for call in adapter.remote.call_args_list],
+                         ['has-container', 'remove-scratch'])
+
+    def test_cleanup_requires_the_previously_observed_installation_marker(self):
+        app = apple.DaliMaster(SimpleNamespace())
+        self.assertTrue(app.confirm_cleanup({'cleanup': True, 'marker_present': False}))
+        app.saw_installation_key = True
+        self.assertFalse(app.confirm_cleanup({'cleanup': True, 'marker_present': False}))
+        self.assertTrue(app.confirm_cleanup({'cleanup': True, 'marker_present': True}))
+
+    def test_guest_launch_checks_the_authenticated_publisher_payload_digests(self):
+        run = SimpleNamespace(app_id='test-app', event=Mock(),
+                              wait_for=lambda check, *_: check())
+        adapter = guest.ParallelsDaliMaster(run)
+        adapter.group = self.group
+        adapter.slot = 'original'
+        adapter.remote = Mock()
+        adapter.guest_pid = Mock(return_value=901)
+        adapter.slots['original'] = {
+            'executable_sha256': '1' * 64,
+            'libusb_sha256': '2' * 64,
+            'packaged_yaml_sha256': '3' * 64,
+        }
+        nonce, pid = adapter.start('probe')
+        self.assertEqual(pid, 901)
+        adapter.remote.assert_called_once_with(
+            'start', 'original', nonce, self.group, 'test-app', 'probe', apple.DEVELOPER_ID,
+            '1' * 64, '2' * 64, '3' * 64,
+        )
+
+    def test_apple_source_uses_full_interpreter_and_publisher_only_license(self):
+        original = harness.source_settings('test', 'https://127.0.0.1:1234', b'ca', interpreter=True)
+        patch = harness.source_settings('test', 'https://127.0.0.1:1234', b'ca', 'paid', interpreter=True)
+        self.assertEqual(original['aot_patch_runtime_mode'], 'dart-bytecode-interpreter')
+        self.assertIs(original['aot_patch_full_replacement'], True)
+        self.assertEqual(patch.pop('aot_patch_license_type'), 'paid')
+        self.assertEqual(patch, original)
+
+
+if __name__ == '__main__':
+    unittest.main()

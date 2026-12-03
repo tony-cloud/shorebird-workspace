@@ -1,4 +1,6 @@
-"""The independent operator pin for a local Darwin/Android P4 producer."""
+"""Independent operator pins for local native Darwin arm64 P4 producers."""
+
+from __future__ import annotations
 
 import base64
 import hashlib
@@ -11,14 +13,18 @@ import sys
 from pathlib import Path
 
 from artifact_catalog import canonical_json, route_platform, strict_loads
-from artifact_routes import (BOOTSTRAP_PACKAGES, BOOTSTRAP_SOURCES, ENGINE_PREFIX,
-                             MAVEN_EXTENSIONS, MAVEN_MODULES, maven_route, safe_https_base, sdk_route)
+from artifact_routes import (APPLE_INTERPRETER_ROUTE, BOOTSTRAP_PACKAGES, BOOTSTRAP_SOURCES, ENGINE_PREFIX,
+                             MATERIAL_FONTS_ROUTE, MAVEN_EXTENSIONS, MAVEN_MODULES, maven_route, safe_https_base,
+                             sdk_route)
 from validate_hardening_contracts import toolchain_id
 
 SCHEMA = 'open-shorebird.p4-local-producer-scope'
 HOST = 'darwin-arm64'
 TARGET = 'android-arm64'
 SCOPE = 'darwin-arm64-android-arm64-native-runtime'
+APPLE_SCOPE = 'darwin-arm64-macos-arm64-interpreter-full'
+APPLE_ROUTE = APPLE_INTERPRETER_ROUTE
+SCOPES = (SCOPE, APPLE_SCOPE)
 SCOPE_PATH = '.shorebird-install/local-scope.json'
 RECORD_FILE = 'p4-local-producer-record.json'
 RECORD_PATH = f'.shorebird-install/{RECORD_FILE}'
@@ -31,17 +37,24 @@ PLATFORM_DILLS = tuple(ENGINE_PREFIX + name for name in (
     'flutter_patched_sdk.zip', 'flutter_patched_sdk_product.zip'))
 SNAPSHOTTERS = tuple(ENGINE_PREFIX + f'android-{arch}-release/darwin-x64.zip'
                      for arch in ('arm', 'arm64', 'x64'))
-CUSTOM = {
+_COMMON = {
     sdk_route(HOST): (HOST, HOST),
     f'tools/patch-{HOST}.zip': (HOST, HOST),
     ENGINE_PREFIX + f'{HOST}/artifacts.zip': (HOST, HOST),
     ENGINE_PREFIX + f'{HOST}/font-subset.zip': (HOST, HOST),
     **dict.fromkeys((BOOTSTRAP_SOURCES, BOOTSTRAP_PACKAGES, *PLATFORM_DILLS), ('any', 'any')),
+}
+CUSTOM = {
+    **_COMMON,
     **{route: ('any', route_platform(route)) for route in SNAPSHOTTERS},
     **{route: ('any', route_platform(route)) for route in (
         maven_route(name, ext, custom=True) for name in MAVEN_MODULES for ext in MAVEN_EXTENSIONS)},
 }
 OFFICIAL = tuple(ENGINE_PREFIX + f'darwin-x64/{name}.zip' for name in ('framework', 'gen_snapshot'))
+APPLE_CUSTOM = {**_COMMON, APPLE_ROUTE: (HOST, HOST)}
+APPLE_OFFICIAL = tuple(ENGINE_PREFIX + f'{name}.zip' for name in ('sky_engine', 'flutter_gpu'))
+MATERIAL_FONTS_VERSION = 'bin/internal/material_fonts.version'
+MAX_OFFICIAL_ARCHIVE = 1024 * 1024 * 1024
 _FIXED = {
     'schema': SCHEMA, 'contract_version': 1, 'scope': SCOPE, 'provenance': PROVENANCE,
     'host': HOST, 'target': TARGET, 'execution': 'native', 'security_profile': 'hardened',
@@ -49,6 +62,19 @@ _FIXED = {
 }
 _DIGEST_FIELDS = ('catalog_sha256', 'selection_sha256', 'signer_policy_sha256',
                   'release_trust_sha256', 'producer_record_sha256')
+
+
+def _fixed(scope: str) -> dict:
+    if scope == SCOPE:
+        return _FIXED
+    if scope == APPLE_SCOPE:
+        return {**_FIXED, 'contract_version': 2, 'scope': APPLE_SCOPE, 'target': 'macos-arm64'}
+    raise ScopeError('unknown local P4 producer scope')
+
+
+def artifact_routes(scope: str) -> tuple[dict, tuple[str, ...]]:
+    _fixed(scope)
+    return (APPLE_CUSTOM, APPLE_OFFICIAL) if scope == APPLE_SCOPE else (CUSTOM, OFFICIAL)
 
 
 class ScopeError(ValueError):
@@ -68,9 +94,10 @@ def parse_scope(data: bytes) -> dict:
     if len(data) > MAX_SCOPE:
         raise ScopeError('local P4 producer scope is oversized')
     scope = strict_loads(data)
-    if (not isinstance(scope, dict) or set(scope) != {*_FIXED, *_DIGEST_FIELDS, 'toolchain_id'}
+    fixed = _fixed(scope.get('scope')) if isinstance(scope, dict) else _FIXED
+    if (not isinstance(scope, dict) or set(scope) != {*fixed, *_DIGEST_FIELDS, 'toolchain_id'}
         or type(scope['contract_version']) is not int
-        or any(scope[key] != value for key, value in _FIXED.items())
+        or any(scope[key] != value for key, value in fixed.items())
         or not isinstance(scope['toolchain_id'], str)
         or re.fullmatch(r'sha256:[0-9a-f]{64}', scope['toolchain_id']) is None
         or any(not isinstance(scope[key], str) or DIGEST.fullmatch(scope[key]) is None
@@ -124,27 +151,28 @@ def validate_scope_binding(scope: dict, selection: dict, signer_trust: bytes, re
         raise ScopeError('local P4 scope differs from the selected catalog, release root or signer policy')
 
 
-def create_scope(selection: dict, signer_trust: bytes, release_trust: bytes, record: bytes) -> dict:
-    scope = {**_FIXED, 'toolchain_id': selection['toolchain_id'], 'catalog_sha256': selection['catalog_sha256'],
+def create_scope(selection: dict, signer_trust: bytes, release_trust: bytes, record: bytes, *, kind: str = SCOPE) -> dict:
+    scope = {**_fixed(kind), 'toolchain_id': selection['toolchain_id'], 'catalog_sha256': selection['catalog_sha256'],
              'selection_sha256': sha256(canonical_json(selection)), 'signer_policy_sha256': sha256(signer_trust),
              'release_trust_sha256': sha256(release_trust), 'producer_record_sha256': sha256(record)}
     validate_scope_binding(parse_scope(canonical_json(scope)), selection, signer_trust, release_trust)
     return scope
 
 
-def validate_catalog(catalog: dict) -> None:
+def validate_catalog(catalog: dict, scope: dict | None = None) -> None:
     if (catalog['contract_version'] != 4 or catalog['security_profile'] != 'hardened'
         or catalog['diversification_profile_id'] is not None):
         raise ScopeError('local P4 scope requires a canonical hardened catalog v4')
     artifacts = {row['path']: row for row in catalog['artifacts']}
-    if set(artifacts) != {*CUSTOM, *OFFICIAL}:
+    custom, official = artifact_routes(scope['scope'] if scope is not None else SCOPE)
+    if set(artifacts) != {*custom, *official}:
         raise ScopeError('catalog routes differ from the local P4 build closure')
-    for route, (host, target) in CUSTOM.items():
+    for route, (host, target) in custom.items():
         row = artifacts[route]
         if ((row['host'], row['platform']) != (host, target) or row['class'] != 'custom-toolchain'
             or not row['required'] or row['revision'] != catalog['engine_revision']):
             raise ScopeError(f'{route}: a required local P4 artifact has the wrong host, target or revision')
-    for route in OFFICIAL:
+    for route in official:
         row = artifacts[route]
         if (row['class'] != 'official-unchanged' or row['origin'] != 'flutter-official'
             or row['host'] != 'any' or row['platform'] != route_platform(route)
@@ -152,10 +180,42 @@ def validate_catalog(catalog: dict) -> None:
             raise ScopeError(f'{route}: a shared cache companion must be pinned at the upstream revision')
 
 
-def make_record(build: dict, artifacts: list[dict]) -> bytes:
+def _record_fixed(kind: str) -> dict:
+    fixed = _fixed(kind)
+    fields = ('contract_version', 'scope', 'provenance', 'host')
+    if kind == APPLE_SCOPE:
+        fields += ('target', 'execution', 'security_profile', 'diversification_profile_id')
+    return {'schema': 'open-shorebird.p4-local-producer-record', **{key: fixed[key] for key in fields}}
+
+
+def material_fonts_route(data: bytes) -> str:
+    try:
+        route = data.decode('ascii').strip()
+    except UnicodeDecodeError:
+        route = ''
+    if MATERIAL_FONTS_ROUTE.fullmatch(route) is None:
+        raise ScopeError('the frozen Material Fonts version is not an official fonts archive route')
+    return route
+
+
+def _check_material_fonts_pin(pin: object) -> None:
+    if (not isinstance(pin, dict) or set(pin) != {'route', 'sha256', 'size'}
+        or not isinstance(pin['route'], str) or MATERIAL_FONTS_ROUTE.fullmatch(pin['route']) is None
+        or not isinstance(pin['sha256'], str) or DIGEST.fullmatch(pin['sha256']) is None
+        or type(pin['size']) is not int or not 0 < pin['size'] <= MAX_OFFICIAL_ARCHIVE):
+        raise ScopeError('invalid Material Fonts archive pin in the Apple producer record')
+
+
+def make_record(build: dict, artifacts: list[dict], *, kind: str = SCOPE,
+                material_fonts: dict | None = None) -> bytes:
+    extra = {}
+    if kind == APPLE_SCOPE:
+        _check_material_fonts_pin(material_fonts)
+        extra['material_fonts'] = material_fonts
+    elif material_fonts is not None:
+        raise ScopeError('Material Fonts archive pins apply to the Apple producer scope')
     return canonical_json({
-        'schema': 'open-shorebird.p4-local-producer-record', 'contract_version': 1,
-        'scope': SCOPE, 'provenance': PROVENANCE, 'host': HOST, 'build': build,
+        **_record_fixed(kind), **extra, 'build': build,
         'artifacts': sorted(artifacts, key=lambda item: item['path']),
     })
 
@@ -166,12 +226,16 @@ def validate_record(data: bytes, selection: dict, catalog: dict, scope: dict) ->
     if len(data) > MAX_RECORD or sha256(data) != scope['producer_record_sha256']:
         raise ScopeError('local P4 producer record differs from its independent digest')
     record = strict_loads(data)
-    fixed = {'schema': 'open-shorebird.p4-local-producer-record', 'contract_version': 1,
-             'scope': SCOPE, 'provenance': PROVENANCE, 'host': HOST}
-    if (not isinstance(record, dict) or set(record) != {*fixed, 'build', 'artifacts'}
+    fixed = _record_fixed(scope['scope'])
+    fields = {*fixed, 'build', 'artifacts'}
+    if scope['scope'] == APPLE_SCOPE:
+        fields.add('material_fonts')
+    if (not isinstance(record, dict) or set(record) != fields
         or type(record['contract_version']) is not int or canonical_json(record) != data
         or any(record[field] != value for field, value in fixed.items())):
         raise ScopeError('invalid canonical local P4 producer record')
+    if scope['scope'] == APPLE_SCOPE:
+        _check_material_fonts_pin(record['material_fonts'])
     build = record['build']
     expected = {key: selection[key] for key in ('toolchain_id', 'security_profile', 'diversification_profile_id',
                 'engine_revision', 'upstream_engine_revision', 'dart_sdk_revision', 'min_delegations_version')}
@@ -204,9 +268,10 @@ def validate_record(data: bytes, selection: dict, catalog: dict, scope: dict) ->
     artifacts = record['artifacts']
     if (not isinstance(artifacts, list) or any(not isinstance(row, dict) or set(row) != producer._ARTIFACT_FIELDS
                                               or not isinstance(row['path'], str) for row in artifacts)
-        or [row['path'] for row in artifacts] != sorted(CUSTOM)):
+        or [row['path'] for row in artifacts] != sorted(artifact_routes(scope['scope'])[0])):
         raise ScopeError('local P4 producer record is missing required measured routes')
     entries = {row['path']: row for row in catalog['artifacts']}
+    release_args = {}
     for row in artifacts:
         route = row['path']
         pin = entries[route]
@@ -219,9 +284,13 @@ def validate_record(data: bytes, selection: dict, catalog: dict, scope: dict) ->
             raise ScopeError(f'{route}: local record is missing its actual GN target')
         for target, evidence in components.items():
             producer._validate_gn_evidence(evidence, description, route, target, build)
+        if route in (APPLE_ROUTE, PLATFORM_DILLS[1]):
+            release_args[route] = components[HOST]['raw_sha256']
         producer._validate_tooling_proof(route, row['tooling_proof'], build)
         producer._validate_component_binaries(row, fixture=False)
         producer._validate_analyzer_execution(row, fixture=False)
+    if scope['scope'] == APPLE_SCOPE and release_args[APPLE_ROUTE] != release_args[PLATFORM_DILLS[1]]:
+        raise ScopeError('the macOS interpreter engine and PRODUCT platform dill require the same measured GN inputs')
     proofs = {row['path']: row['tooling_proof'] for row in artifacts}
     sources, packages = proofs[BOOTSTRAP_SOURCES], proofs[BOOTSTRAP_PACKAGES]
     if (packages['sdk_host'] != HOST or packages['sdk_sha256'] != entries[sdk_route(HOST)]['sha256']

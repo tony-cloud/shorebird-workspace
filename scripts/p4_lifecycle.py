@@ -31,6 +31,8 @@ import zipfile
 import artifact_catalog as catalog
 import artifact_routes
 import install_toolchain
+import p4_apple_lifecycle as apple
+from p4_dalimaster_guest import ParallelsDaliMaster
 import p4_local_scope
 import provision_release_keys as provision
 import release_trust
@@ -175,7 +177,7 @@ def installed_producer(args, store):
     require(local == selected, 'Installed closure differs from independent selection')
     floor = selected['min_delegations_version']
     profile = selected['security_profile']
-    require(profile == 'hardened' or args.runtime == 'interpreter' and profile == 'hardened-diversified',
+    require(profile == 'hardened' and selected['diversification_profile_id'] is None,
             'This host requires the selected hardened production profile')
     require(selected['release_root'] == b64(store.pin_bytes()), 'Producer and disposable release root differ')
     internal = root / 'bin/internal'
@@ -187,7 +189,8 @@ def installed_producer(args, store):
     require((root / install_toolchain.MANIFEST).is_file() and
             (root / 'bin/shorebird').is_file() and (root / 'flutter/bin/flutter').is_file(),
             'Managed producer closure is incomplete')
-    require((root / install_toolchain.GRADLE_STATE).exists(), 'Managed Android Gradle state enrollment required')
+    if args.runtime == 'native-aot':
+        require((root / install_toolchain.GRADLE_STATE).exists(), 'Managed Android Gradle state enrollment required')
     bundle = install_toolchain._read(args.trust_dir / 'p4-release-trust.json', 32 * 1024)
     signer_policy = install_toolchain._read(args.signer_trust, 64 * 1024)
     trust = release_trust.verify_bundle(bundle, store.pin_bytes(), floor,
@@ -211,8 +214,15 @@ def installed_producer(args, store):
     scope = installed_local_scope(root, args.local_scope, args.transfer_store, selected, signer_policy, bundle)
     if scope is not None:
         p4_local_scope.require_host(scope['host'])
-        p4_local_scope.validate_catalog(signed_catalog)
+        p4_local_scope.validate_catalog(signed_catalog, scope)
         installed_local_record(root, transfer, selected, signed_catalog, scope)
+    if args.runtime == 'interpreter':
+        require(scope is not None and scope['scope'] == p4_local_scope.APPLE_SCOPE,
+                'Managed Apple interpreter closure requires its independently supplied protected scope')
+        require(not os.path.lexists(root / install_toolchain.GRADLE_STATE),
+                'Apple interpreter closure must not carry Android Gradle enrollment')
+    elif scope is not None:
+        require(scope['scope'] == p4_local_scope.SCOPE, 'Android fixture requires its native managed scope')
     return root, selected, signed_catalog, scope
 
 
@@ -380,6 +390,7 @@ class DeviceTraffic:
     refused_selection: dict | None = None
     query: dict | None = None
     redemption: dict | None = None
+    redemption_denial: str | None = None
     operations: list[tuple[str, int]] = field(default_factory=list)
     attempts: list[str] = field(default_factory=list)
     held_authority_served: bool = False
@@ -395,13 +406,14 @@ class Recorder(ThreadingHTTPServer):
 
     daemon_threads = True
 
-    def __init__(self, upstream, client, server):
+    def __init__(self, upstream, client, server, port=0):
         self.upstream = upstream
         self.client = client
         self.current = DeviceTraffic()
         self.storage_authorization: list[bool] = []
         self.bind_installation = None
-        super().__init__(('127.0.0.1', 0), Proxy)
+        self.authorize_delivery = None
+        super().__init__(('127.0.0.1', port), Proxy)
         self.socket = server.wrap_socket(self.socket, server_side=True)
 
     def handle_error(self, _request, _address):
@@ -502,12 +514,25 @@ class Proxy(BaseHTTPRequestHandler):
             if path == REDEEM and response.status == 200 and traffic.mutation == 'capture-enrollment':
                 # Keep the request in RAM for the one replay probe. No body is written to evidence.
                 traffic.redemption = json.loads(request)
+            if path == REDEEM and response.status == 403:
+                data = response.read(8193)
+                require(len(data) <= 8192, 'Go redemption error exceeds device limit')
+                parsed = json.loads(data)
+                code = parsed.get('code')
+                if code in ('entitlement_denied', 'challenge_invalid', 'key_unavailable'):
+                    traffic.redemption_denial = code
+                self.send_bytes(response.status, data)
+                return
             if path == CHECK and response.status == 200:
                 body = response.read(256 * 1024 + 1)
                 require(len(body) <= 256 * 1024, 'Go check response exceeds device limit')
                 parsed = json.loads(body)
                 if parsed.get('version') == 3:
                     traffic.query, traffic.selection = json.loads(request), parsed
+                    if self.server.authorize_delivery and traffic.mutation not in (
+                            'wrong-signer', 'downgrade', 'revocation-without-selection',
+                            'revocation-with-forged-selection', 'missing-delivery'):
+                        self.server.authorize_delivery(traffic.query, parsed)
                     if traffic.mutation in ('wrong-signer', 'revocation-with-forged-selection'):
                         altered = wrong_signer(parsed)
                         traffic.refused_selection = altered['selection']
@@ -528,7 +553,7 @@ class Proxy(BaseHTTPRequestHandler):
             if self.command != 'HEAD':
                 shutil.copyfileobj(response, self.wfile, 128 * 1024)
             self.close_connection = True
-        except (OSError, ValueError, LifecycleError, http.client.HTTPException):
+        except (OSError, ValueError, LifecycleError, apple.AppleError, wire.WireError, http.client.HTTPException):
             self.close_connection = True
         finally:
             if conn is not None:
@@ -578,13 +603,16 @@ def read_android_yaml(archive_path):
         return archive.read(matches[0])
 
 
-def source_settings(app_id, origin, ca_der, license_type=None):
+def source_settings(app_id, origin, ca_der, license_type=None, *, interpreter=False):
     settings = {
         'app_id': app_id, 'base_url': origin, 'auto_update': False,
         CA_YAML: b64(ca_der), 'patch_verification': 'strict',
         'patch_response_verification': 'required',
         'aot_patch_app_build_id': VERSION, 'aot_patch_runtime_mode': 'native-aot',
     }
+    if interpreter:
+        settings.update(aot_patch_runtime_mode='dart-bytecode-interpreter',
+                        aot_patch_full_replacement=True)
     if license_type is not None:
         settings['aot_patch_license_type'] = license_type
     return settings
@@ -745,6 +773,7 @@ class Android:
         public['provider'] = validate_provider(provider) if provider else None
         public['selection'] = validate_status(observed['selection'])
         public['process_id'] = int(pid)
+        public['nonce'] = nonce
         marker = observed.get('data_marker')
         require(isinstance(marker, str) and re.fullmatch(r'[0-9a-f]{32}', marker),
                 'Fixture could not read its persisted app data')
@@ -833,6 +862,9 @@ def validate_status(status):
 
 
 class Lifecycle:
+    wait_for = staticmethod(wait_for)
+    validate_status = staticmethod(validate_status)
+
     def __init__(self, args, work):
         self.args = args
         self.work = work
@@ -862,6 +894,11 @@ class Lifecycle:
         self.processes = []
         self.private_inputs = []
         self.proxy = self.proxy_thread = self.android = self.server = None
+        self.apple = self.host = None
+        self.apple_cache = None
+        self.platform = apple.PLATFORM if args.runtime == 'interpreter' else 'android'
+        self.runtime_profile = apple.RUNTIME if self.platform == apple.PLATFORM else 'native-aot'
+        self.fixture_name = 'DaliMaster' if self.platform == apple.PLATFORM else 'Android'
         self.patches = {}
         self.status = 'blocked'
         self.phase = 'input-validation'
@@ -898,7 +935,7 @@ class Lifecycle:
 
     def spawn(self, name, argv, env=None):
         command = list(map(str, argv))
-        self.event('service-start', step=name, argv=command, cwd=str(self.work))
+        self.event('service-start', step=name, argv=display_argv(command), cwd=str(self.work))
         child = subprocess.Popen(command, cwd=self.work, env=env if env is not None else self.env,
                                  stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                                  stderr=subprocess.DEVNULL, start_new_session=True)
@@ -918,8 +955,10 @@ class Lifecycle:
                 child.wait(timeout=5)
 
     @contextmanager
-    def stage(self, name, evidence='installed-android'):
+    def stage(self, name, evidence=None):
         self.phase = name
+        if evidence is None:
+            evidence = 'installed-macos-dalimaster' if self.apple else 'installed-android'
         row = {'name': name, 'evidence_class': evidence, 'status': 'running'}
         self.receipt['stages'].append(row)
         self.event('stage-start', phase=name)
@@ -934,39 +973,46 @@ class Lifecycle:
             self.event('stage-finish', phase=name, status=row['status'])
 
     def preflight(self):
-        if self.args.runtime == 'interpreter':
-            raise InputRequired('Genuine signed and provisioned Apple P4 fixture with a matched producer '
-                                'and physical or macOS host is required')
         if self.args.database == 'postgres' and self.args.postgres_bin is None:
             raise InputRequired('PostgreSQL requires native initdb, pg_isready and postgres binaries')
-        if any(getattr(self.args, field_name) is None for field_name in
-               ('trust_dir', 'server_bin', 'android_sdk', 'android_build_tools', 'java_home')):
-            raise InputRequired('Android requires disposable trust, Go server binary, Android SDK/build tools and JDK')
-        self.lsof = shutil.which('lsof', path=self.env.get('PATH'))
-        if self.lsof is None:
-            raise InputRequired('lsof must be available to verify ownership of the local ADB listener')
-        if self.args.gradle_bin:
-            path = self.args.gradle_bin
-            require(path.name == 'gradle' and path.is_file() and os.access(path, os.X_OK),
-                    'Expected a trusted local Gradle executable named gradle')
-            self.env['PATH'] = str(path.parent) + os.pathsep + self.env.get('PATH', '')
-        self.gradle = shutil.which('gradle', path=self.env.get('PATH'))
-        if self.gradle is None:
-            raise InputRequired('Managed Flutter create requires compatible local Gradle on PATH or --gradle-bin')
+        if self.platform == apple.PLATFORM:
+            if not (self.args.apple_isolated_user or self.args.apple_vm_ssh):
+                raise InputRequired('Provide an existing dedicated macOS login or authenticated Parallels guest SSH target')
+            host = ParallelsDaliMaster if self.args.apple_vm_ssh else apple.DaliMaster
+            self.apple = self.host = host(self)
+        else:
+            self.preflight_android()
+        if self.args.trust_dir is None or self.args.server_bin is None:
+            raise InputRequired('Disposable trust and the real Go server binary are required')
         trust_dir = self.args.trust_dir.resolve()
         require(not provision.git_work_tree_containing(trust_dir), 'Private trust belongs outside Git')
         self.store = provision.Store.open(trust_dir, create=False, mode='production')
         require((trust_dir / 'p4-root.json').read_bytes() == self.store.pin_bytes(),
                 'Expected the independently prepared disposable root')
         self.install, self.selected, self.signed_catalog, scope = installed_producer(self.args, self.store)
-        self.external_artifact_origin = (artifact_origin(self.args.build_artifact_origin)
-                                         if self.args.build_artifact_origin else None)
-        self.env.update(SHOREBIRD_ORIGIN_MODE='split',
-                        SHOREBIRD_ARTIFACT_BASE_URL=WARMED_ARTIFACT_ORIGIN)
-        if self.args.official_artifact_origin:
-            self.env['FLUTTER_STORAGE_BASE_URL'] = artifact_origin(self.args.official_artifact_origin)
+        if self.apple:
+            if self.args.build_artifact_origin or self.args.official_artifact_origin:
+                raise InputRequired('Run the verify-only Apple closure without Android artifact-origin overrides')
+            self.apple_cache = apple.ManagedAppleCache.open(self.install, self.selected['toolchain_id'])
+            self.receipt['apple_cache_authority'] = self.apple_cache.evidence()
+            self.apple.preflight()
+            import pwd
+            self.env['HOME'] = pwd.getpwuid(os.getuid()).pw_dir
+        else:
+            self.external_artifact_origin = (artifact_origin(self.args.build_artifact_origin)
+                                             if self.args.build_artifact_origin else None)
+            self.env.update(SHOREBIRD_ORIGIN_MODE='split',
+                            SHOREBIRD_ARTIFACT_BASE_URL=WARMED_ARTIFACT_ORIGIN)
+            if self.args.official_artifact_origin:
+                self.env['FLUTTER_STORAGE_BASE_URL'] = artifact_origin(self.args.official_artifact_origin)
         self.cli = self.install / 'bin/shorebird'
         self.flutter = self.install / 'flutter/bin/flutter'
+        fixture_files = (
+            'scripts/p4_apple_lifecycle.py', 'testapps/p4_dalimaster/lib/observation.dart',
+            'testapps/p4_dalimaster/lib/libusb_probe.dart.inc',
+            'testapps/p4_dalimaster/macos/P4Observation.swift',
+            'scripts/p4_dalimaster_guest.py', 'testapps/p4_dalimaster/macos/p4_guest.zsh',
+        ) if self.apple else ('testapps/p4_live/android/MainActivity.kt',)
         self.receipt['inputs'] = {
             'toolchain': {key: self.selected[key] for key in (
                 'toolchain_id', 'catalog_sha256', 'security_profile', 'diversification_profile_id',
@@ -979,7 +1025,7 @@ class Lifecycle:
             'fixture_source_sha256': {
                 name: digest(ROOT / name) for name in (
                     'scripts/p4_lifecycle.py', 'scripts/selection_v3.py', 'scripts/selection_v3_issue.py',
-                    'testapps/p4_live/lib/main.dart', 'testapps/p4_live/android/MainActivity.kt',
+                    'testapps/p4_live/lib/main.dart', *fixture_files,
                 )
             },
         }
@@ -998,6 +1044,22 @@ class Lifecycle:
             }
         self.prepare_service_inputs(self.receipt['workspace_source']['shorebird-server']['head'])
 
+    def preflight_android(self):
+        if any(getattr(self.args, field_name) is None for field_name in
+               ('trust_dir', 'server_bin', 'android_sdk', 'android_build_tools', 'java_home')):
+            raise InputRequired('Android requires disposable trust, Go server binary, Android SDK/build tools and JDK')
+        self.lsof = shutil.which('lsof', path=self.env.get('PATH'))
+        if self.lsof is None:
+            raise InputRequired('lsof must be available to verify ownership of the local ADB listener')
+        if self.args.gradle_bin:
+            path = self.args.gradle_bin
+            require(path.name == 'gradle' and path.is_file() and os.access(path, os.X_OK),
+                    'Expected a trusted local Gradle executable named gradle')
+            self.env['PATH'] = str(path.parent) + os.pathsep + self.env.get('PATH', '')
+        self.gradle = shutil.which('gradle', path=self.env.get('PATH'))
+        if self.gradle is None:
+            raise InputRequired('Managed Flutter create requires compatible local Gradle on PATH or --gradle-bin')
+
     def prepare_service_inputs(self, server_revision):
         self.server_bin = self.args.server_bin.resolve()
         require(self.server_bin.is_file() and os.access(self.server_bin, os.X_OK), 'Go server binary is unavailable')
@@ -1009,6 +1071,8 @@ class Lifecycle:
         require(provenance['vcs_revision'] == server_revision,
                 'Supplied server binary has a different server source revision')
         self.tls = fixture_tls(self.work)
+        if self.apple:
+            self.private_inputs.extend(path for name, path in self.tls.items() if name.endswith('-key.pem'))
         self.client_tls = tls_client(self.tls['update-ca.pem'])
         self.config = self.work / 'service-v3.json'
         self.private_inputs.append(self.config)
@@ -1044,8 +1108,12 @@ class Lifecycle:
         catalog_sha256 = self.selected['catalog_sha256']
         installed = (self.install / 'bin/internal/shorebird_install.tsv').read_text().strip().split('\t')
         require(len(installed) == 2 and installed[0] == toolchain_id and
-                re.fullmatch(r'(darwin|linux)-(arm64|x64)', installed[1]), 'Invalid managed Android producer host')
+                re.fullmatch(r'(darwin|linux)-(arm64|x64)', installed[1]), 'Invalid managed producer host')
         host = installed[1]
+        if getattr(self, 'apple', None):
+            require(host == apple.HOST, 'DaliMaster requires the managed darwin-arm64 producer')
+            self.prepare_apple_build_dependencies()
+            return
         resolver = [self.flutter, '--no-version-check', 'shorebird-resolve-artifacts']
         precache = [self.flutter, '--no-version-check', 'precache', '--android_gen_snapshot']
         source = (nullcontext((self.external_artifact_origin, None)) if self.external_artifact_origin
@@ -1081,6 +1149,42 @@ class Lifecycle:
             'gradle_version': gradle_version[1].decode('ascii'),
             'resolver': 'stock hardened Flutter with verified catalog and offline custom tool checks',
         }
+
+    def prepare_apple_build_dependencies(self):
+        resolver = [self.flutter, '--no-version-check', 'shorebird-resolve-artifacts']
+        tools = {}
+        for tool, target in (('patch', ()), ('macos-full-engine', ('--target', 'arm64')),
+                             ('macos-full-gen-snapshot', ('--target', 'arm64'))):
+            report = json.loads(self.apple_managed_command(
+                'verify-managed-apple-' + tool,
+                [*resolver, '--tool', tool, '--host', apple.HOST, *target, '--offline'],
+                capture=True,
+            ))
+            require(all(report.get(key) == self.selected[key] for key in ('toolchain_id', 'catalog_sha256')) and
+                    report.get('host') == apple.HOST, 'Apple resolver returned an unexpected managed tool')
+            path = Path(report['path'])
+            require(path.is_absolute(), 'Verified Apple tool path must be absolute')
+            canonical = path.resolve(strict=True)
+            require(canonical.is_relative_to(self.install), 'Verified Apple tool is outside its canonical installation')
+            require(canonical.relative_to(self.install).as_posix() in self.apple_cache.names and
+                    canonical.stat().st_size == report['size'] and digest(canonical) == report['sha256'],
+                    'Verified Apple tool differs from its protected inventory')
+            tools[tool] = {'canonical_path': str(canonical), 'size': report['size'], 'sha256': report['sha256']}
+        self.apple_managed_command('verify-managed-apple-interpreter-cache',
+                                   [self.flutter, '--no-version-check', 'precache', '--macos', '--offline'])
+        self.receipt['build_dependencies'] = {
+            'resolution': 'offline verify-only', 'host': apple.HOST, 'tools': tools,
+            'catalog_sha256': self.selected['catalog_sha256'], 'engine_archive_route': p4_local_scope.APPLE_ROUTE,
+        }
+
+    def apple_managed_command(self, name, command, **options):
+        require(self.apple_cache is not None, 'Managed Apple cache verification is required before build commands')
+        self.apple_cache.verify()
+        try:
+            return self.command(name, command, **options)
+        finally:
+            self.apple_cache.verify()
+            self.event('protected-apple-inventory-verified', step=name, **self.apple_cache.evidence())
 
     def make_key(self, role):
         seed = secrets.token_bytes(32)
@@ -1154,21 +1258,39 @@ class Lifecycle:
         self.event('go-health', status='ready', **health['backend'])
 
     def service_document(self, app_id=None):
+        key_source = self.apple.go_provider_config(b64(self.tls['provider-ca.der'].read_bytes())) if self.apple else {
+            'native_master': self.native_master,
+        }
         return {
             'audience': self.origin,
             'apps': {} if app_id is None else {app_id: {
                 'root': b64(self.store.pin_bytes()),
                 'minimum_build_delegations': self.selected['min_delegations_version'],
                 'releases': {VERSION: {'online_key_id': self.online_key[0]['key_id'],
-                                       'signer': self.online_key[1], 'native_master': self.native_master}},
+                                       'signer': self.online_key[1], **key_source}},
             }},
         }
 
-    def bootstrap_service(self):
+    def start_proxy(self, port=0):
         self.proxy = Recorder(self.go_port, self.client_tls,
-                              tls_server(self.tls['ip-leaf.pem'], self.tls['ip-leaf-key.pem']))
+                              tls_server(self.tls['ip-leaf.pem'], self.tls['ip-leaf-key.pem']), port)
         self.proxy_thread = threading.Thread(target=self.proxy.serve_forever, daemon=True)
+        try:
+            if self.apple:
+                # No accept loop or TLS handshake runs until the guest has
+                # confirmed that its reverse listener is exclusively loopback.
+                self.host.connect_runtime(self.proxy.server_port)
+        except BaseException:
+            self.proxy.server_close()
+            raise
         self.proxy_thread.start()
+
+    def bootstrap_service(self):
+        self.start_proxy()
+        if self.apple:
+            self.apple.start_key_service(tls_server(self.tls['provider-ip-leaf.pem'],
+                                                    self.tls['provider-ip-leaf-key.pem']))
+            self.proxy.authorize_delivery = self.authorize_apple_delivery
         self.port = self.proxy.server_port
         self.origin = f'https://127.0.0.1:{self.port}'
         self.server_env['SERVER_BASE_URL'] = self.origin
@@ -1185,7 +1307,7 @@ class Lifecycle:
         organization = self.api.send('POST', '/api/v1/organizations', {'name': 'Disposable P4 lifecycle'},
                                      expected=(200, 201))
         created = self.api.send('POST', '/api/v1/apps', {'organization_id': organization['id'],
-                                                         'display_name': 'P4 installed Android fixture'},
+                                                         'display_name': f'P4 installed {self.fixture_name} fixture'},
                                 expected=(201,))
         self.app_id = str(uuid.UUID(created['id']))
         self.app_route = '/api/v1/apps/' + self.app_id
@@ -1212,17 +1334,37 @@ class Lifecycle:
         write_json(self.work / 'update-role-policy.json', self.role_policy)
         self.receipt['app_id'] = self.app_id
         self.receipt['service_origin'] = self.origin
+        if self.apple:
+            self.host.validate_runtime()
 
     def policy(self, revoked=()):
         return {'expires_at': str(int(time.time()) + 12 * 60 * 60),
                 'roles': {'patch-artifact': [self.patch_key[0]], 'online-selection': [self.online_key[0]]},
                 'revoked_key_ids': sorted(revoked)}
 
-    def cli_run(self, step, *argv, capture=False):
-        return self.command(step, [self.cli, *argv], env=self.cli_env, cwd=self.project, capture=capture)
+    def cli_run(self, step, *argv, capture=False, extra_env=None):
+        env = self.cli_env if extra_env is None else {**self.cli_env, **extra_env}
+        run = self.apple_managed_command if self.apple else self.command
+        return run(step, [self.cli, *argv], env=env, cwd=self.project, capture=capture)
+
+    def write_account_config(self, path):
+        self.private_inputs.append(path)
+        write_private(path, (
+            f'const accountCa = {json.dumps(b64(self.tls["update-ca.pem"].read_bytes()))};\n'
+            f'const accountUrl = {json.dumps(self.origin + BIND)};\n'
+            f'const accountSession = {json.dumps(self.account_session)};\n'
+        ).encode())
 
     def prepare_app(self):
-        self.android = Android(self)
+        if self.apple:
+            self.cli_env['SHOREBIRD_APPLE_TEAM_IDS'] = apple.TEAM
+            self.verifier_env['SHOREBIRD_APPLE_TEAM_IDS'] = apple.TEAM
+            account = self.work / 'account_config.dart'
+            self.write_account_config(account)
+            self.apple.prepare(VERSION, account)
+            self.write_yaml()
+            return
+        self.host = self.android = Android(self)
         self.android.open()
         self.cli_env.update({key: self.env[key] for key in
                              ('ADB_SERVER_SOCKET', 'ADB_MDNS_AUTO_CONNECT', 'ADB_LOCAL_TRANSPORT_MAX_PORT', 'ANDROID_SDK_ROOT',
@@ -1236,13 +1378,7 @@ class Lifecycle:
         shutil.copy2(FIXTURE / 'lib/main.dart', self.project / 'lib/main.dart')
         shutil.copy2(FIXTURE / 'android/MainActivity.kt',
                      self.project / 'android/app/src/main/kotlin/dev/open_shorebird/p4_live/MainActivity.kt')
-        account_config = self.project / 'lib/account_config.dart'
-        self.private_inputs.append(account_config)
-        write_private(account_config, (
-            f'const accountCa = {json.dumps(b64(self.tls["update-ca.pem"].read_bytes()))};\n'
-            f'const accountUrl = {json.dumps(self.origin + BIND)};\n'
-            f'const accountSession = {json.dumps(self.account_session)};\n'
-        ).encode())
+        self.write_account_config(self.project / 'lib/account_config.dart')
         write_private(self.project / 'pubspec.yaml', b'''name: p4_live
 publish_to: none
 version: 1.0.0+1
@@ -1305,25 +1441,31 @@ dependencies:
         self.android.reverse(self.port)
 
     def write_yaml(self, license_type=None):
-        settings = source_settings(self.app_id, self.origin, self.tls['update-ca.der'].read_bytes(), license_type)
+        settings = source_settings(self.app_id, self.origin, self.tls['update-ca.der'].read_bytes(), license_type,
+                                   interpreter=self.apple is not None)
         yaml = '\n'.join(f'{name}: {json.dumps(value)}' for name, value in settings.items()) + '\n'
         write_private(self.project / 'shorebird.yaml', yaml.encode())
 
     def verify_android_yaml(self, archive, expected=None):
         compiled = read_android_yaml(archive)
+        return self.verify_packaged_yaml(compiled, archive.suffix, expected=expected)
+
+    def verify_packaged_yaml(self, compiled, archive_kind, expected=None):
         if expected is not None:
-            require(compiled == expected, 'Compiled patch AAB policy differs from the admitted final APK')
+            require(compiled == expected, 'Compiled patch policy differs from the admitted final host')
         record = wire.verify_package_yaml(
             compiled, self.store.pin_bytes(), self.authority.release, self.target,
             int(time.time()), minimum=self.selected['min_delegations_version'], production=True,
         )
         policy = wire._compiled_yaml(compiled.split(b'\nshorebird_build_manifest: ', 1)[0])
-        require(policy.get('aot_patch_runtime_mode') == 'native-aot' and
+        runtime_mode = 'dart-bytecode-interpreter' if self.apple else 'native-aot'
+        require(policy.get('aot_patch_runtime_mode') == runtime_mode and
+                (not self.apple or policy.get('aot_patch_full_replacement') is True) and
                 policy.get(CA_YAML) == b64(self.tls['update-ca.der'].read_bytes()) and
                 policy.get('base_url') == self.origin and policy.get('auto_update') is False and
                 'aot_patch_license_type' not in policy,
                 'Compiled policy differs from this fixture scope')
-        self.event('verified-compiled-android-policy', archive_kind=archive.suffix,
+        self.event(f'verified-compiled-{self.platform}-policy', archive_kind=archive_kind,
                    yaml_sha256=wire.H(compiled), manifest_sha256=self.target['manifest_sha256'],
                    signer_key_id=record.manifest['signer_key_id'])
         return compiled
@@ -1341,11 +1483,12 @@ dependencies:
             command += ['--expected-delegation-sha256', prereq['expected_delegation_sha256']]
         if draft:
             verifier = [str(self.cli), 'release-package-verify', '--request-dir', str(request_dir)]
-            command += ['--draft-platform', 'android', '--package-verifier', json.dumps(verifier)]
+            command += ['--draft-platform', self.platform, '--package-verifier', json.dumps(verifier)]
         for key in self.store.keys('root'):
             external = signer('root', self.store.dir / key['file'])
             command += ['--signer', key['key_id'] + '=' + json.dumps(external)]
-        self.command('independent-update-authority-approval', command, cwd=self.project, env=self.verifier_env)
+        run = self.apple_managed_command if self.apple and draft else self.command
+        run('independent-update-authority-approval', command, cwd=self.project, env=self.verifier_env)
         return json_file(output)
 
     def read_authority(self, previous=None):
@@ -1355,9 +1498,11 @@ dependencies:
                                                 minimum=self.selected['min_delegations_version'])
         require(len(self.authority.targets) == 1, 'Expected one measured live target')
         self.target_id, self.target = next(iter(self.authority.targets.items()))
-        require(self.target['platform'] == 'android' and self.target['arch'] == ARCH and
-                self.target['runtime_profile'] == 'native-aot',
-                'Released target differs from the live Android host')
+        require(self.target['platform'] == self.platform and self.target['arch'] == ARCH and
+                self.target['runtime_profile'] == self.runtime_profile and
+                (not self.apple or (self.target['host_abi_hash'] is not None and
+                                    self.target['supplement'] is not None)),
+                'Released target differs from the live host and runtime')
         self.receipt['target'] = {'id': self.target_id, **self.target}
         self.event('verified-release-authority', generation=self.authority.generation,
                    delegation_sha256=self.authority.signed.digest, target_id=self.target_id)
@@ -1366,52 +1511,103 @@ dependencies:
     def release(self):
         request_dir = self.work / 'release-approval'
         request_dir.mkdir(mode=0o700)
-        self.cli_run('stock-native-release', 'release', 'android', '--artifact', 'apk',
-                     '--target-platform', 'android-arm64', '--authority-work-dir', str(request_dir))
+        if self.apple:
+            self.cli_run('stock-interpreter-release', 'release', self.platform, '--codesign',
+                         '--authority-work-dir', str(request_dir),
+                         '--', '--target-platform=darwin-arm64', '--no-pub')
+        else:
+            self.cli_run('stock-native-release', 'release', 'android', '--artifact', 'apk',
+                         '--target-platform', 'android-arm64', '--authority-work-dir', str(request_dir))
         releases = self.api.send('GET', self.app_route + '/releases')['releases']
         require(len(releases) == 1 and releases[0]['selection_protocol'] == 3 and
-                releases[0]['version'] == VERSION and releases[0]['platform_statuses']['android'] == 'draft',
+                releases[0]['version'] == VERSION and releases[0]['platform_statuses'][self.platform] == 'draft',
                 'Stock release did not stage the exact protocol-3 release')
         self.release_route = self.app_route + '/releases/' + str(releases[0]['id'])
         self.receipt['release_version'] = VERSION
         self.receipt['release_id'] = releases[0]['id']
         hosts = json_file(request_dir / 'final-hosts.json')
-        host = Path(hosts.get(f'android/{ARCH}', hosts.get('android', '')))
-        require(host.is_absolute() and host.resolve().is_relative_to(self.project) and host.suffix == '.apk',
-                'Stock release did not report its signed final APK')
-        apk = self.work / 'published-release.apk'
-        shutil.copyfile(host, apk)
-        require(self.android.apk_signer(apk) == self.signer_cert, 'Release APK signer differs')
+        host = Path(hosts.get(f'{self.platform}/{ARCH}', hosts.get(self.platform, '')))
+        suffix = '.app' if self.apple else '.apk'
+        require(host.is_absolute() and host.resolve().is_relative_to(self.project) and host.suffix == suffix,
+                'Stock release did not report its signed final host')
+        if self.apple:
+            self.distribution = self.work / apple.APP_NAME
+            self.command('copy-signed-dalimaster-release', ['/usr/bin/ditto', host, self.distribution])
+            self.receipt['dalimaster']['distribution_measurements'] = self.apple.verify_signed_app(self.distribution)
+        else:
+            self.distribution = self.work / 'published-release.apk'
+            shutil.copyfile(host, self.distribution)
+            require(self.android.apk_signer(self.distribution) == self.signer_cert, 'Release APK signer differs')
         envelope = self.work / 'approved-release.json'
         self.authority_sign(request_dir, envelope, draft=True)
-        self.cli_run('stock-release-finalize', 'release-finalize', '--platform', 'android',
+        self.cli_run('stock-release-finalize', 'release-finalize', '--platform', self.platform,
                      '--release-version', VERSION, '--arch', ARCH,
-                     '--final-host', f'android={apk}', '--authority-work-dir', str(request_dir),
+                     '--final-host', f'{self.platform}={self.distribution}', '--authority-work-dir', str(request_dir),
                      '--authority-envelope', str(envelope))
         self.authority_document = self.read_authority()
-        self.installed_yaml = self.verify_android_yaml(apk)
-        self.receipt['apk'] = {'path': str(apk), 'sha256': digest(apk), 'bytes': apk.stat().st_size}
-        self.apk = apk
+        if self.apple:
+            self.installed_yaml = self.verify_packaged_yaml(
+                (self.distribution / apple.PACKAGED_YAML).read_bytes(), '.app',
+            )
+            require(self.apple.native_source_snapshot() == self.apple.source_snapshot,
+                    'Stock release changed the isolated native or pinned dependency source inputs')
+        else:
+            apk = self.distribution
+            self.installed_yaml = self.verify_android_yaml(apk)
+            self.receipt['apk'] = {'path': str(apk), 'sha256': digest(apk), 'bytes': apk.stat().st_size}
 
     def publish(self, variant, content):
         self.write_yaml('paid')
         work = self.work / ('publish-' + variant)
         work.mkdir(mode=0o700)
         try:
-            self.cli_run('stock-patch-' + variant, 'patch', 'android', '--release-version', VERSION,
-                         '--track', 'stable', '--variant', variant,
-                         '--publication-work-dir', str(work), '--dart-define=P4_CONTENT=' + content)
+            patch_args = ('patch', self.platform, '--release-version', VERSION, '--track', 'stable', '--variant',
+                          variant, '--publication-work-dir', str(work), '--dart-define=P4_CONTENT=' + content)
+            if self.apple:
+                key = secrets.token_bytes(32)
+                key_id = 'p4-' + uuid.uuid4().hex
+                self.cli_run('stock-patch-' + variant, *patch_args,
+                             '--codesign', '--', '--target-platform=darwin-arm64', '--no-pub',
+                             extra_env={'SHOREBIRD_AOT_PATCH_KEY_ID': key_id, 'SHOREBIRD_AOT_PATCH_KEY_HEX': key.hex()})
+            else:
+                self.cli_run('stock-patch-' + variant, *patch_args)
         finally:
             self.write_yaml()
-        patch_aab = self.project / 'build/app/outputs/bundle/release/app-release.aab'
-        self.verify_android_yaml(patch_aab, expected=self.installed_yaml)
+        if self.apple:
+            built = self.project / 'build/macos/Build/Products/Release' / apple.APP_NAME
+            measured = self.apple.verify_signed_app(built)
+            require(measured['libusb_arm64_cdhash'] ==
+                    self.receipt['dalimaster']['distribution_measurements']['libusb_arm64_cdhash'],
+                    'Apple patch changed the signed ARM64 libusb code')
+            record = self.apple.verify_comparison(
+                built, self.installed_yaml, self.target, self.authority.release, self.store.pin_bytes(),
+                self.selected['min_delegations_version'],
+            )
+            self.event('verified-macos-comparison-policy', **record)
+            require(self.apple.native_source_snapshot() == self.apple.source_snapshot,
+                    'Apple patch changed the native or pinned dependency source inputs')
+        else:
+            patch_aab = self.project / 'build/app/outputs/bundle/release/app-release.aab'
+            self.verify_android_yaml(patch_aab, expected=self.installed_yaml)
         patches = self.api.send('GET', self.release_route + '/patches')['patches']
         old = {item['patch_id'] for item in self.patches.values()}
         new = [item for item in patches if item['patch_id'] not in old]
-        require(len(new) == 1 and any(item['arch'] == ARCH and item['platform'] == 'android'
+        require(len(new) == 1 and any(item['arch'] == ARCH and item['platform'] == self.platform
                                       for item in new[0]['artifacts']),
-                'Stock patch did not publish the expected Android artifact')
+                'Stock patch did not publish the expected measured target artifact')
         self.patches[variant] = {name: new[0][name] for name in ('patch_id', 'patch_number')}
+        if self.apple:
+            journal = json_file(work / 'publication.json')
+            signed = wire.verify_statement(journal['envelopes'][ARCH], self.authority, int(time.time()))
+            require(signed.payload['patch_number'] == str(new[0]['patch_number']) and
+                    signed.payload['variant_id'] == variant and signed.payload['license_type'] == 'paid' and
+                    signed.payload['signer_key_id'] == self.patch_key[0]['key_id'],
+                    'Interpreter statement differs from the independently signed published patch')
+            self.apple.keys.remember(signed, key_id, key)
+            self.event('verified-interpreter-artifact', variant=variant, statement_sha256=signed.digest,
+                       artifact_sha256=signed.payload['artifact']['sha256'],
+                       transport_sha256=signed.payload['transport']['sha256'], key_id=key_id,
+                       signer_key_id=signed.payload['signer_key_id'])
         self.event('published-patch', variant=variant, **self.patches[variant])
 
     def cas(self, *, version=False):
@@ -1445,6 +1641,26 @@ dependencies:
                    installed_sha256=statement.payload['artifact']['sha256'] if statement else None,
                    signer_key_id=selection.payload['signer_key_id'], operations=traffic.operations)
         return grant, selection.payload['grant_sha256'], query
+
+    def authorize_apple_delivery(self, wrapped_query, response):
+        query = wrapped_query['request']
+        verified = wire.verify_authority(response['delegation'], response['trust'], self.store.pin_bytes(),
+                                         int(time.time()), production=True, live=True,
+                                         minimum=self.selected['min_delegations_version'])
+        require(verified.signed.digest == self.authority.signed.digest,
+                'Publisher key service got an unexpected release authority')
+        selection, statement, outcome = wire.verify_selection(
+            response['selection'], response['statement'], verified, query, int(time.time()),
+        )
+        if outcome != 'patch':
+            self.apple.keys.clear_authorization()
+            return
+        binding = getattr(self, 'binding', None)
+        if statement is not None:
+            require(binding is not None and query['client_id_hash'] == self.installation,
+                    'The patch check has no matching app-account binding')
+        deadline = min(int(selection.payload['issued_at']) + 300, int(verified.signed.payload['expires_at']))
+        self.apple.keys.authorize(query, selection.payload['grant'], binding, statement, deadline)
 
     def bind(self, authorization, raw):
         try:
@@ -1504,6 +1720,8 @@ dependencies:
                     receipt['grant']['descriptor']['variant_id'] == variant,
                     'Assignment receipt differs from requested entitlement')
             self.current_grant = receipt['grant'], receipt['grant_sha256']
+            if self.apple:
+                self.apple.keys.clear_authorization()
             self.event('api-assignment', variant=variant, generation=receipt['generation'],
                        epoch=receipt['grant']['descriptor']['epoch'], grant_sha256=receipt['grant_sha256'],
                        offline_valid_until=receipt['grant']['descriptor']['offline_valid_until'])
@@ -1534,13 +1752,18 @@ dependencies:
 
     def launch(self, action, expected_content, *, fault=None, held_authority=None, ui=False):
         self.proxy.current = DeviceTraffic(fault, held_authority)
-        event = self.android.report(self.android.start(action), self.phase, ui=ui)
+        if self.apple:
+            self.apple.keys.clear_authorization()
+        event = self.host.report(self.host.start(action), self.phase, ui=ui)
+        self.observe_launch(event, expected_content)
+        return event, self.proxy.current
+
+    def observe_launch(self, event, expected_content):
         expected_patch = 0 if expected_content == 'base' else self.patches[expected_content]['patch_number']
         require(event['content'] == expected_content and event['running'] == expected_patch,
                 f'Cold launch did not run expected {expected_content} content')
         self.event('device-traffic-summary', phase=self.phase, attempts=self.proxy.current.attempts,
-                   operations=self.proxy.current.operations, fault=fault)
-        return event, self.proxy.current
+                   operations=self.proxy.current.operations, fault=self.proxy.current.mutation)
 
     def synchronize(self, traffic, expected=None):
         grant, digest_value, query = self.check(traffic, expected)
@@ -1549,6 +1772,8 @@ dependencies:
         return grant
 
     def cold_offline(self, expected_content):
+        if self.apple:
+            return self.cold_offline_apple(expected_content)
         self.android.offline()
         try:
             event, traffic = self.launch('probe', expected_content, ui=True)
@@ -1557,10 +1782,59 @@ dependencies:
         finally:
             self.android.reverse(self.port)
 
+    def cold_offline_apple(self, expected_content):
+        self.host.stop_app()
+        self.host.disconnect_runtime()
+        old_proxy = self.proxy
+        old_proxy.current = DeviceTraffic()
+        self.proxy.shutdown()
+        self.proxy.server_close()
+        self.proxy_thread.join(timeout=10)
+        self.stop(self.server)
+        self.server = None
+        self.apple.stop_key_service()
+        self.apple.keys.clear_authorization()
+        try:
+            for port in (self.port, self.go_port, self.apple.key_port):
+                with socket.socket() as probe:
+                    probe.settimeout(3)
+                    require(probe.connect_ex(('127.0.0.1', port)) != 0,
+                            'Owned Apple fixture HTTPS endpoint remained reachable during cold launch')
+            event = self.host.report(self.host.start('probe'), self.phase, ui=True)
+            require(event['integrity']['outcome'] == 'passed', 'Offline signed DaliMaster failed startup admission')
+            self.observe_launch(event, expected_content)
+            self.event('offline-apple-launch', owned_update_and_publisher_services='stopped',
+                       process_id=event['process_id'])
+            return event
+        finally:
+            self.start_proxy(self.port)
+            self.proxy.bind_installation = old_proxy.bind_installation
+            self.proxy.authorize_delivery = old_proxy.authorize_delivery
+            self.proxy.storage_authorization = old_proxy.storage_authorization
+            self.apple.start_key_service(tls_server(self.tls['provider-ip-leaf.pem'],
+                                                    self.tls['provider-ip-leaf-key.pem']))
+            self.start_server()
+            self.host.validate_runtime()
+
     def assert_storage_credentials(self):
         recorded = self.proxy.storage_authorization
         require(recorded and not any(recorded), 'Go storage access included an account Authorization header')
         self.event('storage-authorization-observation', requests=len(recorded), authorization_header_seen=False)
+
+    def check_apple_key_service(self, since, *, expected):
+        if self.apple:
+            attempts, matching, returned = self.apple.keys.activity_since(since)
+            if expected is None:
+                require(attempts == 0 and not matching and not returned,
+                        'Refused update reached the publisher key service')
+            else:
+                require(attempts == len(matching) == len(returned) > 0 and
+                        all(row == (200, expected) for row in matching) and set(returned) == {expected},
+                        'Published key was not resolved for the exact approved interpreter statement')
+            self.event('publisher-key-requests', phase=self.phase, http_requests=attempts,
+                       completed_key_response_statements=returned, authorized_and_denied_resolutions=[
+                {'status': status, 'statement_sha256': statement or None} for status, statement in matching
+            ], provider_ca_sha256=self.receipt['inputs']['interpreter_provider_ca_sha256'])
 
     def verify_refused_signer(self, traffic):
         require(traffic.refused_selection is not None, 'Missing deliberately unauthorized selection')
@@ -1585,6 +1859,7 @@ dependencies:
     def apply_paid(self, variant, from_content):
         self.assign(variant)
         assigned = self.current_grant
+        key_checks = self.apple.keys.checkpoint() if self.apple else None
         event, traffic = self.launch('update', from_content)
         grant = self.synchronize(traffic, 'patch')
         number = self.patches[variant]['patch_number']
@@ -1594,6 +1869,7 @@ dependencies:
                 200 in traffic.statuses('delivery') and event['provider']['wrapping'] and
                 event['provider']['wrapped_entries'] >= 1,
                 'Paid update lacks verified download, key redemption or observed activation')
+        self.check_apple_key_service(key_checks, expected=grant['statement_sha256'])
         self.check_installed_grant(event, assigned)
         cold, _ = self.launch('probe', variant, ui=True)
         self.check_installed_grant(cold, assigned)
@@ -1608,7 +1884,7 @@ dependencies:
             **policy, 'release': previous.release, 'targets': list(previous.targets.values()),
             'issued_at': str(int(time.time())),
         }
-        renewal = self.work / 'renewal'
+        renewal = self.work / f'renewal-after-generation-{previous.generation}'
         renewal.mkdir(mode=0o700)
         write_json(renewal / 'request.json', req)
         write_json(renewal / 'trust.json', self.authority_document['trust'])
@@ -1616,7 +1892,11 @@ dependencies:
         write_json(renewal / 'preconditions.json', {'expected_generation': previous.generation,
                                                    'expected_delegation_sha256': previous.signed.digest})
         envelope = self.authority_sign(renewal, renewal / 'approved.json')
-        self.android.command('stop-app-before-key-rotation', 'shell', 'am', 'force-stop', PACKAGE)
+        if self.apple:
+            self.host.stop_app()
+            self.apple.keys.clear_authorization()
+        else:
+            self.android.command('stop-app-before-key-rotation', 'shell', 'am', 'force-stop', PACKAGE)
         self.api.send('PUT', self.release_route + '/update-authority',
                       {'expected_generation': previous.generation, 'expected_delegation_sha256': previous.signed.digest,
                        'trust': self.authority_document['trust'], 'delegation': envelope, 'packages': []},
@@ -1635,6 +1915,7 @@ dependencies:
         old_head = {field: self.authority_document[field] for field in ('trust', 'delegation')}
         old_grant = self.current_grant
         self.rotate()
+        key_checks = self.apple.keys.checkpoint() if self.apple else None
         refused, traffic = self.launch('update', 'paid-first', fault=fault, held_authority=old_head)
         self.check(traffic, 'patch')
         require(traffic.held_authority_served and
@@ -1647,6 +1928,7 @@ dependencies:
                 and not {'challenge', 'redeem', 'delivery'}.intersection(traffic.attempts),
                 'Invalid revocation selection reached download or provisioning')
         offline = self.cold_offline('base')
+        self.check_apple_key_service(key_checks, expected=None)
         state = offline['selection'] or {}
         require(state.get('generation') == self.authority.generation and state.get('epoch') == '0' and
                 state.get('grant_sha256') is None and state.get('next_reason') == 'no_authorization',
@@ -1661,6 +1943,44 @@ dependencies:
         require(200 in traffic.statuses('redeem') and recovered['next'] == self.patches['paid-first']['patch_number'],
                 'Current authority and delivery did not recover the paid patch')
         self.check_installed_grant(self.cold_offline('paid-first'), self.current_grant)
+
+    def entitlement_resolution_race(self):
+        self.assign('paid-second')
+        grant = self.current_grant[0]
+        self.proxy.current = traffic = DeviceTraffic('entitlement-race' if not self.apple else None)
+        if self.apple:
+            statement = grant['statement_sha256']
+            checkpoint = self.apple.keys.checkpoint()
+            with self.apple.keys.hold_resolution(statement) as held:
+                process = self.host.start('update')
+                require(held.entered.wait(self.args.observation_timeout),
+                        'Go did not reach the authorized publisher key response barrier')
+                self.assign('free')
+            self.observe_resolution_race(process, traffic)
+            self.check_apple_key_service(checkpoint, expected=statement)
+            require(traffic.redemption_denial == 'entitlement_denied',
+                    'Go did not refuse the completed resolver response for the changed entitlement')
+            self.event('entitlement-race', barrier='publisher-key-response', operations=traffic.operations,
+                       redemption_status=403, denial_code=traffic.redemption_denial,
+                       device_provider_callbacks='unobserved')
+        else:
+            process = self.host.start('update')
+            try:
+                require(traffic.race_entered.wait(self.args.observation_timeout),
+                        'Provider did not reach the live proof redemption barrier')
+                self.assign('free')
+            finally:
+                traffic.race_resume.set()
+            self.observe_resolution_race(process, traffic)
+            self.event('entitlement-race', barrier='before-proof-redemption', operations=traffic.operations,
+                       redemption_status=403)
+        _, base = self.launch('update', 'base')
+        self.synchronize(base, 'base')
+
+    def observe_resolution_race(self, process, traffic):
+        refused = self.host.report(process, self.phase)
+        require(refused['content'] == 'paid-first' and refused['next'] == 0 and
+                traffic.statuses('redeem') == [403], 'Stale proof survived the entitlement change')
 
     def run(self):
         self.preflight()
@@ -1677,7 +1997,7 @@ dependencies:
             self.prepare_app()
             self.release()
         with self.stage('clean-installed-signed-base'):
-            self.android.install(self.apk, initial=True)
+            self.host.install(self.distribution, initial=True)
             event, traffic = self.launch('update', 'base', ui=True)
             grant, grant_hash, query = self.check(traffic, 'base')
             self.current_grant = grant, grant_hash
@@ -1716,6 +2036,7 @@ dependencies:
             self.assign('paid-first')
             baseline = event['provider']
             for fault in ('wrong-signer', 'downgrade'):
+                key_checks = self.apple.keys.checkpoint() if self.apple else None
                 refused, traffic = self.launch('update', 'base', fault=fault)
                 self.check(traffic, 'patch')  # Independently verifies the pre-fault response.
                 if fault == 'wrong-signer':
@@ -1726,32 +2047,21 @@ dependencies:
                         'Refused response reached download or key provisioning')
                 self.check_installed_grant(refused, base_grant)
                 self.check_installed_grant(self.cold_offline('base'), base_grant)
+                self.check_apple_key_service(key_checks, expected=None)
             self.event('refusal-observation', provider_callbacks='unobserved',
                        key_metadata='unchanged', provisioning_http_attempts=0)
         with self.stage('paid-patch-reconstruction-and-perpetual-offline'):
             assigned = self.apply_paid('paid-first', 'base')
             self.check_installed_grant(self.cold_offline('paid-first'), assigned)
             self.assert_storage_credentials()
-        with self.stage('entitlement-change-between-proof-and-redemption'):
-            self.assign('paid-second')
-            self.proxy.current = traffic = DeviceTraffic('entitlement-race')
-            process = self.android.start('update')
-            try:
-                require(traffic.race_entered.wait(self.args.observation_timeout),
-                        'Provider did not reach the live proof redemption barrier')
-                self.assign('free')
-            finally:
-                traffic.race_resume.set()
-            refused = self.android.report(process, self.phase)
-            require(refused['content'] == 'paid-first' and refused['next'] == 0 and
-                    traffic.statuses('redeem') == [403], 'Stale proof survived the entitlement change')
-            self.event('entitlement-race', operations=traffic.operations, redemption_status=403)
-            _, base = self.launch('update', 'base')
-            self.synchronize(base, 'base')
+        with self.stage('entitlement-change-during-publisher-key-resolution' if self.apple else
+                        'entitlement-change-between-proof-and-redemption'):
+            self.entitlement_resolution_race()
         with self.stage('higher-variant-then-authorized-lower-patch'):
             self.apply_paid('paid-second', 'base')
             self.apply_paid('paid-first', 'paid-second')
-        with self.stage('stock-rollback-and-rollforward', 'stock-publisher-and-installed-android'):
+        stock_host = 'macos-dalimaster' if self.apple else 'android'
+        with self.stage('stock-rollback-and-rollforward', f'stock-publisher-and-installed-{stock_host}'):
             self.set_patch_eligibility('paid-first', 'rollback')
             _, traffic = self.launch('update', 'paid-first')
             self.synchronize(traffic, 'base')
@@ -1788,21 +2098,27 @@ dependencies:
                     'New generation did not reach the device while delivery was unavailable')
             self.cold_offline('base')
             self.recover_revoked_authority()
-        with self.stage('tampered-signed-apk-admission-refusal-and-recovery'):
-            tampered = self.android.tampered(self.apk)
-            self.android.install(tampered)
-            refused, traffic = self.launch('refused-update', 'base', ui=True)
-            require(refused['integrity']['outcome'] == 'refused' and
-                    refused['integrity']['code'] == 'config_digest_mismatch' and not traffic.attempts,
+        signed_package = 'app' if self.apple else 'apk'
+        with self.stage(f'tampered-signed-{signed_package}-admission-refusal-and-recovery'):
+            tampered = self.host.tampered(self.distribution)
+            self.host.install(tampered)
+            if self.apple:
+                traffic = self.proxy.current = DeviceTraffic()
+                integrity = self.host.refused_start(self.host.start('refused-update'))
+            else:
+                refused, traffic = self.launch('refused-update', 'base', ui=True)
+                integrity = refused['integrity']
+            require(integrity['outcome'] == 'refused' and
+                    integrity['code'] == 'config_digest_mismatch' and not traffic.attempts,
                     'Tampered packaged configuration did not refuse before service operations')
-            self.android.install(self.apk)
+            self.host.install(self.distribution)
             recovered = self.cold_offline('paid-first')
             require(recovered['integrity']['outcome'] == 'passed' and bool(recovered['provider']['signing']),
-                    'Restored APK did not recover with app data and provider state intact')
+                    'Restored package did not recover with app data and provider state intact')
         self.assert_storage_credentials()
         self.status = 'passed'
         self.receipt['live_gate'] = 'open'
-        self.receipt['remaining_matrix'] = 'Requires both database receipts and genuine installed Apple interpreter rows'
+        self.receipt['remaining_matrix'] = 'Requires independent SQLite and PostgreSQL receipts for both runtimes'
 
     def cleanup(self):
         actions = []
@@ -1811,6 +2127,10 @@ dependencies:
             self.proxy.bind_installation = None
         if self.android and self.android.reversed:
             actions.append(('remove-adb-reverse', self.android.offline))
+        if self.apple:
+            actions.append(('stop-guest-tls-loopback-forward', self.host.disconnect_runtime))
+            actions.append(('remove-owned-dalimaster-state', self.host.cleanup))
+            actions.append(('stop-publisher-key-service', self.apple.stop_key_service))
         actions.extend((f'stop-owned-process-{child.pid}', lambda child=child: self.stop(child))
                        for child in reversed(self.processes))
         if self.android:
@@ -1822,6 +2142,8 @@ dependencies:
             actions.append(('close-fixture-tls-socket', self.proxy.server_close))
         actions.extend(('remove-disposable-secret', lambda private=private: private.unlink(missing_ok=True))
                        for private in self.private_inputs)
+        if self.apple:
+            actions.extend(self.apple.cleanup_files())
         errors = cleanup_actions(actions)
         if errors:
             self.receipt['cleanup_errors'] = errors
@@ -1859,7 +2181,7 @@ def server_build_info(raw):
 
 
 def display_argv(args):
-    scrub = {'--signer', '-storepass:file', '-keypass:file', '--ks-pass', '--pwfile', '-keystore', '--ks'}
+    scrub = {'--signer', '-storepass:file', '-keypass:file', '--ks-pass', '--pwfile', '-keystore', '--ks', '-i'}
     return ['<private fixture reference>' if index and args[index - 1] in scrub else item
             for index, item in enumerate(args)]
 
@@ -1873,15 +2195,21 @@ def parser():
     result.add_argument('--database', choices=('sqlite', 'postgres'))
     result.add_argument('--runtime', choices=('native-aot', 'interpreter'))
     for option in ('trust-dir', 'managed-install', 'selection', 'signer-trust', 'transfer-store',
-                   'server-bin', 'postgres-bin', 'android-sdk', 'java-home', 'gradle-bin'):
+                   'server-bin', 'postgres-bin', 'android-sdk', 'java-home', 'gradle-bin',
+                   'dalimaster-source', 'apple-profile', 'apple-vm-known-hosts', 'apple-vm-ssh-key'):
         result.add_argument('--' + option, type=lambda path: Path(path).expanduser().resolve())
     result.add_argument('--local-scope', type=lambda path: Path(path).expanduser())
     result.add_argument('--preflight-only', action='store_true',
                         help='validate the supplied production closure and fixture inputs without running the lifecycle')
     result.add_argument('--android-build-tools')
+    runtime = result.add_mutually_exclusive_group()
+    runtime.add_argument('--apple-isolated-user', help='existing dedicated foreground macOS login')
+    runtime.add_argument('--apple-vm-ssh', help='authenticated disposable Parallels guest user@host')
+    result.add_argument('--apple-vm-ssh-port', type=int, default=22, help='guest SSH listener port')
+    result.add_argument('--apple-identity', help='local Developer ID Application certificate SHA-1')
     result.add_argument('--build-artifact-origin',
-                        help='optional WebPKI HTTPS custom warm source instead of the local transfer store')
-    result.add_argument('--official-artifact-origin', help='optional WebPKI HTTPS official-compatible mirror')
+                        help='optional Android WebPKI HTTPS warm source instead of the local transfer store')
+    result.add_argument('--official-artifact-origin', help='optional Android WebPKI HTTPS official-compatible mirror')
     result.add_argument('--android-image', default='system-images;android-34;google_apis;arm64-v8a')
     result.add_argument('--boot-timeout', type=int, default=240)
     result.add_argument('--build-timeout', type=int, default=1800)
@@ -1923,9 +2251,9 @@ def main(argv=None):
     try:
         run.event('fixture-start', runtime=args.runtime, database=args.database)
         run.run()
-    except InputRequired as exc:
+    except (InputRequired, apple.AppleInputError) as exc:
         run.receipt.update(reason=str(exc), status='blocked')
-    except LifecycleError as exc:
+    except (LifecycleError, apple.AppleError) as exc:
         run.status = 'failed'
         run.receipt.update(reason=str(exc), failed_stage=run.phase)
     except KeyboardInterrupt:
@@ -1946,6 +2274,7 @@ def main(argv=None):
         for signum, previous in previous_handlers.items():
             signal.signal(signum, previous)
     run.receipt['status'] = run.status
+    run.receipt['live_gate'] = 'open' if run.status == 'passed' else 'closed'
     try:
         with args.output.open('xb') as receipt:
             receipt.write(wire.canonical_json(run.receipt) + b'\n')
