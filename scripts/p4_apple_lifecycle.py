@@ -15,6 +15,7 @@ import secrets
 import shutil
 import subprocess
 import tarfile
+import tempfile
 import threading
 import time
 import uuid
@@ -497,27 +498,51 @@ class DaliMaster:
              'Provide the pinned DaliMaster checkout, installed Developer ID profile and identity, and Apple scope')
         self.signer_sha1 = args.apple_identity.upper()
         need(re.fullmatch(r'[0-9A-F]{40}', self.signer_sha1), 'Use the Developer ID identity certificate SHA-1')
-        need(args.apple_profile.is_file() and args.apple_profile.stat().st_size <= 4 * 1024 * 1024,
-             'Supply the installed macOS Developer ID provisioning profile')
         self.source = args.dalimaster_source
         self.gitlinks = clean_source(self.run, self.source)
-        identities = self.run.command('read-local-code-signing-identities',
-                                      ['/usr/bin/security', 'find-identity', '-v', '-p', 'codesigning'],
-                                      capture=True, check=False)
-        identity = rb'^\s*\d+\) ' + self.signer_sha1.encode() + rb' "Developer ID Application: .+ \(' + TEAM.encode() + rb'\)"$'
-        need(re.search(identity, identities, re.M) is not None,
-             'Selected Developer ID signing identity is unavailable in this login')
-        document = self.run.command('decode-installed-developer-id-profile',
-                                     ['/usr/bin/security', 'cms', '-D', '-i', args.apple_profile],
-                                     capture=True, check=False)
+        signing_session = getattr(args, 'apple_signing_session', None)
+        if signing_session:
+            from p4_apple_host_sign import GuestSigning, PROFILE_MAX, read_file, valid_digest
+            need(80 not in os.getgroups() and os.getgid() != 80,
+                 'External Apple signing requires a dedicated non-admin build account')
+            need(valid_digest(args.apple_profile_sha256) and valid_digest(args.apple_leaf_sha256),
+                 'Supply the independently pinned public provisioning profile and certificate')
+            profile_bytes = read_file(args.apple_profile, PROFILE_MAX)
+            self.profile_digest = wire.H(profile_bytes)
+            need(self.profile_digest == args.apple_profile_sha256, 'The public profile differs from its pin')
+            document = self.run.command('verify-pinned-public-developer-id-profile', [
+                '/usr/bin/openssl', 'smime', '-verify', '-noverify', '-inform', 'DER',
+            ], capture=True, input=profile_bytes)
+        else:
+            need(args.apple_profile.is_file() and args.apple_profile.stat().st_size <= 4 * 1024 * 1024,
+                 'Supply the installed macOS Developer ID provisioning profile')
+            identities = self.run.command('read-local-code-signing-identities',
+                                          ['/usr/bin/security', 'find-identity', '-v', '-p', 'codesigning'],
+                                          capture=True, check=False)
+            identity = (rb'^\s*\d+\) ' + self.signer_sha1.encode() +
+                        rb' "Developer ID Application: .+ \(' + TEAM.encode() + rb'\)"$')
+            need(re.search(identity, identities, re.M) is not None,
+                 'Selected Developer ID signing identity is unavailable in this login')
+            document = self.run.command('decode-installed-developer-id-profile',
+                                         ['/usr/bin/security', 'cms', '-D', '-i', args.apple_profile],
+                                         capture=True, check=False)
+            self.profile_digest = sha256(args.apple_profile)
         from datetime import datetime, timezone
         try:
+            claims = plistlib.loads(document)
+            require(type(claims) is dict, 'Expected a provisioning profile claim dictionary')
+            require(not signing_session or claims.get('TeamIdentifier') == [TEAM],
+                    'The public profile differs from the pinned signing team')
             self.group, self.profile_id, self.certificate = profile_claims(
-                plistlib.loads(document), self.signer_sha1, datetime.now(timezone.utc).replace(tzinfo=None),
+                claims, self.signer_sha1, datetime.now(timezone.utc).replace(tzinfo=None),
             )
         except (AppleError, KeyError, TypeError, ValueError, plistlib.InvalidFileException) as exc:
             raise AppleInputError('A current macOS Developer ID profile must authorize this identity and concrete App ID') from exc
-        self.profile_digest = sha256(args.apple_profile)
+        self.external_signing = None
+        if signing_session:
+            need(self.certificate == args.apple_leaf_sha256, 'The public certificate differs from its pin')
+            if not args.preflight_only:
+                self.external_signing = GuestSigning(self.run, signing_session, self.profile_digest, self.certificate)
         self.run.receipt['host'] = {
             'platform': PLATFORM, 'abi': HOST, **runtime,
             'bundle_id': BUNDLE_ID, 'team': TEAM, 'app_group': self.group,
@@ -704,12 +729,13 @@ class DaliMaster:
         ], capture=True)
         usb_code = re.search(rb'^CDHash=([0-9a-f]{40})$', usb_signer, re.M)
         require(usb_code is not None, 'Bundled libusb has no signed ARM64 code directory')
-        prefix = self.run.work / 'p4-apple-cert-'
-        self.run.command('extract-verified-dalimaster-certificate', [
-            '/usr/bin/codesign', '-d', '--extract-certificates', prefix, app,
-        ])
-        cert = Path(str(prefix) + '0')
-        require(sha256(cert) == self.certificate, 'Finished host did not use the selected profile certificate')
+        with tempfile.TemporaryDirectory(prefix='p4-apple-cert-', dir=self.run.work) as directory:
+            prefix = Path(directory) / 'leaf-'
+            self.run.command('extract-verified-dalimaster-certificate', [
+                '/usr/bin/codesign', '-d', '--extract-certificates', prefix, app,
+            ])
+            cert = Path(str(prefix) + '0')
+            require(sha256(cert) == self.certificate, 'Finished host did not use the selected profile certificate')
         return {'hardened_runtime': True, 'executable_sha256': sha256(executable),
                 'libusb_sha256': sha256(library), 'libusb_arm64_cdhash': usb_code[1].decode(),
                 'packaged_yaml_sha256': sha256(app / PACKAGED_YAML)}
@@ -748,6 +774,9 @@ class DaliMaster:
         parent = self.run.work / 'tampered'
         parent.mkdir(mode=0o700)
         app = parent / APP_NAME
+        if getattr(self, 'external_signing', None):
+            self.external_signing.exchange('tampered', original, app, self.verify_signed_app)
+            return app
         self.run.command('copy-isolated-dalimaster-for-admission-control', ['/usr/bin/ditto', original, app])
         yaml = app / PACKAGED_YAML
         content = yaml.read_bytes()
@@ -931,8 +960,11 @@ class DaliMaster:
             self.run.work / 'tmp', self.run.work / 'config', self.run.work / 'cache',
             self.run.work / 'data',
         )
-        return [('remove-private-dalimaster-artifacts', lambda path=path: shutil.rmtree(path))
-                for path in candidates if path.is_dir()]
+        actions = [('remove-private-dalimaster-artifacts', lambda path=path: shutil.rmtree(path))
+                   for path in candidates if path.is_dir()]
+        if getattr(self, 'external_signing', None):
+            actions.append(('remove-private-apple-signing-spool', self.external_signing.cleanup))
+        return actions
 
 
 def validate_provider(provider, expected_group):

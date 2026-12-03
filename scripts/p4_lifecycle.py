@@ -1599,7 +1599,11 @@ dependencies:
     def release(self):
         request_dir = self.work / 'release-approval'
         request_dir.mkdir(mode=0o700)
-        if self.apple:
+        external = getattr(self.apple, 'external_signing', None)
+        if external:
+            self.cli_run('stock-interpreter-release', 'release', self.platform, '--stage-only', '--no-codesign',
+                         '--', '--target-platform=darwin-arm64', '--no-pub')
+        elif self.apple:
             self.cli_run('stock-interpreter-release', 'release', self.platform, '--codesign',
                          '--authority-work-dir', str(request_dir),
                          '--', '--target-platform=darwin-arm64', '--no-pub')
@@ -1613,25 +1617,40 @@ dependencies:
         self.release_route = self.app_route + '/releases/' + str(releases[0]['id'])
         self.receipt['release_version'] = VERSION
         self.receipt['release_id'] = releases[0]['id']
-        hosts = json_file(request_dir / 'final-hosts.json')
-        host = Path(hosts.get(f'{self.platform}/{ARCH}', hosts.get(self.platform, '')))
-        suffix = '.app' if self.apple else '.apk'
-        require(host.is_absolute() and host.resolve().is_relative_to(self.project) and host.suffix == suffix,
-                'Stock release did not report its signed final host')
-        if self.apple:
+        if external:
+            built = self.project / 'build/macos/Build/Products/Release' / apple.APP_NAME
+            self.distribution = self.work / apple.APP_NAME
+            self.receipt['dalimaster']['distribution_measurements'] = external.exchange(
+                'release', built, self.distribution, self.apple.verify_signed_app,
+            )
+        else:
+            hosts = json_file(request_dir / 'final-hosts.json')
+            host = Path(hosts.get(f'{self.platform}/{ARCH}', hosts.get(self.platform, '')))
+            suffix = '.app' if self.apple else '.apk'
+            require(host.is_absolute() and host.resolve().is_relative_to(self.project) and host.suffix == suffix,
+                    'Stock release did not report its signed final host')
+        if self.apple and not external:
             self.distribution = self.work / apple.APP_NAME
             self.command('copy-signed-dalimaster-release', ['/usr/bin/ditto', host, self.distribution])
             self.receipt['dalimaster']['distribution_measurements'] = self.apple.verify_signed_app(self.distribution)
-        else:
+        elif not self.apple:
             self.distribution = self.work / 'published-release.apk'
             shutil.copyfile(host, self.distribution)
             require(self.android.apk_signer(self.distribution) == self.signer_cert, 'Release APK signer differs')
         envelope = self.work / 'approved-release.json'
+        finalize = ('release-finalize', '--platform', self.platform, '--release-version', VERSION, '--arch', ARCH,
+                    '--final-host', f'{self.platform}={self.distribution}', '--authority-work-dir', str(request_dir))
+        if external:
+            self.cli_run('stock-prepare-external-host-approval', *finalize)
+            hosts = json_file(request_dir / 'final-hosts.json')
+            require(hosts.get(f'{self.platform}/{ARCH}', hosts.get(self.platform)) == str(self.distribution),
+                    'Stock package verifier did not bind the externally signed final host')
+            staged = self.api.send('GET', self.app_route + '/releases')['releases']
+            require(len(staged) == 1 and staged[0]['id'] == self.receipt['release_id'] and
+                    staged[0]['platform_statuses'][self.platform] == 'draft',
+                    'External host approval preparation changed the staged release')
         self.authority_sign(request_dir, envelope, draft=True)
-        self.cli_run('stock-release-finalize', 'release-finalize', '--platform', self.platform,
-                     '--release-version', VERSION, '--arch', ARCH,
-                     '--final-host', f'{self.platform}={self.distribution}', '--authority-work-dir', str(request_dir),
-                     '--authority-envelope', str(envelope))
+        self.cli_run('stock-release-finalize', *finalize, '--authority-envelope', str(envelope))
         self.authority_document = self.read_authority()
         if self.apple:
             self.installed_yaml = self.verify_packaged_yaml(
@@ -1648,6 +1667,7 @@ dependencies:
         self.write_yaml('paid')
         work = self.work / ('publish-' + variant)
         work.mkdir(mode=0o700)
+        external = getattr(self.apple, 'external_signing', None)
         try:
             patch_args = ('patch', self.platform, '--release-version', VERSION, '--track', 'stable', '--variant',
                           variant, '--publication-work-dir', str(work), '--dart-define=P4_CONTENT=' + content)
@@ -1655,7 +1675,8 @@ dependencies:
                 key = secrets.token_bytes(32)
                 key_id = 'p4-' + uuid.uuid4().hex
                 self.cli_run('stock-patch-' + variant, *patch_args,
-                             '--codesign', '--', '--target-platform=darwin-arm64', '--no-pub',
+                             '--no-codesign' if external else '--codesign',
+                             '--', '--target-platform=darwin-arm64', '--no-pub',
                              extra_env={'SHOREBIRD_AOT_PATCH_KEY_ID': key_id, 'SHOREBIRD_AOT_PATCH_KEY_HEX': key.hex()})
             else:
                 self.cli_run('stock-patch-' + variant, *patch_args)
@@ -1663,14 +1684,31 @@ dependencies:
             self.write_yaml()
         if self.apple:
             built = self.project / 'build/macos/Build/Products/Release' / apple.APP_NAME
-            measured = self.apple.verify_signed_app(built)
+            if external:
+                signed = external.root / variant / apple.APP_NAME
+
+                def verify_comparison_app(app):
+                    evidence = self.apple.verify_signed_app(app)
+                    require(evidence['libusb_arm64_cdhash'] ==
+                            self.receipt['dalimaster']['distribution_measurements']['libusb_arm64_cdhash'],
+                            'Apple patch changed the signed ARM64 libusb code')
+                    return evidence, self.apple.verify_comparison(
+                        app, self.installed_yaml, self.target, self.authority.release, self.release_pin(),
+                        self.selected['min_delegations_version'],
+                    )
+
+                # The slot directory is created by the exchange before it places the copy.
+                measured, record = external.exchange(variant, built, signed, verify_comparison_app)
+                shutil.rmtree(signed)
+            else:
+                measured = self.apple.verify_signed_app(built)
+                record = self.apple.verify_comparison(
+                    built, self.installed_yaml, self.target, self.authority.release, self.release_pin(),
+                    self.selected['min_delegations_version'],
+                )
             require(measured['libusb_arm64_cdhash'] ==
                     self.receipt['dalimaster']['distribution_measurements']['libusb_arm64_cdhash'],
                     'Apple patch changed the signed ARM64 libusb code')
-            record = self.apple.verify_comparison(
-                built, self.installed_yaml, self.target, self.authority.release, self.release_pin(),
-                self.selected['min_delegations_version'],
-            )
             self.event('verified-macos-comparison-policy', **record)
             require(self.apple.native_source_snapshot() == self.apple.source_snapshot,
                     'Apple patch changed the native or pinned dependency source inputs')
@@ -2294,7 +2332,10 @@ def parser():
     runtime.add_argument('--apple-isolated-user', help='existing dedicated foreground macOS login')
     runtime.add_argument('--apple-vm-ssh', help='authenticated disposable Parallels guest user@host')
     result.add_argument('--apple-vm-ssh-port', type=int, default=22, help='guest SSH listener port')
-    result.add_argument('--apple-identity', help='local Developer ID Application certificate SHA-1')
+    result.add_argument('--apple-identity', help='Developer ID Application certificate SHA-1')
+    result.add_argument('--apple-signing-session', help='external Developer ID signing session')
+    result.add_argument('--apple-profile-sha256', help='independently pinned public profile digest')
+    result.add_argument('--apple-leaf-sha256', help='independently pinned public signing certificate digest')
     result.add_argument('--build-artifact-origin',
                         help='optional Android WebPKI HTTPS warm source instead of the local transfer store')
     result.add_argument('--official-artifact-origin', help='optional Android WebPKI HTTPS official-compatible mirror')
@@ -2310,6 +2351,15 @@ def main(argv=None):
     options = parser()
     args = options.parse_args(argv)
     os.umask(0o077)
+    if args.apple_signing_session is not None:
+        from p4_apple_host_sign import valid_digest, valid_session
+        if (not valid_session(args.apple_signing_session) or args.runtime != 'interpreter' or
+                not args.apple_isolated_user or args.apple_profile is None or args.apple_identity is None or
+                not valid_digest(args.apple_profile_sha256) or not valid_digest(args.apple_leaf_sha256) or
+                args.prepare_trust):
+            options.error('external Apple signing requires the interpreter, dedicated login and pinned public identity')
+    elif args.apple_profile_sha256 is not None or args.apple_leaf_sha256 is not None:
+        options.error('public signing pins require --apple-signing-session')
     if args.prepare_trust:
         try:
             prepare_trust(args.prepare_trust)
