@@ -271,6 +271,15 @@ class LocalP4ScopeTest(unittest.TestCase):
         with self.assertRaisesRegex(installer.InstallError, 'projections overlap'):
             installer._apple_projection_members([*payloads, payloads[0]], {})
         host_executable = 'flutter/bin/cache/artifacts/engine/darwin-x64/gen_snapshot'
+        member = projected[host_executable]
+        for source, deps, sdk_members in (
+            ({'bin/internal/tools/patch/patch': member}, {}, {}),
+            ({}, {'bin/internal/tools/patch/COPYING': member}, {}),
+            ({}, {}, {'artifacts/engine/darwin-x64/gen_snapshot': member}),
+        ):
+            installed = installer._bootstrap_members(source, deps, sdk_members)
+            with self.assertRaisesRegex(installer.InstallError, 'projections overlap'):
+                installer._apple_projection_members(payloads, installed)
         with self.assertRaisesRegex(am.MemberError, 'host-colliding'):
             installer._apple_projection_members(payloads, {host_executable.upper(): projected[host_executable]})
 
@@ -307,10 +316,10 @@ class LocalP4ScopeTest(unittest.TestCase):
             package = Path(route).stem
             notice, other = ((PACKAGE_NOTICE, SDK_NOTICE) if route in local.APPLE_OFFICIAL
                              else (SDK_NOTICE, PACKAGE_NOTICE))
-            content = f'{package}/file'
+            content = f'{package}/pubspec.yaml' if route in local.APPLE_OFFICIAL else f'{package}/platform_strong.dill'
             plain = write_archive(self.root / Path(route).name, {content: b'data'})
             measured = am.measure_zip(plain)
-            self.assertEqual(installer._apple_package_payloads(plain, measured, 'cache/', None, notice),
+            self.assertEqual(installer._apple_package_payloads(route, plain, measured, 'cache/', None),
                              [(plain, measured, 'cache/', None)])
             for case, files, executable, links, error in (
                 ('wrong-notice', {other: b'license'}, (), {}, 'unexpected member'),
@@ -326,7 +335,60 @@ class LocalP4ScopeTest(unittest.TestCase):
                     members = am.measure_zip(path)
                     expected = am.MemberError if case == 'dangling' else installer.InstallError
                     with self.assertRaisesRegex(expected, error):
-                        installer._apple_package_payloads(path, members, 'cache/', None, notice)
+                        installer._apple_package_payloads(route, path, members, 'cache/', None)
+
+    def test_bootstrap_lock_mismatch_stops_before_patch_and_engine_builds(self):
+        build = LocalBuild.__new__(LocalBuild)
+        build.root = self.root
+        build.out = self.root / 'producer'
+        build.payload = self.root / 'bootstrap-test'
+        build.selection = self.build
+        build.description = self.description
+        build.options = SimpleNamespace(flutter_pubspec_lock=None, flutter_pubspec_lock_sha256=None, pub_mirror=[])
+        build.artifacts = [{'path': sdk_route(local.HOST), 'sha256': 'a' * 64}]
+        build.sdk = mock.Mock()
+        build.patch = mock.Mock()
+        build.configure_engine = mock.Mock()
+        write_archive(build.payload / BOOTSTRAP_SOURCES, {'pubspec.lock': b'cli', 'flutter/pubspec.lock': b'flutter'})
+        write_archive(build.payload / BOOTSTRAP_PACKAGES, dict.fromkeys(installer.REQUIRED_DEPS, b'tools'))
+        source = {'cli_lock_sha256': local.sha256(b'cli')}
+        deps = dict(source, sdk_host=local.HOST, sdk_sha256='a' * 64, flutter_lock_sha256=local.sha256(b'tools'))
+        archives = [{'path': BOOTSTRAP_SOURCES, 'tooling_proof': source},
+                    {'path': BOOTSTRAP_PACKAGES, 'tooling_proof': deps}]
+        with (mock.patch('p4_local_producer.bundles.build_archives', return_value=archives),
+              self.assertRaisesRegex(producer.ProducerError, 'disagree on their build inputs')):
+            build.native(mock.Mock(), b'tools', local.sha256(b'different CLI lock'))
+        build.patch.assert_not_called()
+        build.configure_engine.assert_not_called()
+
+    def test_android_checks_each_copied_snapshotter_before_packaging_or_building_the_next(self):
+        cpus = (0x0100000c, 0x01000007)
+        arm, x64 = (macho(2, cpu) for cpu in cpus)
+        universal = struct.pack('>12I', 0xcafebabe, 2, cpus[0], 0, 48, len(arm), 0,
+                                cpus[1], 0, 48 + len(arm), len(x64), 0) + arm + x64
+        for case, snapshots, message in (
+            ('missing', (None,), 'missing regular member gen_snapshot'),
+            ('thin', (arm,), 'missing runnable macOS analyzer slices'),
+            ('second', (universal, arm), 'missing runnable macOS analyzer slices'),
+        ):
+            with self.subTest(case=case):
+                build = LocalBuild.__new__(LocalBuild)
+                build.engine = self.root / case
+                build.payload = build.engine / 'payload'
+                build.selection = self.selection
+                build.configure_engine = mock.Mock(return_value=build.engine)
+                build.record = mock.Mock()
+                for route, data in zip(local.SNAPSHOTTERS, snapshots):
+                    path = build.engine / 'zip_archives' / route.removeprefix(ENGINE_PREFIX)
+                    files = {'entitlements.txt': 'gen_snapshot'}
+                    if data is not None:
+                        files['gen_snapshot'] = data
+                    write_archive(path, files, executable=('gen_snapshot',))
+                with (mock.patch('p4_local_producer.ninja') as ninja, mock.patch('p4_local_producer.package') as package,
+                      self.assertRaisesRegex(producer.ProducerError, message)):
+                    build.android()
+                self.assertEqual(ninja.call_count, len(snapshots))
+                self.assertEqual(package.call_count, len(snapshots) - 1)
 
     @unittest.skipUnless(sys.platform == 'darwin', 'Darwin volume and ACL checks')
     def test_apple_inventory_prunes_only_state_and_rejects_modes_owner_and_acl_drift(self):

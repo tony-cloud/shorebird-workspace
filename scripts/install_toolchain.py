@@ -994,18 +994,28 @@ def _local_transfer(store: Store, private: Path, catalog: dict, selection: dict,
     return record
 
 
-def _apple_package_payloads(copied: Path, members: dict, prefix: str, index, notice: str) -> list:
-    package = copied.stem
+def _apple_package_payloads(route: str, copied: Path, members: dict, prefix: str, index) -> list:
+    # The producer stages official packages as numbered ZIPs before building.
+    package = Path(route).stem
+    if route in local_p4.APPLE_OFFICIAL:
+        pubspec = members.get(f'{package}/pubspec.yaml')
+        if pubspec is None or pubspec.kind != 'F' or pubspec.size == 0:
+            raise InstallError(f'{route}: expected the complete {package} package')
+        notice = 'LICENSE.zip_old_location.md'
+    elif route in local_p4.PLATFORM_DILLS:
+        notice = 'LICENSE.flutter_patched_sdk.md'
+    else:
+        raise InstallError(f'{route}: unexpected Apple package route')
     # Measurement omits directory entries, including a directory posing as the notice.
     with zipfile.ZipFile(copied) as archive:
         for name in archive.namelist():
             if name != notice and not name.startswith(f'{package}/'):
-                raise InstallError(f'{copied.name}: unexpected member outside {package}/: {name}')
+                raise InstallError(f'{route}: unexpected member outside {package}/: {name}')
     if notice not in members:
         return [(copied, members, prefix, index)]
     license_file = members[notice]
     if license_file.kind != 'F' or not license_file.size or license_file.executable:
-        raise InstallError(f'{copied.name}: expected a non-empty, non-executable regular file for {notice}')
+        raise InstallError(f'{route}: expected a non-empty, non-executable regular file for {notice}')
     retained = {name: member for name, member in members.items() if name != notice}
     tree = member_tools._namespace({name: member.kind for name, member in retained.items()})
     member_tools._verify_links(tree, retained, confined=False)
@@ -1030,24 +1040,23 @@ def _apple_payloads(store: Store, private: Path, routes: dict, selection: dict, 
         relative = materialize_route(route, pin['revision'], selection['toolchain_id'])
         copied, members, index = _archive(store, private, route, relative, pin, pin['host'])
         if route in local_p4.PLATFORM_DILLS:
-            payloads.extend(_apple_package_payloads(copied, members, prefix, index, 'LICENSE.flutter_patched_sdk.md'))
+            payloads.extend(_apple_package_payloads(route, copied, members, prefix, index))
         else:
             payloads.append((copied, members, prefix, index))
-    official = [(materialize_route(route, routes[route]['revision'], selection['toolchain_id']),
-                 routes[route], cache + 'pkg/', Path(route).stem) for route in local_p4.APPLE_OFFICIAL]
-    official.append((material_fonts['route'], material_fonts, cache + 'artifacts/material_fonts/', None))
-    for route, pin, prefix, package in official:
-        copied = private / Path(route).name
-        store.obtain(route, copied, maximum=pin['size'], expected_size=pin['size'], expected_sha=pin['sha256'],
+    for route in (*local_p4.APPLE_OFFICIAL, material_fonts['route']):
+        if route in local_p4.APPLE_OFFICIAL:
+            pin = routes[route]
+            relative = materialize_route(route, pin['revision'], selection['toolchain_id'])
+        else:
+            pin, relative = material_fonts, route
+        copied = private / Path(relative).name
+        store.obtain(relative, copied, maximum=pin['size'], expected_size=pin['size'], expected_sha=pin['sha256'],
                      official=True)
         members = member_tools.measure_zip(copied)
-        if package:
-            pubspec = members.get(f'{package}/pubspec.yaml')
-            if pubspec is None or pubspec.kind != 'F' or pubspec.size == 0:
-                raise InstallError(f'{route}: expected the complete {package} package')
-            payloads.extend(_apple_package_payloads(copied, members, prefix, None, 'LICENSE.zip_old_location.md'))
+        if route in local_p4.APPLE_OFFICIAL:
+            payloads.extend(_apple_package_payloads(route, copied, members, cache + 'pkg/', None))
         else:
-            payloads.append((copied, members, prefix, None))
+            payloads.append((copied, members, cache + 'artifacts/material_fonts/', None))
     return payloads
 
 
@@ -1057,6 +1066,10 @@ def _apple_material_fonts_pin(stage: Path, record: bytes) -> dict:
     if local_p4.material_fonts_route(_read(source, 4096)) != pin['route']:
         raise InstallError('staged Flutter Material Fonts version differs from the Apple producer record')
     return pin
+
+
+def _bootstrap_members(source: dict, deps: dict, sdk_members: dict) -> dict:
+    return source | deps | {f'flutter/bin/cache/{name}': member for name, member in sdk_members.items()}
 
 
 def _apple_projection_members(payloads: list, installed: dict) -> dict:
@@ -1250,7 +1263,7 @@ def install(args) -> Path:
             if sdk_lock.checkout_identity(stage / 'flutter') != (selection['engine_revision'], selection['dart_sdk_revision']):
                 raise InstallError('installed Flutter source revisions disagree with the selection')
             _configs(stage, source, deps, sdk_members)
-            installed = source | deps | {f'flutter/bin/cache/{name}': member for name, member in sdk_members.items()}
+            installed = _bootstrap_members(source, deps, sdk_members)
             indices = [source_index, deps_index, sdk_index]
             if apple:
                 payloads = _apple_payloads(store, private, routes, selection,

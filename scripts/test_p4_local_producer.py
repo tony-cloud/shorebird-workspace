@@ -9,6 +9,7 @@ import tempfile
 from types import SimpleNamespace
 import unittest
 from unittest import mock
+import zipfile
 
 import build_hardened_artifact_inputs as build_inputs
 import p4_local_producer as local_producer
@@ -33,11 +34,18 @@ class NetworkPreflightTest(unittest.TestCase):
                                     fork={'flutter': {'revision': 'e' * 40}, 'shorebird_cli': {'revision': 'f' * 40}})
         self.build.description = {'toolchain_security': {'release_root': 'test'}}
         self.fonts = f'flutter_infra_release/flutter/fonts/{"1" * 40}/fonts.zip'
+        self.downloads = {}
 
-    def archive(self, destination, base, route):
+    def archive(self, destination, base, route, *, overrides=None):
         self.assertEqual(base, self.args.official_base_url)
-        data = route.encode()
-        destination.write_bytes(data)
+        package = Path(route).stem
+        files = ({'MaterialIcons-Regular.otf': b'font'} if route == self.fonts else
+                 {f'{package}/pubspec.yaml': f'name: {package}', 'LICENSE.zip_old_location.md': route})
+        with zipfile.ZipFile(destination, 'x') as archive:
+            for name, data in (files | (overrides or {})).items():
+                archive.writestr(name, data)
+        data = destination.read_bytes()
+        self.downloads[route] = data
         return local.sha256(data), len(data)
 
     def test_preflight_failure_stops_before_native_build(self):
@@ -61,7 +69,17 @@ class NetworkPreflightTest(unittest.TestCase):
             official.side_effect = ProducerError('missing official ZIP')
             with self.assertRaisesRegex(ProducerError, 'missing official ZIP'):
                 local_producer.produce(self.args)
+            for overrides, message in (
+                ({'sky_engine/pubspec.yaml': b''}, 'complete sky_engine package'),
+                ({'LICENSE.zip_old_location.md': b''}, 'non-empty'),
+                ({'other/': b''}, 'unexpected member outside sky_engine'),
+            ):
+                with self.subTest(message=message):
+                    official.side_effect = lambda *args: self.archive(*args, overrides=overrides)
+                    with self.assertRaisesRegex(local_producer.installer.InstallError, message):
+                        local_producer.produce(self.args)
             packages.assert_not_called()
+            self.build.native.assert_not_called()
             official.side_effect = self.archive
             packages.side_effect = ProducerError('missing locked package')
             with self.assertRaisesRegex(ProducerError, 'missing locked package'):
@@ -81,8 +99,9 @@ class NetworkPreflightTest(unittest.TestCase):
         packages = local_producer.bundles.PrefetchedPackages({}, {})
         self.build.tool_archives.side_effect = local_producer.bundles.BundleError('incompatible SDK')
         with self.assertRaisesRegex(local_producer.bundles.BundleError, 'incompatible SDK'):
-            local_producer.LocalBuild.native(self.build, packages)
-        self.assertEqual(self.build.method_calls, [mock.call.sdk(), mock.call.tool_archives(packages)])
+            local_producer.LocalBuild.native(self.build, packages, b'flutter lock', 'c' * 64)
+        self.assertEqual(self.build.method_calls, [mock.call.sdk(),
+                                                   mock.call.tool_archives(packages, b'flutter lock', 'c' * 64)])
 
     def test_stages_exact_measured_archives_without_refetch(self):
         with mock.patch.object(local_producer.producer, '_measure_official_archive', side_effect=self.archive) as get:
@@ -90,7 +109,7 @@ class NetworkPreflightTest(unittest.TestCase):
             local_producer._stage_official(self.build, self.root, pins, fonts)
             self.assertEqual(get.call_count, 3)
         for route in [*(path.replace('$engine', 'a' * 40) for path in local.APPLE_OFFICIAL), self.fonts]:
-            self.assertEqual((self.build.transfer / route).read_bytes(), route.encode())
+            self.assertEqual((self.build.transfer / route).read_bytes(), self.downloads[route])
 
     def test_changed_companion_or_fonts_fails_before_signing(self):
         with mock.patch.object(local_producer.producer, '_measure_official_archive', side_effect=self.archive):

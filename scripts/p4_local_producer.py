@@ -46,6 +46,14 @@ def _apple_host_archive(source: Path, output: Path) -> None:
                 shutil.copyfileobj(reader, writer, length=1024 * 1024)
 
 
+def _checked_archive(artifact: Path, route: str, host: str) -> dict:
+    files = producer._checked_members(artifact, route, host)
+    if route in local.SNAPSHOTTERS:
+        with zipfile.ZipFile(artifact) as archive:
+            producer._verify_darwin_executable(archive.read('gen_snapshot'), route, 'any')
+    return files
+
+
 def _macos_sdk_identity(requested: Path) -> dict:
     if not requested.is_absolute():
         raise producer.ProducerError('--mac-sdk-path requires an absolute path')
@@ -329,6 +337,9 @@ class LocalBuild(Build):
         artifact = self._path(route)
         artifact.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(output / 'zip_archives' / Path(route).name, artifact)
+        if self.scope == local.APPLE_SCOPE:
+            files = producer._checked_members(artifact, route, 'any')
+            installer._apple_package_payloads(route, artifact, files, '', None)
         digest, size = catalog._sha256_file(artifact)
         self.artifacts.append(dict(path=route, host='any', platform='any', sha256=digest, size=size,
                                    configuration=producer.configuration(route), component_args={local.HOST: evidence},
@@ -346,9 +357,9 @@ class LocalBuild(Build):
         else:
             self.copy(source, route, local.HOST, local.HOST, output / 'args.gn')
 
-    def native(self, packages: bundles.PrefetchedPackages):
+    def native(self, packages: bundles.PrefetchedPackages, flutter_lock: bytes, cli_lock_sha256: str):
         self.sdk()
-        self.tool_archives(packages)
+        self.tool_archives(packages, flutter_lock, cli_lock_sha256)
         self.patch()
         options = ('--mac', '--mac-cpu=arm64')
         debug = self.configure_engine('host', 'debug', options, interpreter=True)
@@ -382,7 +393,9 @@ class LocalBuild(Build):
             ninja(self.engine, output, ANDROID + 'gen_snapshot', ANDROID + 'android_jar')
             relative = f'{target}-release/darwin-x64.zip'
             args_gn = output / 'args.gn'
-            self.copy(output / 'zip_archives' / relative, ENGINE_PREFIX + relative, 'any', target, args_gn)
+            route = ENGINE_PREFIX + relative
+            self.copy(output / 'zip_archives' / relative, route, 'any', target, args_gn)
+            _checked_archive(self._path(route), route, 'any')
             include_embedding = arch == 'arm64'
             package(output, self.payload, self.selection['engine_revision'], module, include_embedding,
                     toolchain_id=self.selection['toolchain_id'])
@@ -392,7 +405,7 @@ class LocalBuild(Build):
                     self.record(maven_route(name, extension, custom=True), 'any',
                                 'any' if name == 'flutter_embedding_release' else target, args_gn)
 
-    def tool_archives(self, packages: bundles.PrefetchedPackages):
+    def tool_archives(self, packages: bundles.PrefetchedPackages, flutter_lock: bytes, cli_lock_sha256: str):
         args = self.options
         route = sdk_route(local.HOST)
         sdk = next(item for item in self.artifacts if item['path'] == route)
@@ -402,6 +415,10 @@ class LocalBuild(Build):
             flutter_pubspec_lock=args.flutter_pubspec_lock,
             flutter_pubspec_lock_sha256=args.flutter_pubspec_lock_sha256,
             mirrors=bundles._mirrors(args.pub_mirror), local_workspace=self.root, packages=packages))
+        measured = {item['path']: item for item in self.artifacts}
+        indexes = {name: producer._checked_members(self._path(name), name, 'any')
+                   for name in (BOOTSTRAP_SOURCES, BOOTSTRAP_PACKAGES)}
+        producer._check_tooling_closure(measured, indexes, flutter_lock, cli_lock_sha256, fixture=False)
 
 
 def _verify_signer(build: LocalBuild, args, flutter: bundles.VerifiedRepository):
@@ -456,6 +473,13 @@ def _preflight_official(build: LocalBuild, args, work: Path, fonts_route: str | 
     _, routes = local.artifact_routes(build.scope)
     companions = producer._measure_official_companions(directory, build.selection, args.official_base_url,
                                                        routes=routes)
+    if build.scope == local.APPLE_SCOPE:
+        payloads = []
+        for index, route in enumerate(routes):
+            copied = directory / f'{index}.zip'
+            payloads.extend(installer._apple_package_payloads(
+                route, copied, members.measure_zip(copied), 'flutter/bin/cache/pkg/', None))
+        installer._apple_projection_members(payloads, {})
     fonts = None
     if fonts_route is not None:
         digest, size = producer._measure_official_archive(directory / 'fonts.zip', args.official_base_url, fonts_route)
@@ -480,7 +504,7 @@ def _stage_official(build: LocalBuild, work: Path, companions: list[dict], fonts
         stage('fonts.zip', fonts['route'], fonts)
 
 
-def _measure_catalog(build: LocalBuild, args, flutter_lock: bytes, companions: list[dict]) -> dict:
+def _measure_catalog(build: LocalBuild, args, flutter_lock: bytes, companions: list[dict]) -> tuple[dict, dict]:
     measured = {item['path']: item for item in build.artifacts}
     custom, _ = local.artifact_routes(build.scope)
     if measured.keys() != custom.keys() or len(measured) != len(build.artifacts):
@@ -493,23 +517,24 @@ def _measure_catalog(build: LocalBuild, args, flutter_lock: bytes, companions: l
             raise producer.ProducerError(f'{route}: built artifact changed after measurement')
         index = None
         if route.endswith('.zip'):
-            files = producer._checked_members(artifact, route, item['host'])
-            if route in (BOOTSTRAP_SOURCES, BOOTSTRAP_PACKAGES):
+            files = _checked_archive(artifact, route, item['host'])
+            if route in (BOOTSTRAP_SOURCES, BOOTSTRAP_PACKAGES, sdk_route(local.HOST)):
                 indexes[route] = files
             data = members.render(files)
             index = {'sha256': local.sha256(data), 'size': len(data)}
             producer._write_object(build.payload / f'members/{index["sha256"]}.tsv', data)
-            if route in local.SNAPSHOTTERS:
-                with zipfile.ZipFile(artifact) as archive:
-                    producer._verify_darwin_executable(archive.read('gen_snapshot'), route, 'any')
         artifacts.append(producer._entry(item, build.selection['engine_revision'], index))
     producer._check_tooling_closure(measured, indexes, flutter_lock, None, fixture=False)
+    installed = {}
     if build.scope == local.SCOPE:
         producer._check_maven(build.payload, build.selection)
+    else:
+        installed = installer._bootstrap_members(indexes[BOOTSTRAP_SOURCES], indexes[BOOTSTRAP_PACKAGES],
+                                                  indexes[sdk_route(local.HOST)])
     artifacts.extend(companions)
     result = catalog.build_v4_catalog(build.selection, args.artifact_origin, args.official_base_url, artifacts)
     local.validate_catalog(result, {'scope': build.scope})
-    return result
+    return result, installed
 
 
 def produce(args) -> Path:
@@ -558,7 +583,7 @@ def produce(args) -> Path:
                         for repository, revision, checkout in sources if checkout == build.root / 'shorebird')
         packages = bundles.prefetch_packages(work / 'packages', (cli_lock, flutter_lock), bundles._mirrors(args.pub_mirror))
         run(['cargo', 'fetch', '--locked', '--target', 'aarch64-apple-darwin'], build.root / 'updater')
-        build.native(packages)
+        build.native(packages, flutter_lock, local.sha256(cli_lock))
         if build.scope == local.SCOPE:
             build.android()
         if producer._production_selection(args)[0] != build.selection:
@@ -567,7 +592,7 @@ def produce(args) -> Path:
         for repository, revision, checkout in sources:
             repository.check_worktree(revision, checkout)
         _stage_official(build, work, companions, material_fonts)
-        selected_catalog = _measure_catalog(build, args, flutter_lock, companions)
+        selected_catalog, installed = _measure_catalog(build, args, flutter_lock, companions)
         data = catalog.canonical_json(selected_catalog)
         selection['catalog_sha256'] = local.sha256(data)
         record = local.make_record(build.selection, build.artifacts, kind=build.scope, material_fonts=material_fonts)
@@ -585,7 +610,7 @@ def produce(args) -> Path:
             verification.mkdir()
             payloads = installer._apple_payloads(store, verification,
                 {row['path']: row for row in verified['artifacts']}, selection, material_fonts)
-            installer._apple_projection_members(payloads, {})
+            installer._apple_projection_members(payloads, installed)
         producer._write_object(build.payload / CATALOG_V4, data)
         producer._write_object(build.payload / (CATALOG_V4 + '.sig'), signature)
         for name, content in (
