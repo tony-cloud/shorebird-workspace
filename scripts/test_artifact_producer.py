@@ -14,6 +14,7 @@ import sys
 import tempfile
 import unittest
 from unittest.mock import patch
+from urllib.error import HTTPError
 import zipfile
 
 import artifact_catalog as ac
@@ -423,6 +424,15 @@ assert 'dart_sdk_verification_hash=' in value
                     with patch.dict(native.os.environ, {'GITHUB_ACTIONS': 'true'}), patch('builtins.print') as output:
                         native.mask_profile_for_actions(description)
                         output.assert_called_once_with(f'::add-mask::{secret_profile}', flush=True)
+
+    def test_official_archive_http_error_identifies_selected_origin_and_route_only(self):
+        route = f'flutter_infra_release/flutter/{fixtures.UPSTREAM}/sky_engine.zip'
+        with patch.object(producer.urllib.request, 'build_opener') as build:
+            build.return_value.open.side_effect = HTTPError('https://elsewhere.invalid/?secret', 404,
+                                                            'untrusted text', {}, None)
+            with self.assertRaises(producer.ProducerError) as failure:
+                producer._measure_official_archive(self.root / 'missing.zip', fixtures.OFFICIAL_URL, route)
+        self.assertEqual(str(failure.exception), f'official archive GET {fixtures.OFFICIAL_URL}/{route} failed with HTTP 404')
 
     def test_official_companion_rejects_both_same_origin_and_cross_origin_redirects(self):
         with patch.object(producer.urllib.request, 'build_opener') as build:

@@ -346,8 +346,9 @@ class LocalBuild(Build):
         else:
             self.copy(source, route, local.HOST, local.HOST, output / 'args.gn')
 
-    def native(self):
+    def native(self, packages: bundles.PrefetchedPackages):
         self.sdk()
+        self.tool_archives(packages)
         self.patch()
         options = ('--mac', '--mac-cpu=arm64')
         debug = self.configure_engine('host', 'debug', options, interpreter=True)
@@ -391,15 +392,16 @@ class LocalBuild(Build):
                     self.record(maven_route(name, extension, custom=True), 'any',
                                 'any' if name == 'flutter_embedding_release' else target, args_gn)
 
-    def tool_archives(self, args, work):
+    def tool_archives(self, packages: bundles.PrefetchedPackages):
+        args = self.options
         route = sdk_route(local.HOST)
         sdk = next(item for item in self.artifacts if item['path'] == route)
         self.artifacts.extend(bundles.build_archives(
-            self.selection, self.description, private=work / 'bootstrap', payload=self.payload,
+            self.selection, self.description, private=self.out.parent / 'bootstrap', payload=self.payload,
             sdk_host=local.HOST, sdk_source=self._path(route), sdk_sha256=sdk['sha256'],
             flutter_pubspec_lock=args.flutter_pubspec_lock,
             flutter_pubspec_lock_sha256=args.flutter_pubspec_lock_sha256,
-            mirrors=bundles._mirrors(args.pub_mirror), local_workspace=self.root))
+            mirrors=bundles._mirrors(args.pub_mirror), local_workspace=self.root, packages=packages))
 
 
 def _verify_signer(build: LocalBuild, args, flutter: bundles.VerifiedRepository):
@@ -449,9 +451,38 @@ def _frozen_sources(build: LocalBuild, work: Path):
         yield repository, revision, checkout
 
 
-def _measure_catalog(build: LocalBuild, args, work: Path, flutter_lock: bytes) -> dict:
+def _preflight_official(build: LocalBuild, args, work: Path, fonts_route: str | None):
+    directory = work / 'official'
+    _, routes = local.artifact_routes(build.scope)
+    companions = producer._measure_official_companions(directory, build.selection, args.official_base_url,
+                                                       routes=routes)
+    fonts = None
+    if fonts_route is not None:
+        digest, size = producer._measure_official_archive(directory / 'fonts.zip', args.official_base_url, fonts_route)
+        fonts = {'route': fonts_route, 'sha256': digest, 'size': size}
+    return companions, fonts
+
+
+def _stage_official(build: LocalBuild, work: Path, companions: list[dict], fonts: dict | None) -> None:
+    def stage(name, route, pin):
+        source = producer._read_object(work, f'official/{name}')
+        if catalog._sha256_file(source) != (pin['sha256'], pin['size']):
+            raise producer.ProducerError(f'{route}: official archive changed after preflight')
+        if build.scope == local.APPLE_SCOPE:
+            destination = build.transfer / route
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            source.rename(destination)
+
+    for index, pin in enumerate(companions):
+        route = materialize_route(pin['path'], pin['revision'], build.selection['toolchain_id'])
+        stage(f'{index}.zip', route, pin)
+    if fonts is not None:
+        stage('fonts.zip', fonts['route'], fonts)
+
+
+def _measure_catalog(build: LocalBuild, args, flutter_lock: bytes, companions: list[dict]) -> dict:
     measured = {item['path']: item for item in build.artifacts}
-    custom, official = local.artifact_routes(build.scope)
+    custom, _ = local.artifact_routes(build.scope)
     if measured.keys() != custom.keys() or len(measured) != len(build.artifacts):
         raise producer.ProducerError('local P4 build did not produce the exact route closure')
     artifacts = []
@@ -475,14 +506,6 @@ def _measure_catalog(build: LocalBuild, args, work: Path, flutter_lock: bytes) -
     producer._check_tooling_closure(measured, indexes, flutter_lock, None, fixture=False)
     if build.scope == local.SCOPE:
         producer._check_maven(build.payload, build.selection)
-    official_dir = work / 'official'
-    companions = producer._measure_official_companions(official_dir, build.selection, args.official_base_url,
-                                                       routes=official)
-    if build.scope == local.APPLE_SCOPE:
-        for index, pin in enumerate(companions):
-            destination = build.transfer / materialize_route(pin['path'], pin['revision'], build.selection['toolchain_id'])
-            destination.parent.mkdir(parents=True, exist_ok=True)
-            (official_dir / f'{index}.zip').rename(destination)
     artifacts.extend(companions)
     result = catalog.build_v4_catalog(build.selection, args.artifact_origin, args.official_base_url, artifacts)
     local.validate_catalog(result, {'scope': build.scope})
@@ -530,22 +553,21 @@ def produce(args) -> Path:
 
         for repository, revision, checkout in sources:
             repository.check_worktree(revision, checkout)
-        build.native()
+        companions, material_fonts = _preflight_official(build, args, work, fonts_route)
+        cli_lock = next(repository.git('show', f'{revision}:pubspec.lock')
+                        for repository, revision, checkout in sources if checkout == build.root / 'shorebird')
+        packages = bundles.prefetch_packages(work / 'packages', (cli_lock, flutter_lock), bundles._mirrors(args.pub_mirror))
+        run(['cargo', 'fetch', '--locked', '--target', 'aarch64-apple-darwin'], build.root / 'updater')
+        build.native(packages)
         if build.scope == local.SCOPE:
             build.android()
-        build.tool_archives(args, work)
         if producer._production_selection(args)[0] != build.selection:
             raise producer.ProducerError('frozen source pins changed during the local P4 build')
         build.check_source_inputs()
         for repository, revision, checkout in sources:
             repository.check_worktree(revision, checkout)
-        selected_catalog = _measure_catalog(build, args, work, flutter_lock)
-        material_fonts = None
-        if fonts_route is not None:
-            fonts = build.transfer / fonts_route
-            fonts.parent.mkdir(parents=True)
-            fonts_sha, fonts_size = producer._measure_official_archive(fonts, args.official_base_url, fonts_route)
-            material_fonts = {'route': fonts_route, 'sha256': fonts_sha, 'size': fonts_size}
+        _stage_official(build, work, companions, material_fonts)
+        selected_catalog = _measure_catalog(build, args, flutter_lock, companions)
         data = catalog.canonical_json(selected_catalog)
         selection['catalog_sha256'] = local.sha256(data)
         record = local.make_record(build.selection, build.artifacts, kind=build.scope, material_fonts=material_fonts)

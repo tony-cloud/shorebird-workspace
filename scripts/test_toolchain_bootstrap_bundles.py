@@ -15,6 +15,7 @@ import tarfile
 import tempfile
 import unittest
 from unittest.mock import patch
+from urllib.error import HTTPError
 import zipfile
 import zlib
 
@@ -187,6 +188,119 @@ class BundlesTest(unittest.TestCase):
                 bundles._fetch_hosted('hosted_fixture', '1.0.0', 'https://mirror.invalid', digest, archive)
         self.assertEqual(urls, ['https://mirror.invalid/api/packages/hosted_fixture',
                                 'https://mirror.invalid/archive.tar.gz'])
+
+    def hosted_lock(self, digest: str) -> bytes:
+        return f'''
+packages:
+  hosted_fixture:
+    dependency: "direct main"
+    description:
+      name: hosted_fixture
+      sha256: "{digest}"
+      url: "https://pub.dev"
+    source: hosted
+    version: "1.0.0"
+sdks:
+  dart: ">=3.9.0 <4.0.0"
+'''.encode()
+
+    def test_hosted_preflight_reuses_one_verified_archive_and_rejects_drift_without_network(self):
+        data = self.tar({'pubspec.yaml': self.spec('hosted_fixture')})
+        digest = hashlib.sha256(data).hexdigest()
+        lock = self.hosted_lock(digest)
+        install = self.root / 'install'
+        self.write(install, 'pubspec.yaml', self.spec('root_fixture'))
+        self.write(install, 'pubspec.lock', lock.decode())
+        mirrors = {'https://pub.dev': 'https://mirror.invalid'}
+
+        def seed(name, source):
+            work = self.root / name
+            return bundles._seed_resolution(install, 'cli', install, work / 'cache', work, self.env,
+                                            source, {'pubspec.yaml'}, inputs)
+
+        def fetch(name, version, url, expected, archive):
+            self.assertEqual((name, version, url, expected), ('hosted_fixture', '1.0.0', mirrors['https://pub.dev'], digest))
+            archive.write_bytes(data)
+
+        with patch.object(bundles, '_fetch_hosted', side_effect=fetch) as download:
+            inputs = bundles.prefetch_packages(self.root / 'preflight', (lock, lock), mirrors)
+            for group in ('cli', 'flutter'):
+                self.assertTrue((seed(group, mirrors)['hosted_fixture'].resolved / 'pubspec.yaml').is_file())
+            with self.assertRaisesRegex(bundles.BundleError, 'was not prefetched'):
+                seed('other-source', {})
+            next(iter(inputs.hosted.values())).write_bytes(b'changed after preflight')
+            with self.assertRaisesRegex(bundles.BundleError, 'differ from the independently supplied'):
+                seed('changed', mirrors)
+            download.assert_called_once()
+
+    def test_hosted_preflight_checks_extracted_identity_and_omits_untrusted_error_details(self):
+        lock = self.hosted_lock('a' * 64)
+        with patch.object(bundles, '_fetch_hosted') as fetch:
+            fetch.side_effect = HTTPError('https://other.invalid?secret', 404, 'untrusted', {}, None)
+            with self.assertRaises(bundles.BundleError) as failure:
+                bundles.prefetch_packages(self.root / 'missing', (lock,), {})
+            self.assertEqual(str(failure.exception), 'https://pub.dev: hosted_fixture 1.0.0 download failed with HTTP 404')
+            fetch.side_effect = lambda *args: args[-1].write_bytes(self.tar({'pubspec.yaml': self.spec('wrong_name')}))
+            with self.assertRaisesRegex(bundles.BundleError, 'metadata differs'):
+                bundles.prefetch_packages(self.root / 'wrong', (lock,), {})
+
+    def test_git_preflight_rejects_conflicting_commit_before_fetch_and_allows_symbolic_ref(self):
+        description = {'url': 'https://git-fixture.invalid/origin.git', 'path': '.',
+                       'ref': 'A' * 40, 'resolved-ref': 'b' * 40}
+        entry = {'dependency': 'direct main', 'description': description, 'source': 'git', 'version': '1.0.0'}
+        lock = json.dumps({'packages': {'git_fixture': entry}, 'sdks': {'dart': '>=3.9.0 <4.0.0'}}).encode()
+        with patch.object(bundles.VerifiedRepository, 'fetch') as fetch:
+            with self.assertRaisesRegex(bundles.BundleError, 'explicit Git commit ref disagrees with resolved-ref'):
+                bundles.prefetch_packages(self.root / 'conflict', (lock,), {})
+            fetch.assert_not_called()
+        for ref in ('main', 'refs/tags/v1.0.0', 'B' * 40):
+            with self.subTest(ref=ref):
+                self.assertEqual(bundles._git_pin('git_fixture', {**description, 'ref': ref}),
+                                 (description['url'], description['resolved-ref'], '.'))
+
+    def test_git_preflight_omits_remote_diagnostics(self):
+        revision = 'a' * 40
+        url = 'https://git-fixture.invalid/origin.git'
+        description = {'url': url, 'path': '.', 'ref': 'main', 'resolved-ref': revision}
+        entry = {'dependency': 'direct main', 'description': description, 'source': 'git', 'version': '1.0.0'}
+        lock = json.dumps({'packages': {'git_fixture': entry}, 'sdks': {'dart': '>=3.9.0 <4.0.0'}}).encode()
+        with patch.object(bundles.VerifiedRepository, 'fetch', side_effect=bundles.BundleError('signed?secret')):
+            with self.assertRaises(bundles.BundleError) as failure:
+                bundles.prefetch_packages(self.root / 'failure', (lock,), {})
+        self.assertEqual(str(failure.exception), f'{url}: failed to fetch or verify Git commit {revision}')
+
+    def test_git_preflight_rechecks_pinned_commit_from_private_repository(self):
+        origin, revision = self.origin()
+        url = 'https://git-fixture.invalid/origin.git'
+        lock = f'''
+packages:
+  git_fixture:
+    dependency: "direct main"
+    description:
+      path: packages/git_fixture
+      ref: "{revision}"
+      resolved-ref: "{revision}"
+      url: "{url}"
+    source: git
+    version: "1.0.0"
+sdks:
+  dart: ">=3.9.0 <4.0.0"
+'''.encode()
+        fetch = bundles.VerifiedRepository.fetch
+
+        def fetch_fixture(repository, pin):
+            self.assertEqual((repository.url, pin), (url, revision))
+            return fetch(repository, pin, local_transport=origin)
+
+        with patch.object(bundles.VerifiedRepository, 'fetch', fetch_fixture):
+            inputs = bundles.prefetch_packages(self.root / 'preflight', (lock,), {})
+        origin.rename(self.root / 'unavailable')
+        target = bundles.VerifiedRepository(self.root / 'new.git', url, self.env)
+        inputs.fetch_git(target, revision)
+        self.assertEqual(target.git('show', f'{revision}:packages/git_fixture/pubspec.yaml'),
+                         self.spec('git_fixture').encode())
+        with self.assertRaisesRegex(bundles.BundleError, 'was not prefetched'):
+            inputs.fetch_git(target, 'a' * 40)
 
     def test_pub_listing_validates_all_versions_and_preserves_extensions(self):
         oldest = self.pub_version('0.0.9', 'https://mirror.invalid/old.tar.gz', retracted=True)

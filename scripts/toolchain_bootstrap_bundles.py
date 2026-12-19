@@ -9,6 +9,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime
 import hashlib
+from http.client import HTTPException
 import io
 import os
 from pathlib import Path
@@ -22,6 +23,7 @@ import tarfile
 import tempfile
 import time
 from typing import BinaryIO
+from urllib.error import HTTPError
 from urllib.parse import quote, unquote, urljoin, urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 import zipfile
@@ -291,7 +293,7 @@ class VerifiedRepository:
 
     def export(self, revision: str, destination: Path, nested: Path, *,
                include: Callable[[str], bool], subdirectory: str = '.',
-               depth: int = 0) -> None:
+               depth: int = 0, fetch_git: Callable[[VerifiedRepository, str], None] | None = None) -> None:
         if depth > 12:
             raise BundleError('too many levels of Git submodules')
         entries = []
@@ -336,9 +338,12 @@ class VerifiedRepository:
                     url = urljoin(self.url + '/', url)
                 repository = VerifiedRepository(nested / f'{len(list(nested.iterdir()))}.git',
                                                 _https_base(url), self.env)
-                repository.fetch(entry.object_id)
+                if fetch_git is None:
+                    repository.fetch(entry.object_id)
+                else:
+                    fetch_git(repository, entry.object_id)
                 repository.export(entry.object_id, destination / name, nested,
-                                  include=lambda path: include(f'{name}/{path}'), depth=depth + 1)
+                                  include=lambda path: include(f'{name}/{path}'), depth=depth + 1, fetch_git=fetch_git)
 
 
 def _copy_exact(source: BinaryIO, output: BinaryIO, size: int, digest=None) -> None:
@@ -621,9 +626,108 @@ def _local_path(raw: str, base: Path, boundary: Path, *, allow_parent: bool) -> 
     return candidate
 
 
+def _hosted_pin(name: str, entry: dict, mirrors: dict[str, str]) -> tuple[str, str, str, str]:
+    description = entry['description']
+    if (not isinstance(description, dict) or set(description) != {'name', 'url', 'sha256'}
+            or description['name'] != name or not isinstance(description['sha256'], str)
+            or not _SHA256.fullmatch(description['sha256'])):
+        raise BundleError(f'{name}: hosted dependency requires its locked name, URL, and archive SHA-256')
+    url = _https_base(description['url'])
+    return name, entry['version'], mirrors.get(url, url), description['sha256']
+
+
+def _git_pin(name: str, description: dict) -> tuple[str, str, str]:
+    if (not isinstance(description, dict) or set(description) != {'url', 'path', 'ref', 'resolved-ref'}
+            or not isinstance(description['ref'], str)
+            or not isinstance(description['resolved-ref'], str)
+            or not _REVISION.fullmatch(description['resolved-ref'])):
+        raise BundleError(f'{name}: Git dependency requires a locked URL, subdirectory and full resolved commit')
+    ref = description['ref']
+    if re.fullmatch(r'[0-9a-fA-F]{40}', ref) and ref.lower() != description['resolved-ref']:
+        raise BundleError(f'{name}: explicit Git commit ref disagrees with resolved-ref')
+    subdirectory = description['path']
+    if not isinstance(subdirectory, str):
+        raise BundleError(f'{name}: invalid Git dependency subdirectory')
+    if subdirectory != '.':
+        am._safe_name(subdirectory)
+        if not _portable_package_file(subdirectory):
+            raise BundleError(f'{name}: Git dependency subdirectory is reserved')
+    return _https_base(description['url']), description['resolved-ref'], subdirectory
+
+
+def _check_package(directory: Path, name: str, version: str) -> None:
+    metadata = _yaml_mapping(directory / 'pubspec.yaml')
+    if metadata.get('name') != name or metadata.get('version', '0.0.0') != version:
+        raise BundleError(f'{name}: package metadata differs from the locked name and version {version}')
+
+
+@dataclass(frozen=True)
+class PrefetchedPackages:
+    hosted: dict[tuple[str, str, str, str], Path]
+    git: dict[tuple[str, str], Path]
+
+    def fetch_git(self, repository: VerifiedRepository, revision: str) -> None:
+        source = self.git.get((repository.url, revision))
+        if source is None:
+            raise BundleError(f'{repository.url}: Git commit {revision} was not prefetched')
+        repository.fetch(revision, local_transport=source)
+
+
+def prefetch_packages(work: Path, locks: tuple[bytes, ...], mirrors: dict[str, str]) -> PrefetchedPackages:
+    home = work / 'home'
+    home.mkdir(parents=True)
+    env = _git_environment(home)
+    inputs = PrefetchedPackages({}, {})
+    nested = work / 'submodules'
+    nested.mkdir()
+
+    def fetch_git(repository: VerifiedRepository, revision: str) -> None:
+        key = (repository.url, revision)
+        if key in inputs.git:
+            inputs.fetch_git(repository, revision)
+        else:
+            try:
+                repository.fetch(revision)
+            except (BundleError, OSError, subprocess.SubprocessError):
+                raise BundleError(f'{repository.url}: failed to fetch or verify Git commit {revision}') from None
+            inputs.git[key] = repository.directory
+
+    for index, data in enumerate(locks):
+        lock = work / f'{index}.lock'
+        lock.write_bytes(data)
+        for name, entry in _locked_packages(lock).items():
+            version = entry['version']
+            package = work / 'check'
+            if entry['source'] == 'hosted':
+                pin = _hosted_pin(name, entry, mirrors)
+                if pin in inputs.hosted:
+                    continue
+                archive = work / f'{len(inputs.hosted)}.tar.gz'
+                try:
+                    _fetch_hosted(*pin, archive)
+                except HTTPError as error:
+                    error.close()
+                    raise BundleError(f'{pin[2]}: {name} {version} download failed with HTTP {error.code}') from None
+                except (OSError, HTTPException) as error:
+                    raise BundleError(f'{pin[2]}: {name} {version} download failed ({type(error).__name__})') from None
+                _extract_hosted(archive, package)
+                inputs.hosted[pin] = archive
+            elif entry['source'] == 'git':
+                url, revision, path = _git_pin(name, entry['description'])
+                repository = VerifiedRepository(work / f'{index}-{name}.git', url, env)
+                fetch_git(repository, revision)
+                repository.export(revision, package, nested, include=_portable_package_file, subdirectory=path,
+                                  fetch_git=fetch_git)
+            else:
+                continue
+            _check_package(package, name, version)
+            shutil.rmtree(package)
+    return inputs
+
+
 def _seed_resolution(root: Path, group: str, install: Path, cache: Path, work: Path,
                      env: dict[str, str], mirrors: dict[str, str],
-                     source_members: Collection[str]) -> dict[str, PackageRoot]:
+                     source_members: Collection[str], packages: PrefetchedPackages | None = None) -> dict[str, PackageRoot]:
     def verified_source(package: Path) -> PackageRoot:
         if (package / 'pubspec.yaml').relative_to(install).as_posix() not in source_members:
             raise BundleError(f'{package}: package pubspec is outside the verified shipping source')
@@ -640,14 +744,16 @@ def _seed_resolution(root: Path, group: str, install: Path, cache: Path, work: P
         source, version, description = (entry['source'], entry['version'], entry['description'])
         installed = install / 'tool-packages' / group / name
         if source == 'hosted':
-            if (not isinstance(description, dict) or set(description) != {'name', 'url', 'sha256'}
-                    or description['name'] != name or not isinstance(description['sha256'], str)
-                    or not _SHA256.fullmatch(description['sha256'])):
-                raise BundleError(f'{name}: hosted dependency requires its locked name, URL, and archive SHA-256')
-            url = _https_base(description['url'])
+            pin = _hosted_pin(name, entry, mirrors)
+            url = description['url']
             archive = work / f'{name}.tar.gz'
             digest = description['sha256']
-            _fetch_hosted(name, version, mirrors.get(url, url), digest, archive)
+            if packages is None:
+                _fetch_hosted(*pin, archive)
+            else:
+                if pin not in packages.hosted:
+                    raise BundleError(f'{name}: locked hosted package was not prefetched')
+                _pinned_file(packages.hosted[pin], archive, digest, _MAX_FILE)
             package = cache / 'hosted' / _cache_host(url) / f'{name}-{version}'
             _extract_hosted(archive, package)
             archive.unlink()
@@ -656,19 +762,7 @@ def _seed_resolution(root: Path, group: str, install: Path, cache: Path, work: P
             sidecar.write_text(digest, encoding='ascii')
             expected[name] = PackageRoot(package, installed, copy=True)
         elif source == 'git':
-            if (not isinstance(description, dict) or set(description) != {'url', 'path', 'ref', 'resolved-ref'}
-                    or not isinstance(description['resolved-ref'], str)
-                    or not _REVISION.fullmatch(description['resolved-ref'])):
-                raise BundleError(f'{name}: Git dependency requires a locked URL, subdirectory and full resolved commit')
-            revision = description['resolved-ref']
-            url = _https_base(description['url'])
-            subdirectory = description['path']
-            if not isinstance(subdirectory, str):
-                raise BundleError(f'{name}: invalid Git dependency subdirectory')
-            if subdirectory != '.':
-                am._safe_name(subdirectory)
-                if not _portable_package_file(subdirectory):
-                    raise BundleError(f'{name}: Git dependency subdirectory is reserved')
+            url, revision, subdirectory = _git_pin(name, description)
             repo_name = urlsplit(url).path.rsplit('/', 1)[-1].removesuffix('.git')
             repo_name = re.sub(r'[^A-Za-z0-9._-]', '_', repo_name)[:50]
             if not repo_name:
@@ -677,10 +771,14 @@ def _seed_resolution(root: Path, group: str, install: Path, cache: Path, work: P
             if url not in repos:
                 repos[url] = VerifiedRepository(cache / 'git/cache' / f'{repo_name}-{url_hash}', url, env)
             repository = repos[url]
-            repository.fetch(revision)
+            if packages is None:
+                repository.fetch(revision)
+            else:
+                packages.fetch_git(repository, revision)
             checkout = cache / 'git' / f'{repo_name}-{revision}'
             package = checkout / subdirectory
-            repository.export(revision, package, nested, include=_portable_package_file, subdirectory=subdirectory)
+            repository.export(revision, package, nested, include=_portable_package_file, subdirectory=subdirectory,
+                              fetch_git=packages.fetch_git if packages else None)
             package_list = checkout / '.git/pub-packages'
             package_list.parent.mkdir(parents=True, exist_ok=True)
             prior = package_list.read_text().splitlines() if package_list.exists() else []
@@ -703,10 +801,7 @@ def _seed_resolution(root: Path, group: str, install: Path, cache: Path, work: P
             expected[name] = PackageRoot(package, package)
         else:
             raise BundleError(f'{name}: unsupported tool package source {source!r}')
-        pubspec = expected[name].resolved / 'pubspec.yaml'
-        package_metadata = _yaml_mapping(pubspec)
-        if package_metadata.get('name') != name or package_metadata.get('version', '0.0.0') != version:
-            raise BundleError(f'{name}: package metadata differs from the locked name and version {version}')
+        _check_package(expected[name].resolved, name, version)
     return expected
 
 
@@ -806,9 +901,10 @@ def _network_disabled() -> list[str]:
 
 
 def _resolve(root: Path, group: str, install: Path, dart: Path, work: Path,
-             env: dict[str, str], mirrors: dict[str, str], source_members: Collection[str]) -> None:
+             env: dict[str, str], mirrors: dict[str, str], source_members: Collection[str],
+             packages: PrefetchedPackages | None = None) -> None:
     cache = work / 'pub-cache'
-    expected = _seed_resolution(root, group, install, cache, work, env, mirrors, source_members)
+    expected = _seed_resolution(root, group, install, cache, work, env, mirrors, source_members, packages)
     pub_env = {**env, 'PUB_CACHE': str(cache), 'FLUTTER_ROOT': str(install / 'flutter'),
                'CI': 'true', 'DART_SUPPRESS_ANALYTICS': 'true', 'GIT_ALLOW_PROTOCOL': ''}
     lock = root / 'pubspec.lock'
@@ -909,7 +1005,7 @@ def _mirrors(values: list[list[str]]) -> dict[str, str]:
 def build_archives(selection: dict, description: dict, *, private: Path, payload: Path, sdk_host: str,
                    sdk_source: Path, sdk_sha256: str, flutter_pubspec_lock: Path,
                    flutter_pubspec_lock_sha256: str, mirrors: dict[str, str],
-                   local_workspace: Path | None = None) -> list[dict]:
+                   local_workspace: Path | None = None, packages: PrefetchedPackages | None = None) -> list[dict]:
     if sdk_host != _sdk_host() or sys.platform not in ('darwin', 'linux'):
         raise BundleError('the pinned SDK must match the macOS or Linux producer host')
     work = private / 'work'
@@ -926,8 +1022,8 @@ def build_archives(selection: dict, description: dict, *, private: Path, payload
     sdk_archive = work / 'sdk.zip'
     sdk_digest = _pinned_file(sdk_source, sdk_archive, sdk_sha256, _MAX_SDK)
     dart = _extract_sdk(sdk_archive, install, sdk_host)
-    _resolve(install, 'cli', install, dart, work / 'cli-resolution', env, mirrors, sources)
-    _resolve(flutter_tool, 'flutter', install, dart, work / 'flutter-resolution', env, mirrors, sources)
+    _resolve(install, 'cli', install, dart, work / 'cli-resolution', env, mirrors, sources, packages)
+    _resolve(flutter_tool, 'flutter', install, dart, work / 'flutter-resolution', env, mirrors, sources, packages)
     shutil.rmtree(work / 'cli-resolution')
     shutil.rmtree(work / 'flutter-resolution')
     install = install.rename(private / 'relocated install')

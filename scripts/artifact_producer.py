@@ -8,6 +8,7 @@ import base64
 from collections.abc import Callable
 from contextlib import contextmanager
 import hashlib
+from http.client import HTTPException
 import os
 from pathlib import Path
 import plistlib
@@ -18,6 +19,7 @@ import subprocess
 import struct
 import sys
 import tempfile
+import urllib.error
 import urllib.request
 from xml.etree.ElementTree import ParseError
 import zipfile
@@ -662,7 +664,14 @@ def _measure_official_archive(output: Path, base: str, route: str) -> tuple[str,
     maximum = 1024 * 1024 * 1024
     size = 0
     digest = hashlib.sha256()
-    with opener.open(request, timeout=60) as response, output.open('xb') as stream:
+    try:
+        response = opener.open(request, timeout=60)
+    except urllib.error.HTTPError as error:
+        error.close()
+        raise ProducerError(f'official archive GET {base}/{route} failed with HTTP {error.code}') from None
+    except (OSError, HTTPException) as error:
+        raise ProducerError(f'official archive GET {base}/{route} failed ({type(error).__name__})') from None
+    with response, output.open('xb') as stream:
         length = response.headers.get('Content-Length')
         if length is not None and (not length.isdecimal() or not 0 < int(length) <= maximum):
             raise ProducerError(f'{route}: official archive size is outside the supported bound')

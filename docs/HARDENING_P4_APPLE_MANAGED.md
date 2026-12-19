@@ -4,9 +4,15 @@ Use this scope to build a hardened macOS ARM64 release with the full-replacement
 
 ## Produce the transfer
 
-Freeze the workspace and fork commits after updating the Flutter `DEPS` and CLI Flutter pins. Prepare the synced build dependencies, including Xcode, Ninja, Cargo, OpenSSL, PyYAML and a fresh Dart `xcodebuild/ReleaseARM64` output. The engine's Dart and updater links must resolve to the frozen workspace checkouts. The producer fetches the frozen Git objects into fresh bare repositories, verifies the object graph, and checks the tracked bytes and modes before and after compilation.
+Freeze the workspace and fork commits after updating the Flutter `DEPS` and CLI Flutter pins. Prepare the synced build dependencies, including Xcode, Ninja, Cargo, OpenSSL and PyYAML. Leave Dart's `xcodebuild/ReleaseARM64` absent so the producer can create it. The engine's Dart and updater links must resolve to the frozen workspace checkouts. The producer fetches the frozen Git objects into fresh bare repositories, verifies the object graph, and checks the tracked bytes and modes before and after compilation.
 
 Select the operator's release pins, signed release delegations and delegated production catalog signer. Pin the signer's public key in the frozen Flutter source. Supply the locked Flutter tools dependencies and version metadata described in the managed installer guide. [Managed installer guide](HARDENING_MANAGED_INSTALL.md)
+
+Read `upstream_engine_revision` from the official Flutter commit on which the fork is based. For the fork with engine `44a553c3b3c7797c7f0f20961d46a8b17e06444c`, the verified common ancestor with `flutter-official/stable` is Flutter 3.47.8. Run the following from the workspace with that history available. The result must be `cf636b1dfb818dd6a3ff16e390e93b1a036969c8`. Recheck the base when updating Flutter.
+
+```sh
+upstream_engine_revision=$(git -C flutter show 737ba8f885dc774b53b442759999a312c9461e4e:bin/internal/engine.version)
+```
 
 For this validation, keep the frozen sources, build outputs, transfer staging, caches and logs on TonyCL6APFS. Set `external_tmp` to an existing writable absolute directory on that storage before running the producer. Confirm the image file's host location if the directory is inside a mounted image. The private transfer parent must be outside the frozen workspace and backed by the same external storage. [Storage correction](HARDENING_STORAGE_CORRECTION_20261204.md)
 
@@ -30,6 +36,10 @@ The scope and producer record use contract v2. They bind the native `darwin-arm6
 The required custom route is `flutter_infra_release/flutter/$engine/darwin-arm64-release/shorebird-interpreter-full.zip`, with host and platform `darwin-arm64`. It contains the single-slice `FlutterMacOS.xcframework`, the regular versioned engine library, and runnable `gen_snapshot_arm64` and `analyze_snapshot_arm64` programs. The producer measures the actual release `args.gn`, validates the Mach-O architecture and framework links, and hashes the archive and member index. The PRODUCT platform dill comes from the same release output. The signed SDK archive supplies `dartaotruntime`, `dart2bytecode` and the frontend server snapshot.
 
 The producer transfers `sky_engine.zip` and `flutter_gpu.zip` from the selected upstream revision and pins them in the signed catalog. It also transfers the official Material Fonts archive using the route from the frozen Flutter commit's `bin/internal/material_fonts.version`. The independent scope binds the producer record, which pins the fonts route, digest and size.
+
+Before compiling Dart, the producer downloads and measures those three archives, verifies the hosted and Git packages in both tool locks, and fetches the locked Cargo dependencies for Apple Silicon. The freshly built Dart SDK resolves both locks offline before the producer compiles the patch tool or either engine. The producer rechecks the private copies of the official and tool inputs when assembling the transfer.
+
+If an official GET fails, check the reported origin, upstream revision and archive path against the matching Flutter release. A failed run discards its private staging directory. Keep any previous native output separate and start the next run with fresh build paths.
 
 ### Select a macOS build SDK
 
