@@ -1,25 +1,31 @@
 # Repository Inventory
 
-Last verified: 2026-11-01.
+The December 20, 2026 source snapshot includes Shorebird CLI 1.6.159 from
+[upstream main](https://github.com/shorebirdtech/shorebird/commit/9cbfa1ae9c5ba84e71bee26a82d2c6215d23f7af).
+CI checks that this commit is an ancestor of the pinned CLI fork. The merge
+keeps the workspace Flutter, Dart and updater revisions. The CLI and Flutter
+pin the custom engine `44a553c3b3c7797c7f0f20961d46a8b17e06444c`.
+Producers use the [official Flutter 3.47.8 engine](HARDENING_P4_APPLE_MANAGED.md)
+`cf636b1dfb818dd6a3ff16e390e93b1a036969c8` for unchanged artifacts.
 
-The October update includes Shorebird upstream main `5f04c3ac` (version
-`1.6.134`, ahead of the latest upstream `v1.6.133` tag), Shorebird Flutter
-`88353151`, and official Flutter stable `737ba8f8`. CI verifies upstream
-Shorebird commit ancestry directly so unreleased upstream source can be built.
-The artifact mirror uses official Flutter engine `cf636b1d` for unchanged
-artifacts; the custom engine artifacts use a unique toolchain identity to prevent stale
-compiler/runtime cache reuse.
+The [self-hosted server](../shorebird-server/docs/UPSTREAM_COMPATIBILITY.md)
+has no billing provider or store feed. Percentage rollouts and platform
+linking require protocol 1. Protocol 3 retains signed update authority.
+The [server self-updater](../shorebird-server/docs/SELF_UPDATE.md) uses
+a dedicated public key pinned into the executable. Tests with disposable
+development keys verified tamper rejection, administrator-authorized rollback
+and watchdog rollback. Production signing and release are separate steps.
 
 ## Active Top-Level Repositories
 
 | Path | Remote URL | Branch | Pinned commit |
 | --- | --- | --- | --- |
-| `dart-sdk` | `https://github.com/tony-cloud/dart-sdk.git` | `tonycloud/dev` | `ec6287baef0def9b34f66af7fa48931fff7b152f` |
+| `dart-sdk` | `https://github.com/tony-cloud/dart-sdk.git` | `tonycloud/dev` | `b92ddc2879809ef39957e0427f355391098bd4e1` |
 | `depot_tools` | `https://chromium.googlesource.com/chromium/tools/depot_tools.git` | `main` | `e154c8eda5e63cbe85a765ae9d06e2b7af05139e` |
-| `flutter` | `https://github.com/tony-cloud/flutter.git` | `tonycloud/dev` | `8045bf964e0b8379ccefbf62a431d195c22a6852` |
-| `shorebird` | `https://github.com/tony-cloud/shorebird.git` | `main` | `bf55d3cfecb80ba0d235853d6e442697b16dfa53` |
-| `shorebird-server` | `https://github.com/tony-cloud/shorebird-server.git` | `main` | `8cc3148fdcb489b20faa0a544d7a6690b6536da9` |
-| `updater` | `https://github.com/tony-cloud/shorebird-updater.git` | `main` | `bb4224303d18baaacd1c2316e24336813517142d` |
+| `flutter` | `https://github.com/tony-cloud/flutter.git` | `tonycloud/dev` | `458e58b67e3742f0d627b57b05dedad1488fce47` |
+| `shorebird` | `https://github.com/tony-cloud/shorebird.git` | `main` | `392def6b763c75e5fa2778e9192a4fc94cc97ff7` |
+| `shorebird-server` | `https://github.com/tony-cloud/shorebird-server.git` | `main` | `eda217971098a3c7328dc5d897e53c412a865c86` |
+| `updater` | `https://github.com/tony-cloud/shorebird-updater.git` | `main` | `3c748a8d6b61c851577426a60b90e85004446c8e` |
 
 ## Submodule Policy
 
@@ -83,9 +89,9 @@ file.
 | `dart-sdk/third_party/WebCore` | `https://dart.googlesource.com/webcore.git` |
 | `dart-sdk/third_party/zlib` | `https://chromium.googlesource.com/chromium/src/third_party/zlib.git` |
 
-## Public interpreter toolchain identity
+## Historical public interpreter toolchain identity
 
-The engine artifact key is `8b48ad134fce16464d35f6ec7bd776f8297d0cd7`.
+The November snapshot used engine artifact key `8b48ad134fce16464d35f6ec7bd776f8297d0cd7`.
 It is SHA-1 of UTF-8 lines (including the final newline):
 
 ```text

@@ -16,7 +16,7 @@ New-Item -ItemType Directory -Force $RunnerTemp, (Join-Path $Root 'logs') | Out-
 # localized MSBuild/link banners never differ from the hosted runners. No PYTHONUTF8:
 # build scripts must decode child output in the console code page, as on the runners.
 $workflowEnv = @{
-  COPYFILE_DISABLE = '1'; SHOREBIRD_UPSTREAM_REVISION = '5f04c3ace43b02d0fec7c19b99c88a85989c704f'
+  COPYFILE_DISABLE = '1'; SHOREBIRD_UPSTREAM_REVISION = '9cbfa1ae9c5ba84e71bee26a82d2c6215d23f7af'
   DART_SDK_CHANNEL = 'stable'; GO_VERSION = '1.26.10'; JAVA_VERSION = '17'; DEPOT_TOOLS_UPDATE = '0'
   BASE_FLUTTER_ENGINE_REVISION = 'cf636b1dfb818dd6a3ff16e390e93b1a036969c8'
   SDK_MIN_FREE_DISK_GB = '8'; ENGINE_MIN_FREE_DISK_GB = '8'
