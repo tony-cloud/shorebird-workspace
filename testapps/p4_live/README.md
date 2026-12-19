@@ -6,10 +6,13 @@ The lifecycle driver generates an Android project with the selected managed Flut
 
 ## Prepare the producer
 
-Create a private directory outside a checkout and prepare a disposable release root, build-manifest delegate and catalog delegate.
+Choose a private directory on the external volume outside a checkout. Use a filesystem that enforces ownership and mode 0700. Redirect the launching Python process's temporary files there and prepare a disposable release root, build-manifest delegate and catalog delegate.
 
 ```sh
-python3 scripts/p4_lifecycle.py --prepare-trust /private/tmp/p4-operator
+P4_DIR=/Volumes/P4AppleProducer/p4
+mkdir -m 700 "$P4_DIR" "$P4_DIR/tmp"
+export TMPDIR="$P4_DIR/tmp" TMP="$P4_DIR/tmp" TEMP="$P4_DIR/tmp"
+python3 -B scripts/p4_lifecycle.py --prepare-trust "$P4_DIR/p4-operator"
 ```
 
 Use the public pin and floor from `p4-producer-pins.json` for the production-policy engine and producer build. The private directory also contains the matching `p4-root.json`, `p4-release-trust.json` and role-separated signer inputs. Keep this directory separate from real deployment keys. Assemble the signed P2 transfer store and independently provisioned selection and catalog signer policy. Install it using [the managed offline installer](../../docs/HARDENING_MANAGED_INSTALL.md), with the actual artifact cache writer and caller-specific Gradle state.
@@ -27,12 +30,12 @@ The driver closes the temporary origin after warming. It verifies the custom pat
 Use a new short work directory with mode 0700 and a fresh output path. Repeat with `--database postgres --postgres-bin /path/to/postgresql/bin` and fresh paths to collect the PostgreSQL row. The latter starts a disposable loopback database with a private socket and SCRAM credentials.
 
 ```sh
-python3 scripts/p4_lifecycle.py \
-  --work-dir /private/tmp/p4-sqlite \
+python3 -B scripts/p4_lifecycle.py \
+  --work-dir "$P4_DIR/p4-sqlite" \
   --database sqlite \
   --runtime native-aot \
-  --output /private/tmp/p4-sqlite-receipt.json \
-  --trust-dir /private/tmp/p4-operator \
+  --output "$P4_DIR/p4-sqlite-receipt.json" \
+  --trust-dir "$P4_DIR/p4-operator" \
   --managed-install /path/to/protected/installs/TOOLCHAIN/darwin-arm64 \
   --selection /path/to/independent/selection.json \
   --signer-trust /path/to/independent/shorebird_artifact_trust.json \
@@ -43,6 +46,8 @@ python3 scripts/p4_lifecycle.py \
   --gradle-bin /path/to/gradle/bin/gradle \
   --java-home /path/to/jdk
 ```
+
+Android subprocesses use `home/`, `home/.android/`, `tmp/` and `gradle-home/` under the work directory. The driver sets JVM `user.home` and `java.io.tmpdir` before warming dependencies. The managed artifact cache still uses the installer's authorized writer.
 
 The Android image defaults to `system-images;android-34;google_apis;arm64-v8a`. Use `--android-image` for another installed ARM64 image. Use `--preflight-only` to verify the production closure and prepare its signed build dependencies before running the lifecycle. The bounded offline step uses the actual host clock and `--offline-window` seconds. Each run uses temporary role keys, a disposable APK signing identity and the hash-checked [TLS fixture corpus](../../testdata/first-party-tls/README.md). The app reaches the literal signed loopback HTTPS origin over an emulator-scoped `adb reverse` route. The recorder verifies Go's TLS listener using the fixture CA. Its faults exercise response rejection, unavailable download and a pause between challenge signing and Go redemption. An authority-ordering case holds the former independently signed authority at the standalone authority endpoint until a genuine newer revocation arrives in a check with missing or forged selection content. Normal policy and grant transactions run in the Go service.
 

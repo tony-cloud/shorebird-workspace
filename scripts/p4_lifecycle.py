@@ -16,6 +16,7 @@ import os
 from pathlib import Path
 import re
 import secrets
+import shlex
 import shutil
 import signal
 import socket
@@ -697,8 +698,6 @@ class Android:
         self.emulator = self.sdk / 'emulator/emulator'
         self.avdmanager = self.sdk / 'cmdline-tools/latest/bin/avdmanager'
         self.tools = self.sdk / 'build-tools' / run.args.android_build_tools
-        self.android_home = run.work / 'android-home'
-        self.android_home_created = False
         self.adb_port = tcp_port()
         self.adb_spec = f'tcp:{self.adb_port}'
         self.adb_process = None
@@ -719,13 +718,10 @@ class Android:
     def open(self):
         for tool in (self.adb, self.emulator, self.avdmanager, self.tools / 'apksigner', self.tools / 'zipalign'):
             require(tool.is_file(), 'Android SDK executables are incomplete')
-        self.android_home.mkdir(mode=0o700)
-        self.android_home_created = True
         self.run.env.update(ADB_SERVER_SOCKET=self.adb_spec, ADB_MDNS_AUTO_CONNECT='0',
                             ADB_LOCAL_TRANSPORT_MAX_PORT='0',
                             ANDROID_SDK_ROOT=str(self.sdk),
-                            ANDROID_HOME=str(self.sdk), ANDROID_AVD_HOME=str(self.run.work / 'avds'),
-                            ANDROID_USER_HOME=str(self.android_home))
+                            ANDROID_HOME=str(self.sdk), ANDROID_AVD_HOME=str(self.run.work / 'avds'))
         (self.run.work / 'avds').mkdir(mode=0o700)
         self.run.command('create-avd', [self.avdmanager, 'create', 'avd', '-n', self.avd, '-k',
                                         self.run.args.android_image], input=b'no\n')
@@ -797,10 +793,6 @@ class Android:
     def confirm_adb_stopped(self):
         if self.adb_process is not None:
             require(not self.listener_report(), 'Private ADB port still has a listener after shutdown')
-
-    def remove_android_home(self):
-        if self.android_home_created:
-            shutil.rmtree(self.android_home)
 
     def install(self, apk, initial=False):
         args = ['install', str(apk)] if initial else ['install', '-r', str(apk)]
@@ -956,6 +948,19 @@ class Lifecycle:
             path = work / relative
             path.mkdir(mode=0o700)
             self.env[name] = str(path)
+        self.android_home = None
+        if args.runtime == 'native-aot':
+            home = work / 'home'
+            home.mkdir(mode=0o700)
+            # Older SDK tools and ADB look under HOME even with ANDROID_USER_HOME set.
+            self.android_home = home / '.android'
+            self.android_home.mkdir(mode=0o700)
+            tmp = self.env['TMPDIR']
+            # JVMs launched by Gradle also need explicit properties. HotSpot's
+            # shared performance counters can otherwise write to the system temp directory.
+            options = shlex.join([f'-Duser.home={home}', f'-Djava.io.tmpdir={tmp}', '-XX:-UsePerfData'])
+            self.env.update(HOME=str(home), ANDROID_USER_HOME=str(self.android_home),
+                            TMP=tmp, TEMP=tmp, JAVA_TOOL_OPTIONS=options)
         if args.java_home:
             self.env['JAVA_HOME'] = str(args.java_home.resolve())
             self.env['PATH'] = self.env.get('PATH', '') + os.pathsep + str(args.java_home / 'bin')
@@ -2261,7 +2266,8 @@ dependencies:
                        for child in reversed(self.processes))
         if self.android:
             actions.append(('confirm-private-adb-stopped', self.android.confirm_adb_stopped))
-            actions.append(('remove-private-android-home', self.android.remove_android_home))
+        if self.android_home:
+            actions.append(('remove-private-android-home', lambda: shutil.rmtree(self.android_home)))
         if self.proxy:
             if self.proxy_thread and self.proxy_thread.is_alive():
                 actions.append(('stop-fixture-tls-recorder', self.proxy.shutdown))

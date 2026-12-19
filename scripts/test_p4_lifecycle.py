@@ -3,7 +3,9 @@
 
 from contextlib import contextmanager
 import json
+import os
 from pathlib import Path
+import shlex
 import tempfile
 from types import SimpleNamespace
 import unittest
@@ -16,6 +18,39 @@ import selection_v3 as wire
 
 
 class LifecycleTests(unittest.TestCase):
+    def test_android_children_use_private_home_and_temp_before_sdk_startup(self):
+        with tempfile.TemporaryDirectory(prefix="p4 user's work ") as root:
+            work = live.fresh_dir(Path(root))
+            args = live.parser().parse_args(['--runtime', 'native-aot', '--database', 'sqlite'])
+            with mock_patch.dict(os.environ, HOME='/unused', JAVA_TOOL_OPTIONS='-Duser.home=/unused',
+                                 GRADLE_USER_HOME='/unused', _JAVA_OPTIONS='-Djava.io.tmpdir=/unused'):
+                run = live.Lifecycle(args, work)
+            probe = ('import json, os, pathlib, tempfile; '
+                     'print(json.dumps([str(pathlib.Path.home()), tempfile.gettempdir(), dict(os.environ)]))')
+            home, tmp, env = json.loads(run.command('probe', [live.PYTHON, '-I', '-B', '-c', probe], capture=True))
+            self.assertEqual(home, str(work / 'home'))
+            self.assertEqual(tmp, str(work / 'tmp'))
+            for key in ('TMPDIR', 'TMP', 'TEMP'):
+                self.assertEqual(env[key], tmp)
+            self.assertEqual(env['ANDROID_USER_HOME'], str(work / 'home/.android'))
+            self.assertEqual(env['GRADLE_USER_HOME'], str(work / 'gradle-home'))
+            for key in ('HOME', 'ANDROID_USER_HOME', 'GRADLE_USER_HOME', 'TMPDIR'):
+                self.assertEqual(Path(env[key]).stat().st_mode & 0o777, 0o700)
+            self.assertEqual(env['PATH'], os.environ['PATH'])
+            self.assertNotIn('_JAVA_OPTIONS', env)
+            self.assertEqual(shlex.split(env['JAVA_TOOL_OPTIONS']),
+                             [f'-Duser.home={home}', f'-Djava.io.tmpdir={tmp}', '-XX:-UsePerfData'])
+            run.cleanup()
+            self.assertFalse(Path(env['ANDROID_USER_HOME']).exists())
+
+    def test_interpreter_defers_home_to_apple_login_preflight(self):
+        with tempfile.TemporaryDirectory() as root:
+            args = live.parser().parse_args(['--runtime', 'interpreter', '--database', 'sqlite'])
+            run = live.Lifecycle(args, Path(root))
+            for key in ('HOME', 'ANDROID_USER_HOME', 'JAVA_TOOL_OPTIONS'):
+                self.assertNotIn(key, run.env)
+            self.assertFalse((Path(root) / 'home').exists())
+
     def test_frozen_tls_inputs_are_verified_and_copied_privately(self):
         with tempfile.TemporaryDirectory() as root:
             paths = live.fixture_tls(Path(root))
