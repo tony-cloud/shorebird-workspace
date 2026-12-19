@@ -245,12 +245,12 @@ class LocalBuild(Build):
         self.sdk_output = self.dart / 'xcodebuild/ReleaseARM64'
         self.apple_build_inputs = apple_build_inputs
 
-    def _check_apple_args(self, output: Path, *, mac_engine: bool = False, dart: bool = False) -> None:
+    def _check_apple_args(self, output: Path, *, engine_target: str | None = None, dart: bool = False) -> None:
         if self.apple_build_inputs is None:
             return
         args_path = output / 'args.gn'
         fields = producer.ht.parse_args_gn(args_path.read_text(encoding='utf-8'))
-        if mac_engine and 'metal_toolchain' in self.apple_build_inputs:
+        if engine_target == 'mac' and 'metal_toolchain' in self.apple_build_inputs:
             for name, path in _metal_gn_paths(self.apple_build_inputs).items():
                 if fields.get(name) != producer.ht._gn_value(path):
                     raise producer.ProducerError(f'{args_path}: {name} must select {path}')
@@ -258,7 +258,7 @@ class LocalBuild(Build):
             for name in (METAL_GN_ARG, METAL_SDK_GN_ARG):
                 if name in fields:
                     raise producer.ProducerError(f'{args_path}: unexpected {name}')
-        if 'macos_sdk' not in self.apple_build_inputs or not (mac_engine or dart):
+        if 'macos_sdk' not in self.apple_build_inputs or not (engine_target in ('mac', 'android') or dart):
             return
         sdk = self.apple_build_inputs['macos_sdk']['path']
         if fields.get('mac_sdk_path') != producer.ht._gn_value(sdk):
@@ -283,8 +283,8 @@ class LocalBuild(Build):
         if _read_apple_build_inputs(self.options) != self.apple_build_inputs:
             raise producer.ProducerError('the Apple build inputs changed during the local P4 build')
         self._check_apple_args(self.sdk_output, dart=True)
-        for output, mac_engine in self.engine_outputs.items():
-            self._check_apple_args(output, mac_engine=mac_engine)
+        for output, engine_target in self.engine_outputs.items():
+            self._check_apple_args(output, engine_target=engine_target)
 
     def configure_sdk(self, options: list[str]) -> None:
         if self.apple_build_inputs and 'macos_sdk' in self.apple_build_inputs:
@@ -309,16 +309,16 @@ class LocalBuild(Build):
         path = self.engine / 'out' / target
         if path.exists() or path.is_symlink():
             raise producer.ProducerError(f'expected a fresh GN output at {path}')
-        mac_engine = '--mac' in options
-        self.engine_outputs[path] = mac_engine
-        if mac_engine and self.apple_build_inputs:
+        engine_target = 'mac' if '--mac' in options else 'android' if '--android' in options else None
+        self.engine_outputs[path] = engine_target
+        if engine_target and self.apple_build_inputs:
             if 'macos_sdk' in self.apple_build_inputs:
                 options = (*options, '--mac-sdk-path=' + self.apple_build_inputs['macos_sdk']['path'])
-            if 'metal_toolchain' in self.apple_build_inputs:
+            if engine_target == 'mac' and 'metal_toolchain' in self.apple_build_inputs:
                 fragment = producer.ht.gn_fragment(_metal_gn_paths(self.apple_build_inputs))
                 options = (*options, '--gn-args=' + fragment)
         output = super().configure_engine(target, mode, options, interpreter=interpreter, ios=ios)
-        self._check_apple_args(output, mac_engine=mac_engine)
+        self._check_apple_args(output, engine_target=engine_target)
         return output
 
     def check_source_inputs(self):
@@ -653,7 +653,7 @@ def main(argv=None):
     parser.add_argument('--release-trust', required=True, type=Path)
     parser.add_argument('--signing-key', required=True, type=Path)
     parser.add_argument('--pub-mirror', action='append', nargs=2, default=[], metavar=('REPOSITORY', 'MIRROR'))
-    parser.add_argument('--mac-sdk-path', type=Path, help='Absolute path to an installed SDK for the Darwin builds')
+    parser.add_argument('--mac-sdk-path', type=Path, help='Absolute path to the macOS SDK for Darwin builds and Android host tools')
     parser.add_argument('--metal-toolchain-path', type=Path, help='Absolute path to an external Apple Metal.xctoolchain')
     parser.add_argument('--metal-toolchain-sha256', help='Independently pinned SHA-256 of the full Metal toolchain manifest')
     parser.add_argument('--output', required=True, type=Path)

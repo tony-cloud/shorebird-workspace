@@ -4,15 +4,27 @@ P4 remains open. Neither platform has completed the live release, patch and upda
 
 Keep all new work, including caches, logs and temporary files, on TonyCL6APFS-backed storage. Verify the backing images before using paths under `/Volumes/P4AppleProducer` or `/Volumes/P4Android`.
 
-## Frozen inputs
+## Workspace and frozen inputs
 
-Workspace `1fac01f` pins Shorebird CLI `392def6b`, which merges upstream 1.6.159 at `9cbfa1ae`. The frozen server input is `0b717c26`, with [signed self-updates and rollback safeguards](../shorebird-server/docs/SELF_UPDATE.md). Later server revision `c05dfe8` adds revocable sessions and organization-scoped service keys. Keep its binaries and evidence separate from these runs. Check the [repository pins](REPOSITORIES.md) before freezing new inputs.
+The [current inventory](REPOSITORIES.md) pins server `abb280a`, Shorebird CLI `6de89264` and Flutter `02c49b38ac0`. Workspace revision `4fa7ba9` added early checks for Flutter archive layouts and dependency locks. All 25 focused preflight cases passed.
+
+Both isolated producers and the macOS guest still use server `0b717c26`. Keep their binaries and evidence separate from the following server checks.
+
+## Server validation
+
+Server `c05dfe8` added revocable sessions and organization-scoped service keys. Revision `e78ff3e` checks app ownership during writes and concurrent transfers. Revision `abb280a` exchanges verified GitHub Actions tokens for short-lived service access. At that revision, 193 tests passed across SQLite and PostgreSQL 15, including simulated GitHub requests.
+
+The native macOS ARM64 [server self-update](../shorebird-server/docs/SELF_UPDATE.md) smoke run used development signatures with migrations 016 and 017. It rejected tampering with HTTP 422 and verified rollback, watchdog quarantine and a healthy update. Evidence is in `build/self-update-abb280a.BuaMME9M`. The app updater lifecycle remains open.
 
 ## macOS producer
 
-The frozen macOS producer uses workspace `69d5b0f`, Flutter `d39860bd` and CLI `c33c01b4`. These are isolated development pins. Use official Flutter 3.47.8 engine revision `cf636b1dfb818dd6a3ff16e390e93b1a036969c8` for unchanged upstream artifacts. The producer builds the custom engine `44a553c3b3c7797c7f0f20961d46a8b17e06444c` separately with the [external Metal toolchain](HARDENING_P4_APPLE_MANAGED.md#select-an-external-metal-toolchain).
+The first frozen producer at `69d5b0f` completed the native builds but rejected the official Flutter license notices during installation. It discarded staging and produced no transfer.
 
-Use the corrected environment in `build/p4-preflight-8b24fea/producer-env-next.sh`. Check the existing run at `/Volumes/P4AppleProducer/producer/run-392def6b` before restarting anything. Dart, lockfile and patch tool checks passed locally. The engine build was still in progress at this checkpoint.
+The rerun used `build/p4-apple-source-69d5b0f-r2` at `5e02fbabed1592d85a08d5019261ef384efcee25`. It applied only the notice handling fix from `89ddc8e` over `69d5b0f`, retaining development Flutter `d39860bd` and CLI `c33c01b4`.
+
+The production profile produced a 355 MiB transfer signed with local development keys at `/Volumes/P4AppleProducer/producer/run-69d5b0f-r2/transfer`. All 11 payloads passed verification. The toolchain ID is `c274b44686f313300e4cb6f80327c034dbb144cdca794684f88151320d199975`.
+
+Use official Flutter 3.47.8 engine revision `cf636b1dfb818dd6a3ff16e390e93b1a036969c8` for unchanged upstream artifacts. The producer builds the custom engine `44a553c3b3c7797c7f0f20961d46a8b17e06444c` separately with the [external Metal toolchain](HARDENING_P4_APPLE_MANAGED.md#select-an-external-metal-toolchain). The corrected environment is in `build/p4-preflight-8b24fea/producer-env-next.sh`.
 
 ## macOS guest
 
@@ -22,13 +34,17 @@ Xcode 27 is installed. Command-line Git in the guest still requires Xcode licens
 
 The guest has the server and app sources at `/opt/p4/src/server` and `/opt/p4/src/dalimaster`. Use `/opt/p4/work/v/bin/python` for the fixture and `/opt/homebrew/opt/postgresql@15/bin` for PostgreSQL. The CocoaPods Ruby API reported version 1.16.2.
 
-Once the producer supplies a signed transfer, verify guest boot Data and complete the [managed installation](HARDENING_P4_APPLE_MANAGED.md). Enroll the foreground build account by UID. Follow the [host signing procedure](HARDENING_P4_EXTERNAL_SIGNING.md) and [DaliMaster runtime guide](HARDENING_P4_DALIMASTER_SIGNING.md) for the macOS ARM64 interpreter runs. Include Keychain enrollment and reopen.
+Four boot Data tests passed in the guest using the user-owned copy at `/opt/p4/work/gi89`. Never run that copy with elevated privileges.
+
+All 29 files matched on readback from the clone under `/opt/p4/work/r2/{store,provision,source.tar}`. The temporary SFTP service has stopped. The root operator still needs to verify the inputs and complete the [managed installation](HARDENING_P4_APPLE_MANAGED.md). Enroll the foreground build account by UID. Follow the [host signing procedure](HARDENING_P4_EXTERNAL_SIGNING.md) and [DaliMaster runtime guide](HARDENING_P4_DALIMASTER_SIGNING.md) for the macOS ARM64 interpreter runs. Include Keychain enrollment and reopen.
 
 ## Android producer
 
 The private Android image is `build/p4-android-readiness/P4Android.sparseimage`. Use `/Volumes/P4Android/operator-env.zsh` after verifying the mount. The frozen tree at `build/p4-android-source-1fac01f` uses workspace `663320a2` based on `1fac01f`, Flutter `beeaa1a2` and CLI `c4313e79`. Android uses its own signing authority. Keep its trust inputs separate from the Apple producer's.
 
-Check `/Volumes/P4Android/job/producer2.log` before starting another writer. The intended transfer destination is `/Volumes/P4Android/job/transfer`. Verify that the producer completed and the signed transfer is valid before starting the Android ARM64 native-AOT runs.
+The frozen run failed on macOS SDK 27 TAPI stubs while linking the host `flatc` tool. It produced no transfer. See `/Volumes/P4Android/job/producer2.log`.
+
+The corrected GN configuration pins macOS SDK 14 for host tools during cross-compilation. All 29 tests passed, all 9,959 Android target compile commands stayed unchanged, and the ARM64 host `flatc` build passed. Freeze fresh inputs with the fix and run the full producer before starting the Android ARM64 native-AOT runs.
 
 ## Live evidence
 

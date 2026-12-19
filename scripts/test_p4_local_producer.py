@@ -228,7 +228,7 @@ class AppleBuildInputsTest(unittest.TestCase):
             build.configure_sdk(options)
             run.assert_called_once_with([sys.executable, 'tools/gn.py', *options], build.dart)
 
-    def test_only_macos_engine_configurations_use_explicit_sdk_and_metal(self):
+    def test_macos_and_android_use_explicit_host_sdk_but_only_macos_uses_metal(self):
         build = self.new_build()
         metal = self.root / 'Metal.xctoolchain'
         shader_sdk = self.platform / 'Developer/SDKs/MacOSX.sdk'
@@ -245,25 +245,46 @@ class AppleBuildInputsTest(unittest.TestCase):
             metal_arg = (f'--gn-args=shorebird_metal_toolchain_path="{metal}" '
                          f'shorebird_metal_shader_sdk_path="{shader_sdk}"')
             output = build.engine / 'out' / command[2].split('=', 1)[1]
-            self.assertNotIn('mac_sdk_path', command[-1])
-            if '--android' in command:
-                self.assertNotIn(sdk_arg, command)
-                self.assertFalse(any('shorebird_metal_' in arg for arg in command))
-                self.write_gn(output, 'target_os = "android"', 'mac_sdk_path = "/default.sdk"')
-                return
+            self.assertFalse(any('mac_sdk_path' in arg for arg in command))
             self.assertEqual(command.count(sdk_arg), 1)
-            self.assertEqual(command.count(metal_arg), 1)
-            self.write_gn(output, f'mac_sdk_path = "{self.sdk}"', f'shorebird_metal_toolchain_path = "{metal}"',
-                          f'shorebird_metal_shader_sdk_path = "{shader_sdk}"', f'mac_platform_path = "{platform_link}"',
-                          f'mac_host_toolchain_path = "{toolchain_link}"',
-                          f'swift_toolchain_path = "{toolchain_link}"')
+            fields = (f'mac_sdk_path = "{self.sdk}"', f'mac_platform_path = "{platform_link}"',
+                      f'mac_host_toolchain_path = "{toolchain_link}"', f'swift_toolchain_path = "{toolchain_link}"')
+            if '--android' in command:
+                self.assertFalse(any('shorebird_metal_' in arg for arg in command))
+                self.write_gn(output, 'target_os = "android"', *fields)
+            else:
+                self.assertEqual(command.count(metal_arg), 1)
+                self.write_gn(output, *fields, f'shorebird_metal_toolchain_path = "{metal}"',
+                              f'shorebird_metal_shader_sdk_path = "{shader_sdk}"')
 
         with mock.patch.object(build_inputs, 'run', side_effect=run) as gn:
             for label, mode in (('host', 'debug'), ('font', 'release')):
                 self.assertEqual(build.configure_engine(label, mode, ('--mac', '--mac-cpu=arm64'), interpreter=True),
                                  build.engine / 'out' / f'p4_test_{label}')
-            build.configure_engine('android_arm64', 'release', ('--android', '--android-cpu=arm64'), interpreter=False)
-            self.assertEqual(gn.call_count, 3)
+            for arch in ('arm', 'arm64', 'x64'):
+                build.configure_engine('android_' + arch, 'release', ('--android', '--android-cpu=' + arch),
+                                       interpreter=False)
+            self.assertEqual(gn.call_count, 5)
+
+    def test_android_host_sdk_is_checked_at_generation_and_before_publication(self):
+        build = self.new_build()
+        self.write_gn(build.sdk_output, f'mac_sdk_path = "{self.sdk}"', 'mac_enable_relative_sdk_path = false')
+        output = build.engine / 'out/p4_test_android_arm64'
+        options = ('--android', '--android-cpu=arm64')
+        with mock.patch.object(build_inputs, 'run', side_effect=lambda *_: self.write_gn(output, 'target_os = "android"')):
+            with self.assertRaisesRegex(ProducerError, 'mac_sdk_path'):
+                build.configure_engine('android_arm64', 'release', options, interpreter=False)
+
+        fields = (f'mac_sdk_path = "{self.sdk}"', f'mac_platform_path = "{self.platform}"',
+                  f'mac_host_toolchain_path = "{self.toolchain}"', f'swift_toolchain_path = "{self.toolchain}"')
+        with mock.patch.object(local_producer, '_xcode_identity', return_value=self.xcode):
+            self.write_gn(output, 'target_os = "android"', *fields)
+            build.check_apple_build_inputs()
+            for missing in fields:
+                name = missing.split()[0]
+                with self.subTest(missing=name), self.assertRaisesRegex(ProducerError, name):
+                    self.write_gn(output, 'target_os = "android"', *(field for field in fields if field != missing))
+                    build.check_apple_build_inputs()
 
     def test_gn_rejects_missing_wrong_duplicate_or_cross_target_metal(self):
         build = self.new_build()
@@ -283,9 +304,9 @@ class AppleBuildInputsTest(unittest.TestCase):
             with self.subTest(fields=fields):
                 self.write_gn(output, *fields)
                 with self.assertRaisesRegex(error_type, 'shorebird_metal_(toolchain|shader_sdk)_path'):
-                    build._check_apple_args(output, mac_engine=True)
+                    build._check_apple_args(output, engine_target='mac')
         self.write_gn(output, metal_field, sdk_field)
-        build._check_apple_args(output, mac_engine=True)
+        build._check_apple_args(output, engine_target='mac')
         for dart in (True, False):
             for field in (metal_field, sdk_field):
                 self.write_gn(output, field)
@@ -314,7 +335,7 @@ class AppleBuildInputsTest(unittest.TestCase):
                     build._check_apple_args(build.sdk_output, dart=True)
         self.write_gn(build.sdk_output, sdk_field, f'mac_platform_path = "{self.developer}"')
         with self.assertRaisesRegex(ProducerError, 'mac_platform_path must resolve to active Xcode'):
-            build._check_apple_args(build.sdk_output, mac_engine=True)
+            build._check_apple_args(build.sdk_output, engine_target='mac')
 
     def test_gn_requires_the_active_xcode_swift_toolchain(self):
         build = self.new_build()
@@ -324,7 +345,7 @@ class AppleBuildInputsTest(unittest.TestCase):
             with self.subTest(swift_fields=swift_fields):
                 self.write_gn(build.sdk_output, *fields, *swift_fields)
                 with self.assertRaisesRegex(ProducerError, 'swift_toolchain_path must resolve to active Xcode'):
-                    build._check_apple_args(build.sdk_output, mac_engine=True)
+                    build._check_apple_args(build.sdk_output, engine_target='mac')
 
     def test_prepublication_rechecks_inputs_and_generated_args(self):
         build = self.new_build()

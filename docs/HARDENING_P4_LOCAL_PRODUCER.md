@@ -6,6 +6,8 @@ Run the local producer on native Apple Silicon for the Android arm64 P4 lifecycl
 
 Freeze clean workspace and submodule commits containing the P4 code and the catalog public key. Set Flutter's `DEPS` Dart and updater revisions to those same gitlinks before freezing. Prepare the pinned Dart and Flutter engine build dependencies in this checkout, with the engine's Dart and updater paths pointing to the frozen workspace checkouts. Use a fresh Dart `xcodebuild/ReleaseARM64` and make Xcode, Ninja, Android engine build dependencies, Cargo with the three Android Rust targets, OpenSSL and PyYAML available. The producer allocates fresh Flutter engine GN output directories and records their paths alongside the exact measured GN file digests. It checks the actual Darwin GN inputs for the two dills.
 
+To pin the macOS SDK, add `--mac-sdk-path "$mac_sdk_path"` with an absolute SDK path. The pin applies to Dart, the macOS engine tools and the Mac host tools built for Android arm, arm64 and x64. Android target binaries still use the NDK. The producer checks the generated SDK path and the engine's active Xcode platform, host toolchain and Swift toolchain after GN generation and again before publication. Explicit Metal toolchain and shader SDK paths apply only to macOS engine targets.
+
 Use the real locked `flutter_tools` dependency file with its independently selected SHA-256. Supply the Flutter version metadata expected by the [managed installer](HARDENING_MANAGED_INSTALL.md), with revisions matching the frozen Flutter checkout. Use the P4 operator root, signed release chain and the catalog key authorized by that chain and pinned in the frozen Flutter source. Choose the same custom HTTPS origin that the lifecycle will use to serve the private transfer.
 
 ```sh

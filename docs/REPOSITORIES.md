@@ -1,9 +1,11 @@
 # Repository Inventory
 
-The December 20, 2026 source snapshot includes Shorebird CLI 1.6.159 from
+The current CLI fork includes Shorebird CLI 1.6.159 from
 [upstream main](https://github.com/shorebirdtech/shorebird/commit/9cbfa1ae9c5ba84e71bee26a82d2c6215d23f7af).
-CI checks that this commit is an ancestor of the pinned CLI fork. The merge
-keeps the workspace Flutter, Dart and updater revisions. The CLI and Flutter
+CI checks that this commit is an ancestor of the pinned CLI fork. The CLI
+pins Flutter with macOS SDK selection for Android host tools. The
+[P4 handoff](HARDENING_P4_EXTERNAL_PROGRESS.md) records the earlier revisions
+used by the isolated producers. The CLI and Flutter
 pin the custom engine `44a553c3b3c7797c7f0f20961d46a8b17e06444c`.
 Producers use the [official Flutter 3.47.8 engine](HARDENING_P4_APPLE_MANAGED.md)
 `cf636b1dfb818dd6a3ff16e390e93b1a036969c8` for unchanged artifacts.
@@ -22,9 +24,9 @@ and watchdog rollback. Production signing and release are separate steps.
 | --- | --- | --- | --- |
 | `dart-sdk` | `https://github.com/tony-cloud/dart-sdk.git` | `tonycloud/dev` | `b92ddc2879809ef39957e0427f355391098bd4e1` |
 | `depot_tools` | `https://chromium.googlesource.com/chromium/tools/depot_tools.git` | `main` | `e154c8eda5e63cbe85a765ae9d06e2b7af05139e` |
-| `flutter` | `https://github.com/tony-cloud/flutter.git` | `tonycloud/dev` | `458e58b67e3742f0d627b57b05dedad1488fce47` |
-| `shorebird` | `https://github.com/tony-cloud/shorebird.git` | `main` | `392def6b763c75e5fa2778e9192a4fc94cc97ff7` |
-| `shorebird-server` | `https://github.com/tony-cloud/shorebird-server.git` | `main` | `0b717c26b749b03e1ea82fe663db4b7ae3ea9046` |
+| `flutter` | `https://github.com/tony-cloud/flutter.git` | `tonycloud/dev` | `02c49b38ac0397aac0bcd63c645f9e47116834ed` |
+| `shorebird` | `https://github.com/tony-cloud/shorebird.git` | `main` | `6de892640071b55b154ee9e1be6e50c19b6b1fef` |
+| `shorebird-server` | `https://github.com/tony-cloud/shorebird-server.git` | `main` | `abb280a96899042447602dffb8876269c3b6e058` |
 | `updater` | `https://github.com/tony-cloud/shorebird-updater.git` | `main` | `3c748a8d6b61c851577426a60b90e85004446c8e` |
 
 ## Submodule Policy
