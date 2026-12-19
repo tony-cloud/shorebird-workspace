@@ -1,6 +1,6 @@
 # External P4 operator handoff
 
-P4 remains open. Neither platform has completed the live release, patch and updater lifecycle. P5 and P6 depend on those results. Use this handoff to resume after the [December 4 pause](HARDENING_PAUSE_20261204_EXTERNAL_P4.md). The independent VM clone now exists.
+Both macOS and Android transfers are complete. Neither has been installed. P4 remains open until both platforms pass the live release, patch and updater lifecycle. P5 and P6 depend on those results. This handoff follows the [December 4 pause](HARDENING_PAUSE_20261204_EXTERNAL_P4.md).
 
 Keep all new work, including caches, logs and temporary files, on TonyCL6APFS-backed storage. Verify the backing images before using paths under `/Volumes/P4AppleProducer` or `/Volumes/P4Android`.
 
@@ -8,7 +8,7 @@ Keep all new work, including caches, logs and temporary files, on TonyCL6APFS-ba
 
 The [current inventory](REPOSITORIES.md) pins server `abb280a`, Shorebird CLI `6de89264` and Flutter `02c49b38ac0`. Workspace revision `4fa7ba9` added early checks for Flutter archive layouts and dependency locks. All 25 focused preflight cases passed.
 
-Both isolated producers and the macOS guest still use server `0b717c26`. Keep their binaries and evidence separate from the following server checks.
+The macOS producer and guest use server `0b717c26`. The successful Android producer uses `abb280a`. Keep the binaries and evidence for each revision separate.
 
 ## Server validation
 
@@ -40,12 +40,16 @@ All 29 files matched on readback from the clone under `/opt/p4/work/r2/{store,pr
 
 ## Android producer
 
-The private Android image is `build/p4-android-readiness/P4Android.sparseimage`. Use `/Volumes/P4Android/operator-env.zsh` after verifying the mount. The frozen tree at `build/p4-android-source-1fac01f` uses workspace `663320a2` based on `1fac01f`, Flutter `beeaa1a2` and CLI `c4313e79`. Android uses its own signing authority. Keep its trust inputs separate from the Apple producer's.
+The private Android image is `build/p4-android-readiness/P4Android.sparseimage`. Use `/Volumes/P4Android/operator-env.zsh` after verifying the mount. Keep Android signing and trust inputs separate from Apple's.
 
-The frozen run failed on macOS SDK 27 TAPI stubs while linking the host `flatc` tool. It produced no transfer. See `/Volumes/P4Android/job/producer2.log`.
+The successful run used `build/p4-android-source-a31a354` at `796f7e5707ad2518b14c457efd3537bcb500c6c7`, derived from `a31a354` with Flutter `d7a42fb997c0`, CLI `2dec3e53` and server `abb280a`. It exited 0 after 75 minutes 8 seconds. All three GN targets used macOS SDK 14 for Darwin host tools.
 
-The corrected GN configuration pins macOS SDK 14 for host tools during cross-compilation. All 29 tests passed, all 9,959 Android target compile commands stayed unchanged, and the ARM64 host `flatc` build passed. Freeze fresh inputs with the fix and run the full producer before starting the Android ARM64 native-AOT runs.
+Use the 480 MiB transfer at `/Volumes/P4Android/job-a31a354/transfer` for installation. The catalog SHA-256 is `87e1476d128674eeed33c16460ea915edc9f43646511685e80f1d28e39bf800f`. Trust, catalog, scope, record and all 19 custom artifact checks passed. The catalog also lists two official entries. See `verified-transfer.log` and `producer1.log` in `/Volumes/P4Android/job-a31a354/`.
+
+The earlier freeze `663320a2` produced no transfer because macOS SDK 27 TAPI stubs blocked the host `flatc` link. With the SDK fix, all 29 tests and the ARM64 host `flatc` build passed. All 9,959 Android target compile commands stayed unchanged.
+
+The matching server and launch instructions are in `/Volumes/P4Android/job-a31a354/runtime-inputs`. The lifecycle parser verified a clean `abb280a` build with SHA-256 `abc842b38a3d750dd5ccbb343c906c243dd129355f7b60ba37035e55ecea5219`. Enroll a separate cache writer and a private group shared with the Gradle caller before the protected installation. Keep the authority directory outside the installation and transfer store.
 
 ## Live evidence
 
-Run each platform against SQLite and PostgreSQL in separate work directories. Record redacted receipts for stock release and patch publication, cold launch, offline use, expiry, revocation, rejection and recovery under the [P4 exit conditions](HARDENING_P4_IMPLEMENTATION.md#commands-and-live-exit-conditions). Keep VM and emulator results separate from physical-device and store evidence in the [phase contract](HARDENING_IMPLEMENTATION_CONTRACT.md).
+After installation, run the macOS ARM64 interpreter and Android ARM64 native-AOT fixtures against SQLite and PostgreSQL in separate work directories. Record redacted receipts for stock release and patch publication, cold launch, offline use, expiry, revocation, rejection and recovery under the [P4 exit conditions](HARDENING_P4_IMPLEMENTATION.md#commands-and-live-exit-conditions). Keep VM and emulator results separate from physical-device and store evidence in the [phase contract](HARDENING_IMPLEMENTATION_CONTRACT.md).
