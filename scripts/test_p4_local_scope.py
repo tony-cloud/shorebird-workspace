@@ -25,6 +25,8 @@ import p4_local_scope as local
 from validate_hardening_contracts import toolchain_id
 
 
+PACKAGE_NOTICE = 'LICENSE.zip_old_location.md'
+SDK_NOTICE = 'LICENSE.flutter_patched_sdk.md'
 FONT_ROUTE = f'flutter_infra_release/flutter/fonts/{"a" * 40}/fonts.zip'
 
 
@@ -215,7 +217,8 @@ class LocalP4ScopeTest(unittest.TestCase):
         host = ENGINE_PREFIX + f'{local.HOST}/artifacts.zip'
         fonts = ENGINE_PREFIX + f'{local.HOST}/font-subset.zip'
         archives = {
-            **{route: ({f'{Path(route).stem}/platform_strong.dill': b'dill'}, ()) for route in local.PLATFORM_DILLS},
+            **{route: ({f'{Path(route).stem}/platform_strong.dill': b'dill', SDK_NOTICE: route}, ())
+               for route in local.PLATFORM_DILLS},
             host: ({'gen_snapshot': b'compiler', 'frontend_server_aot.dart.snapshot': b'frontend'}, ('gen_snapshot',)),
             fonts: ({'font-subset': b'subsetter', 'const_finder.dart.snapshot': b'const finder'}, ('font-subset',)),
             patch: ({'patch': b'patcher', 'COPYING': b'patch license'}, ('patch',)),
@@ -244,7 +247,8 @@ class LocalP4ScopeTest(unittest.TestCase):
         for route in local.APPLE_OFFICIAL:
             package = Path(route).stem
             relative = materialize_route(route, revision, self.selection['toolchain_id'])
-            path = write_archive(transfer / relative, {f'{package}/pubspec.yaml': f'name: {package}'})
+            path = write_archive(transfer / relative, {f'{package}/pubspec.yaml': f'name: {package}',
+                                                       PACKAGE_NOTICE: route})
             digest, size = ac._sha256_file(path)
             routes[route] = {'revision': revision, 'sha256': digest, 'size': size}
         fonts_source = write_archive(transfer / FONT_ROUTE, {'MaterialIcons-Regular.otf': b'font'})
@@ -283,10 +287,46 @@ class LocalP4ScopeTest(unittest.TestCase):
         self.assertEqual(len([name for name in projected if name.endswith('/platform_strong.dill')]), 2)
         self.assertTrue(all((cache / 'pkg' / package / 'pubspec.yaml').is_file()
                             for package in ('sky_engine', 'flutter_gpu')))
+        for route in (*local.APPLE_OFFICIAL, *local.PLATFORM_DILLS):
+            notice = PACKAGE_NOTICE if route in local.APPLE_OFFICIAL else SDK_NOTICE
+            name = f'.shorebird-install/licenses/{Path(route).stem}/{notice}'
+            self.assertEqual((stage / name).read_text(encoding='ascii'), route)
+            if route in local.PLATFORM_DILLS:
+                indices = [index for copied, _, _, index in payloads if copied.name == Path(route).name and index]
+                self.assertEqual(indices, [(routes[route]['members']['sha256'],
+                                            am.render(am.measure_zip(private / Path(route).name)))])
+        self.assertFalse((cache / 'pkg' / PACKAGE_NOTICE).exists())
+        self.assertFalse((cache / 'artifacts/engine/common' / SDK_NOTICE).exists())
         retry = self.root / 'retry'
         retry.mkdir()
         with self.assertRaisesRegex(installer.InstallError, 'transfer differs'):
             installer._apple_payloads(store, retry, routes, self.selection, material_fonts)
+
+    def test_apple_package_notices_are_optional_and_strictly_scoped(self):
+        for route in (*local.APPLE_OFFICIAL, *local.PLATFORM_DILLS):
+            package = Path(route).stem
+            notice, other = ((PACKAGE_NOTICE, SDK_NOTICE) if route in local.APPLE_OFFICIAL
+                             else (SDK_NOTICE, PACKAGE_NOTICE))
+            content = f'{package}/file'
+            plain = write_archive(self.root / Path(route).name, {content: b'data'})
+            measured = am.measure_zip(plain)
+            self.assertEqual(installer._apple_package_payloads(plain, measured, 'cache/', None, notice),
+                             [(plain, measured, 'cache/', None)])
+            for case, files, executable, links, error in (
+                ('wrong-notice', {other: b'license'}, (), {}, 'unexpected member'),
+                ('extra', {notice: b'license', 'other/file': b'extra'}, (), {}, 'unexpected member'),
+                ('empty', {notice: b''}, (), {}, 'regular file'),
+                ('executable', {notice: b'license'}, (notice,), {}, 'regular file'),
+                ('link', {}, (), {notice: content}, 'regular file'),
+                ('dangling', {notice: b'license'}, (), {f'{package}/alias': f'../{notice}'}, 'dangling link'),
+            ):
+                with self.subTest(route=route, case=case):
+                    path = write_archive(self.root / case / plain.name, {content: b'data'} | files,
+                                         executable=executable, links=links)
+                    members = am.measure_zip(path)
+                    expected = am.MemberError if case == 'dangling' else installer.InstallError
+                    with self.assertRaisesRegex(expected, error):
+                        installer._apple_package_payloads(path, members, 'cache/', None, notice)
 
     @unittest.skipUnless(sys.platform == 'darwin', 'Darwin volume and ACL checks')
     def test_apple_inventory_prunes_only_state_and_rejects_modes_owner_and_acl_drift(self):

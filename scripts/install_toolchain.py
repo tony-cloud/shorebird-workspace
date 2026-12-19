@@ -994,6 +994,26 @@ def _local_transfer(store: Store, private: Path, catalog: dict, selection: dict,
     return record
 
 
+def _apple_package_payloads(copied: Path, members: dict, prefix: str, index, notice: str) -> list:
+    package = copied.stem
+    # Measurement omits directory entries, including a directory posing as the notice.
+    with zipfile.ZipFile(copied) as archive:
+        for name in archive.namelist():
+            if name != notice and not name.startswith(f'{package}/'):
+                raise InstallError(f'{copied.name}: unexpected member outside {package}/: {name}')
+    if notice not in members:
+        return [(copied, members, prefix, index)]
+    license_file = members[notice]
+    if license_file.kind != 'F' or not license_file.size or license_file.executable:
+        raise InstallError(f'{copied.name}: expected a non-empty, non-executable regular file for {notice}')
+    retained = {name: member for name, member in members.items() if name != notice}
+    tree = member_tools._namespace({name: member.kind for name, member in retained.items()})
+    member_tools._verify_links(tree, retained, confined=False)
+    # The authenticated index covers the entire ZIP and is installed once.
+    return [(copied, retained, prefix, index),
+            (copied, {notice: license_file}, f'.shorebird-install/licenses/{package}/', None)]
+
+
 def _apple_payloads(store: Store, private: Path, routes: dict, selection: dict, material_fonts: dict):
     cache = 'flutter/bin/cache/'
     engine = cache + 'artifacts/engine/'
@@ -1009,7 +1029,10 @@ def _apple_payloads(store: Store, private: Path, routes: dict, selection: dict, 
         pin = routes[route]
         relative = materialize_route(route, pin['revision'], selection['toolchain_id'])
         copied, members, index = _archive(store, private, route, relative, pin, pin['host'])
-        payloads.append((copied, members, prefix, index))
+        if route in local_p4.PLATFORM_DILLS:
+            payloads.extend(_apple_package_payloads(copied, members, prefix, index, 'LICENSE.flutter_patched_sdk.md'))
+        else:
+            payloads.append((copied, members, prefix, index))
     official = [(materialize_route(route, routes[route]['revision'], selection['toolchain_id']),
                  routes[route], cache + 'pkg/', Path(route).stem) for route in local_p4.APPLE_OFFICIAL]
     official.append((material_fonts['route'], material_fonts, cache + 'artifacts/material_fonts/', None))
@@ -1020,10 +1043,11 @@ def _apple_payloads(store: Store, private: Path, routes: dict, selection: dict, 
         members = member_tools.measure_zip(copied)
         if package:
             pubspec = members.get(f'{package}/pubspec.yaml')
-            if (pubspec is None or pubspec.kind != 'F' or pubspec.size == 0
-                or any(not name.startswith(f'{package}/') for name in members)):
+            if pubspec is None or pubspec.kind != 'F' or pubspec.size == 0:
                 raise InstallError(f'{route}: expected the complete {package} package')
-        payloads.append((copied, members, prefix, None))
+            payloads.extend(_apple_package_payloads(copied, members, prefix, None, 'LICENSE.zip_old_location.md'))
+        else:
+            payloads.append((copied, members, prefix, None))
     return payloads
 
 
