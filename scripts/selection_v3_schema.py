@@ -9,13 +9,16 @@ SCHEMA_DIR = Path(__file__).resolve().parents[1] / 'docs' / 'schemas'
 SCHEMA_ID = 'https://github.com/tony-cloud/shorebird-workspace/docs/schemas/'
 PLATFORMS = ('android', 'ios', 'linux', 'macos', 'windows')
 ARCHES = ('aarch64', 'arm', 'x86', 'x86_64')
-RUNTIMES = ('native-aot', 'interpreter-body', 'interpreter-structural', 'interpreter-full')
+IOS_AOT_LINK = 'ios-aot-link'
+RUNTIMES = ('native-aot', 'interpreter-body', 'interpreter-structural', 'interpreter-full', IOS_AOT_LINK)
 PROFILES = ('hardened', 'hardened-diversified')
 ROLES = ('root', 'build-manifest', 'artifact-catalog', 'patch-artifact', 'online-selection')
 ACTIONS = ('enroll', 'native-key', 'interpreter-key')
 NATIVE_ENCRYPTION = 'transport-aes-256-gcm'
 INTERPRETER_ENCRYPTION = 'artifact-aes-256-gcm'
 NATIVE_FORMAT = 'native-aot-image-v1'
+IOS_AOT_LINK_FORMAT = 'ios-aot-link-vmcode-v1'
+NATIVE_FORMATS = {'native-aot': NATIVE_FORMAT, IOS_AOT_LINK: IOS_AOT_LINK_FORMAT}
 INTERPRETER_FORMAT = 'open-aot-vmcode-encrypted-v1'
 MAX_INT = 9223372036854775807
 MAX_TIME = 253402300799
@@ -177,7 +180,8 @@ DEFS = {
     'patch-artifact': obj(
         schema=const('open-shorebird.patch-artifact'), version=VERSION, release=ref('release'),
         target_id=HASH, **TARGET_SCOPE, patch_number=PATCH_NUM, variant_id=LABEL, license_type=LABEL,
-        format=enum(NATIVE_FORMAT, INTERPRETER_FORMAT), encryption=enum(NATIVE_ENCRYPTION, INTERPRETER_ENCRYPTION),
+        format=enum(NATIVE_FORMAT, INTERPRETER_FORMAT, IOS_AOT_LINK_FORMAT),
+        encryption=enum(NATIVE_ENCRYPTION, INTERPRETER_ENCRYPTION),
         artifact_key_id=nullable(string(128)), offline_expires_at=nullable(TIME),
         artifact=ref('blob'), transport=ref('blob'), issued_at=TIME, signer_key_id=SHA_ID,
     ),

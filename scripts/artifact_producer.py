@@ -27,7 +27,7 @@ import zipfile
 import artifact_catalog as ac
 import artifact_members as am
 from artifact_routes import (ANALYZER_ROUTE, APPLE_INTERPRETER_ROUTE, BOOTSTRAP_PACKAGES, BOOTSTRAP_SOURCES, CATALOG_V4,
-                             ENGINE_PREFIX, HOSTS, MAVEN_EXTENSIONS, MAVEN_MODULES, materialize_route,
+                             ENGINE_PREFIX, HOSTS, IOS_RELEASE_ROUTE, MAVEN_EXTENSIONS, MAVEN_MODULES, materialize_route,
                              maven_route, safe_https_base, sdk_route, toolchain_base, validate_route)
 import dart_sdk_lock as sdk
 import hardened_toolchain as ht
@@ -51,6 +51,9 @@ _APPLE_XCFRAMEWORK = 'FlutterMacOS.xcframework'
 _APPLE_FRAMEWORK = f'{_APPLE_XCFRAMEWORK}/macos-arm64/FlutterMacOS.framework'
 _APPLE_ENGINE = f'{_APPLE_FRAMEWORK}/Versions/A/FlutterMacOS'
 _APPLE_TOOLS = ('gen_snapshot_arm64', 'analyze_snapshot_arm64')
+_IOS_FRAMEWORK = 'Flutter.xcframework/ios-arm64/Flutter.framework'
+_IOS_ENGINE = f'{_IOS_FRAMEWORK}/Flutter'
+_IOS_TOOLS = (*_APPLE_TOOLS, 'ios_linker')
 MACOS_PACKAGING_MARKERS = {'entitlements.txt', 'without_entitlements.txt', 'unsigned_binaries.txt'}
 _PUBLIC_POLICY_FIELDS = ('shorebird_security_profile', 'shorebird_toolchain_id', 'shorebird_release_root',
                          'shorebird_release_min_delegations_version', 'shorebird_security_development_exceptions')
@@ -156,7 +159,7 @@ def _expected_build_args(description: dict, route: str, platform: str, selection
             expected['shorebird_use_interpreter'] = 'true'
         else:
             expected.update(shorebird_use_interpreter='false', shorebird_enable_aot_patching='true')
-        if route == APPLE_INTERPRETER_ROUTE:
+        if route in (APPLE_INTERPRETER_ROUTE, IOS_RELEASE_ROUTE):
             expected.update(is_debug='false')
     elif config == 'dart-sdk':
         expected.update(is_debug='false', is_release='true', is_product='false', verify_sdk_hash='true',
@@ -398,9 +401,9 @@ def _checked_members(archive: Path, route: str, host: str) -> dict[str, am.Membe
         executable.add('gen_snapshot' + suffix)
     if route in (ENGINE_PREFIX + 'flutter_patched_sdk.zip', ENGINE_PREFIX + 'flutter_patched_sdk_product.zip'):
         files.add(f'{Path(route).stem}/platform_strong.dill')
-    if route == ENGINE_PREFIX + 'ios-release/artifacts.zip':
+    if route == IOS_RELEASE_ROUTE:
         executable.update(('gen_snapshot_arm64', 'analyze_snapshot_arm64'))
-        files.update(('Flutter.xcframework/Info.plist', 'Flutter.xcframework/ios-arm64/Flutter.framework/Flutter'))
+        files.update(('Flutter.xcframework/Info.plist', _IOS_ENGINE))
     if route == APPLE_INTERPRETER_ROUTE:
         executable.update(_APPLE_TOOLS)
         files.update((f'{_APPLE_XCFRAMEWORK}/Info.plist', _APPLE_ENGINE))
@@ -454,26 +457,45 @@ def _validate_apple_members(path: Path, members: dict[str, am.Member]) -> None:
     if any((member := members.get(f'{_APPLE_FRAMEWORK}/{name}')) is None or member.link != target
            for name, target in links.items()):
         raise ProducerError(f'{path}: the macOS framework version links are incomplete or invalid')
+    _validate_apple_binaries(path, members, plist, 'macos', _APPLE_FRAMEWORK, _APPLE_ENGINE, _APPLE_TOOLS)
+
+
+def _validate_ios_members(path: Path, members: dict[str, am.Member]) -> None:
+    # The local AOT toolchain only serves ARM64 devices and native ARM64 build hosts.
+    plist = 'Flutter.xcframework/Info.plist'
+    for name in (*_IOS_TOOLS, _IOS_ENGINE):
+        member = members.get(name)
+        if not member or member.kind != 'F' or not member.size or not member.executable:
+            raise ProducerError(f'{path}: expected an executable regular file for {name}')
+    if any(member.kind != 'F' or (name not in (*_IOS_TOOLS, plist) and not name.startswith(_IOS_FRAMEWORK + '/'))
+           for name, member in members.items()):
+        raise ProducerError(f'{path}: unexpected member outside the ARM64 iOS framework and tools')
+    _validate_apple_binaries(path, members, plist, 'ios', _IOS_FRAMEWORK, _IOS_ENGINE, _IOS_TOOLS)
+
+
+def _validate_apple_binaries(path: Path, members: dict[str, am.Member], plist: str, platform: str,
+                             framework: str, engine: str, tools: tuple[str, ...]) -> None:
     if members[plist].size > 32 * 1024:
         raise ProducerError(f'{path}: oversized XCFramework Info.plist')
     with zipfile.ZipFile(path) as archive:
         metadata = plistlib.loads(archive.read(plist))
         libraries = metadata.get('AvailableLibraries') if isinstance(metadata, dict) else None
         if not isinstance(libraries, list) or len(libraries) != 1 or not isinstance(libraries[0], dict):
-            raise ProducerError(f'{path}: expected one library in the macOS XCFramework')
+            raise ProducerError(f'{path}: expected one library in the {platform} XCFramework')
         library = libraries[0]
-        expected = {'LibraryIdentifier': 'macos-arm64', 'LibraryPath': 'FlutterMacOS.framework',
-                    'SupportedArchitectures': ['arm64'], 'SupportedPlatform': 'macos'}
+        expected = {'LibraryIdentifier': f'{platform}-arm64', 'LibraryPath': Path(framework).name,
+                    'SupportedArchitectures': ['arm64'], 'SupportedPlatform': platform}
         if any(library.get(key) != value for key, value in expected.items()) or 'SupportedPlatformVariant' in library:
-            raise ProducerError(f'{path}: expected the ARM64 macOS XCFramework library')
-        for name, filetype in ((_APPLE_ENGINE, 6), *((tool, 2) for tool in _APPLE_TOOLS)):
+            raise ProducerError(f'{path}: expected the ARM64 {platform} XCFramework library')
+        for name, filetype in ((engine, 6), *((tool, 2) for tool in tools)):
+            target = platform if filetype == 6 else 'macos'
             data = archive.read(name)
             try:
                 binary = parse_macho(data)
             except (FormatError, struct.error) as error:
-                raise ProducerError(f'{path}: invalid macOS Mach-O member {name}: {error}') from None
-            if (binary['os'], binary['arch'], binary['macho_filetype']) != ('macos', 'arm64', filetype):
-                raise ProducerError(f'{path}: {name} is not a thin ARM64 macOS Mach-O of the expected type')
+                raise ProducerError(f'{path}: invalid {target} Mach-O member {name}: {error}') from None
+            if (binary['os'], binary['arch'], binary['macho_filetype']) != (target, 'arm64', filetype):
+                raise ProducerError(f'{path}: {name} is not a thin ARM64 {target} Mach-O of the expected type')
             if filetype == 2:
                 _verify_program_entry(data, name)
 

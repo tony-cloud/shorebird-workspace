@@ -30,6 +30,7 @@ from package_android_maven import package
 import p4_local_scope as local
 import release_trust
 import toolchain_bootstrap_bundles as bundles
+import verify_aot_tools
 
 
 METAL_GN_ARG = 'shorebird_metal_toolchain_path'
@@ -48,6 +49,8 @@ def _apple_host_archive(source: Path, output: Path) -> None:
 
 def _checked_archive(artifact: Path, route: str, host: str) -> dict:
     files = producer._checked_members(artifact, route, host)
+    if route == local.IOS_ROUTE:
+        producer._validate_ios_members(artifact, files)
     if route in local.SNAPSHOTTERS:
         with zipfile.ZipFile(artifact) as archive:
             producer._verify_darwin_executable(archive.read('gen_snapshot'), route, 'any')
@@ -234,12 +237,30 @@ def _metal_gn_paths(inputs: dict) -> dict:
     return {METAL_GN_ARG: inputs['metal_toolchain']['path'], METAL_SDK_GN_ARG: inputs['metal_shader_sdk']['path']}
 
 
+def _stage_ios_linker(root: Path, workspace: bundles.VerifiedRepository, revision: str, destination: Path) -> dict:
+    lock = workspace.git('show', f'{revision}:aot-tools.lock.json')
+    if (root / 'aot-tools.lock.json').read_bytes() != lock:
+        raise producer.ProducerError('the AOT tools lock differs from the frozen workspace')
+    commit = verify_aot_tools.verify(root)
+    pins = catalog.strict_loads(lock)['sha256']
+    prefix = verify_aot_tools.LINKER + '/'
+    if prefix + 'bin/ios_linker.dart' not in pins:
+        raise producer.ProducerError('the AOT tools lock is missing the ios_linker entry point')
+    for name, digest in pins.items():
+        if name.startswith((prefix + 'bin/', prefix + 'lib/')) and name.endswith('.dart'):
+            target = destination / name.removeprefix(prefix)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            bundles._pinned_file(root / name, target, digest, bundles._MAX_FILE)
+    return {'commit': commit, 'lock_sha256': local.sha256(lock)}
+
+
 class LocalBuild(Build):
     def __init__(self, args, work: Path, transfer: Path, apple_build_inputs: dict | None):
         super().__init__(argparse.Namespace(**{**vars(args), 'host': local.HOST, 'output': work / 'producer'}))
         self.payload = transfer / toolchain_base(self.selection['toolchain_id'])
         self.transfer = transfer
         self.scope = args.scope
+        self.ios_linker_source = work / 'ios-linker' if self.scope == local.IOS_SCOPE else None
         self._build_label = 'p4_' + work.name.removeprefix('p4-build-')
         self.engine_outputs = {}
         self.sdk_output = self.dart / 'xcodebuild/ReleaseARM64'
@@ -258,7 +279,7 @@ class LocalBuild(Build):
             for name in (METAL_GN_ARG, METAL_SDK_GN_ARG):
                 if name in fields:
                     raise producer.ProducerError(f'{args_path}: unexpected {name}')
-        if 'macos_sdk' not in self.apple_build_inputs or not (engine_target in ('mac', 'android') or dart):
+        if 'macos_sdk' not in self.apple_build_inputs or not (engine_target in ('mac', 'android', 'ios') or dart):
             return
         sdk = self.apple_build_inputs['macos_sdk']['path']
         if fields.get('mac_sdk_path') != producer.ht._gn_value(sdk):
@@ -309,7 +330,7 @@ class LocalBuild(Build):
         path = self.engine / 'out' / target
         if path.exists() or path.is_symlink():
             raise producer.ProducerError(f'expected a fresh GN output at {path}')
-        engine_target = 'mac' if '--mac' in options else 'android' if '--android' in options else None
+        engine_target = next((name for name in ('mac', 'android', 'ios') if '--' + name in options), None)
         self.engine_outputs[path] = engine_target
         if engine_target and self.apple_build_inputs:
             if 'macos_sdk' in self.apple_build_inputs:
@@ -337,7 +358,7 @@ class LocalBuild(Build):
         artifact = self._path(route)
         artifact.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(output / 'zip_archives' / Path(route).name, artifact)
-        if self.scope == local.APPLE_SCOPE:
+        if self.scope in local.APPLE_SCOPES:
             files = producer._checked_members(artifact, route, 'any')
             installer._apple_package_payloads(route, artifact, files, '', None)
         digest, size = catalog._sha256_file(artifact)
@@ -349,7 +370,7 @@ class LocalBuild(Build):
         suffix = f'{local.HOST}/{filename}'
         source = output / 'zip_archives' / suffix
         route = ENGINE_PREFIX + suffix
-        if self.scope == local.APPLE_SCOPE:
+        if self.scope in local.APPLE_SCOPES:
             # GN emits two different signing lists named without_entitlements.txt
             # in archives that share one runtime directory. Flutter discards them.
             _apple_host_archive(source, self._path(route))
@@ -373,17 +394,29 @@ class LocalBuild(Build):
         self._record_dill(local.PLATFORM_DILLS[1], release)
         if self.scope == local.APPLE_SCOPE:
             self.apple(release)
+        elif self.scope == local.IOS_SCOPE:
+            self.ios()
 
-    def apple(self, output):
-        ninja(self.engine, output, 'flutter/shell/platform/darwin/macos:flutter_framework',
+    def _apple_files(self, output: Path, platform: str, framework: str) -> dict[str, Path]:
+        ninja(self.engine, output, f'flutter/shell/platform/darwin/{platform}:flutter_framework',
               'flutter/lib/snapshot:create_macos_gen_snapshot_arm64_arm64',
               'flutter/lib/snapshot:create_macos_analyze_snapshot_arm64_arm64')
-        files = tree(output / 'FlutterMacOS.xcframework', 'FlutterMacOS.xcframework')
+        files = tree(output / framework, framework)
         for name, flag in (('gen_snapshot_arm64', '--version'), ('analyze_snapshot_arm64', '--sdk_version')):
             tool = output / 'artifacts_arm64' / name
             run([str(tool), flag], self.engine)
             files[name] = tool
+        return files
+
+    def apple(self, output):
+        files = self._apple_files(output, 'macos', 'FlutterMacOS.xcframework')
         self.archive(local.APPLE_ROUTE, local.HOST, local.HOST, files, output / 'args.gn')
+
+    def ios(self):
+        output = self.configure_engine('ios_release', 'release', ('--ios',), interpreter=True, ios=True)
+        files = self._apple_files(output, 'ios', 'Flutter.xcframework')
+        files['ios_linker'] = self.ios_linker_source / 'ios_linker'
+        self.archive(local.IOS_ROUTE, 'any', 'ios-arm64', files, output / 'args.gn')
 
     def android(self):
         for arch, module in ANDROID_ARCHES.items():
@@ -414,7 +447,8 @@ class LocalBuild(Build):
             sdk_host=local.HOST, sdk_source=self._path(route), sdk_sha256=sdk['sha256'],
             flutter_pubspec_lock=args.flutter_pubspec_lock,
             flutter_pubspec_lock_sha256=args.flutter_pubspec_lock_sha256,
-            mirrors=bundles._mirrors(args.pub_mirror), local_workspace=self.root, packages=packages))
+            mirrors=bundles._mirrors(args.pub_mirror), local_workspace=self.root, packages=packages,
+            ios_linker_source=self.ios_linker_source))
         measured = {item['path']: item for item in self.artifacts}
         indexes = {name: producer._checked_members(self._path(name), name, 'any')
                    for name in (BOOTSTRAP_SOURCES, BOOTSTRAP_PACKAGES)}
@@ -473,7 +507,7 @@ def _preflight_official(build: LocalBuild, args, work: Path, fonts_route: str | 
     _, routes = local.artifact_routes(build.scope)
     companions = producer._measure_official_companions(directory, build.selection, args.official_base_url,
                                                        routes=routes)
-    if build.scope == local.APPLE_SCOPE:
+    if build.scope in local.APPLE_SCOPES:
         payloads = []
         for index, route in enumerate(routes):
             copied = directory / f'{index}.zip'
@@ -492,7 +526,7 @@ def _stage_official(build: LocalBuild, work: Path, companions: list[dict], fonts
         source = producer._read_object(work, f'official/{name}')
         if catalog._sha256_file(source) != (pin['sha256'], pin['size']):
             raise producer.ProducerError(f'{route}: official archive changed after preflight')
-        if build.scope == local.APPLE_SCOPE:
+        if build.scope in local.APPLE_SCOPES:
             destination = build.transfer / route
             destination.parent.mkdir(parents=True, exist_ok=True)
             source.rename(destination)
@@ -564,7 +598,7 @@ def produce(args) -> Path:
         flutter = next(repository for repository, _, checkout in sources if checkout == build.root / 'flutter')
         trust, delegation, release, key = _verify_signer(build, args, flutter)
         fonts_route = None
-        if build.scope == local.APPLE_SCOPE:
+        if build.scope in local.APPLE_SCOPES:
             revision = build.selection['fork']['flutter']['revision']
             fonts_route = local.material_fonts_route(flutter.git('show', f'{revision}:{local.MATERIAL_FONTS_VERSION}'))
         selection = {field: build.selection[field] for field in (
@@ -578,6 +612,10 @@ def produce(args) -> Path:
 
         for repository, revision, checkout in sources:
             repository.check_worktree(revision, checkout)
+        aot_tools = None
+        if build.scope == local.IOS_SCOPE:
+            workspace, revision, _ = next(item for item in sources if item[2] == build.root)
+            aot_tools = _stage_ios_linker(build.root, workspace, revision, build.ios_linker_source)
         companions, material_fonts = _preflight_official(build, args, work, fonts_route)
         cli_lock = next(repository.git('show', f'{revision}:pubspec.lock')
                         for repository, revision, checkout in sources if checkout == build.root / 'shorebird')
@@ -605,7 +643,7 @@ def produce(args) -> Path:
         producer._write_object(build.payload / local.RECORD_FILE, record)
         store = installer.Store(stage / 'store', None, selection, offline=True, loopback=False)
         installer._local_transfer(store, work, verified, selection, scope)
-        if build.scope == local.APPLE_SCOPE:
+        if build.scope in local.APPLE_SCOPES:
             verification = work / 'verify-apple-transfer'
             verification.mkdir()
             payloads = installer._apple_payloads(store, verification,
@@ -626,6 +664,7 @@ def produce(args) -> Path:
                     'dart-sdk/build/config/gclient_args.gni', 'synced gclient and CIPD dependencies',
                     'host build tools and SDKs',
                 ],
+                **({'aot_tools': aot_tools} if aot_tools is not None else {}),
                 **({'apple_build_inputs': build.apple_build_inputs} if build.apple_build_inputs is not None else {}),
             })),
         ):
@@ -653,7 +692,7 @@ def main(argv=None):
     parser.add_argument('--release-trust', required=True, type=Path)
     parser.add_argument('--signing-key', required=True, type=Path)
     parser.add_argument('--pub-mirror', action='append', nargs=2, default=[], metavar=('REPOSITORY', 'MIRROR'))
-    parser.add_argument('--mac-sdk-path', type=Path, help='Absolute path to the macOS SDK for Darwin builds and Android host tools')
+    parser.add_argument('--mac-sdk-path', type=Path, help='Absolute path to the macOS SDK for Darwin builds and host tools')
     parser.add_argument('--metal-toolchain-path', type=Path, help='Absolute path to an external Apple Metal.xctoolchain')
     parser.add_argument('--metal-toolchain-sha256', help='Independently pinned SHA-256 of the full Metal toolchain manifest')
     parser.add_argument('--output', required=True, type=Path)

@@ -1002,10 +1002,24 @@ def _mirrors(values: list[list[str]]) -> dict[str, str]:
     return result
 
 
+def _compile_ios_linker(dart: Path, source: Path, env: dict[str, str]) -> None:
+    # The linker uses only relative imports and the SDK. Keep pub and ambient
+    # package configurations out of this private, digest-checked source tree.
+    output = source / 'ios_linker'
+    isolated = {**env, 'CI': 'true', 'DART_SUPPRESS_ANALYTICS': 'true'}
+    sandbox = _network_disabled()
+    _run([*sandbox, str(dart), 'compile', 'exe', 'bin/ios_linker.dart', '-o', str(output)],
+         cwd=source, env=isolated)
+    probe = subprocess.run([*sandbox, str(output)], cwd=source, env=isolated, capture_output=True, timeout=30)
+    if probe.returncode != 64 or b'ios_linker link ' not in probe.stderr:
+        raise BundleError('the pinned SDK did not produce a runnable ios_linker')
+
+
 def build_archives(selection: dict, description: dict, *, private: Path, payload: Path, sdk_host: str,
                    sdk_source: Path, sdk_sha256: str, flutter_pubspec_lock: Path,
                    flutter_pubspec_lock_sha256: str, mirrors: dict[str, str],
-                   local_workspace: Path | None = None, packages: PrefetchedPackages | None = None) -> list[dict]:
+                   local_workspace: Path | None = None, packages: PrefetchedPackages | None = None,
+                   ios_linker_source: Path | None = None) -> list[dict]:
     if sdk_host != _sdk_host() or sys.platform not in ('darwin', 'linux'):
         raise BundleError('the pinned SDK must match the macOS or Linux producer host')
     work = private / 'work'
@@ -1022,6 +1036,10 @@ def build_archives(selection: dict, description: dict, *, private: Path, payload
     sdk_archive = work / 'sdk.zip'
     sdk_digest = _pinned_file(sdk_source, sdk_archive, sdk_sha256, _MAX_SDK)
     dart = _extract_sdk(sdk_archive, install, sdk_host)
+    if ios_linker_source is not None:
+        if sdk_host != 'darwin-arm64' or selection['security_profile'] != 'hardened':
+            raise BundleError('ios_linker requires the hardened native Darwin arm64 SDK')
+        _compile_ios_linker(dart, ios_linker_source, env)
     _resolve(install, 'cli', install, dart, work / 'cli-resolution', env, mirrors, sources, packages)
     _resolve(flutter_tool, 'flutter', install, dart, work / 'flutter-resolution', env, mirrors, sources, packages)
     shutil.rmtree(work / 'cli-resolution')

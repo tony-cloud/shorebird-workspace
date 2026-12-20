@@ -16,7 +16,7 @@ from urllib.parse import urlsplit
 import release_trust as rt
 from selection_v3_schema import (
     ADMISSION, CONTROL, DEFS, DEVICE, DOCUMENTS, INTERPRETER_FORMAT, MAX_TIME,
-    INTERPRETER_ENCRYPTION, NATIVE_DEFAULT, NATIVE_ENCRYPTION, NATIVE_FORMAT, PACKAGE,
+    INTERPRETER_ENCRYPTION, IOS_AOT_LINK, NATIVE_DEFAULT, NATIVE_ENCRYPTION, NATIVE_FORMATS, PACKAGE,
     PATCH_BLOB, PROFILE_FIELDS, RELEASE_SCOPE, TARGET_SCOPE, TRUST, YAML,
 )
 from validate_hardening_contracts import canonical_json, validate_build_manifest
@@ -215,6 +215,11 @@ def _profile(value):
 def _target(value):
     require((value['host_abi_hash'] is not None) == (value['runtime_profile'] == 'interpreter-full'),
             'scope_mismatch', 'runtime host ABI')
+    if value['runtime_profile'] == IOS_AOT_LINK:
+        require((value['platform'], value['arch']) == ('ios', 'aarch64'),
+                'scope_mismatch', 'linked AOT requires iOS aarch64')
+        if 'supplement' in value:
+            require(value['supplement'] is not None, 'scope_mismatch', 'missing iOS supplement')
 
 
 def _blob(value, limit):
@@ -246,7 +251,7 @@ def _delegation(value):
     target_keys = []
     for target in value['targets']:
         _target(target)
-        if target['runtime_profile'] == 'native-aot':
+        if target['runtime_profile'] in NATIVE_FORMATS:
             require(value['release']['security_profile'] == 'hardened', 'scope_mismatch', 'native profile')
         target_keys.append((target['platform'], target['arch']))
         _blob(target['primary'], PACKAGE)
@@ -281,9 +286,9 @@ def _encryption(value, native):
 def _artifact(value):
     _profile(value['release'])
     _target(value)
-    native = value['runtime_profile'] == 'native-aot'
+    native = value['runtime_profile'] in NATIVE_FORMATS
     _encryption(value, native)
-    require(value['format'] == (NATIVE_FORMAT if native else INTERPRETER_FORMAT),
+    require(value['format'] == NATIVE_FORMATS.get(value['runtime_profile'], INTERPRETER_FORMAT),
             'scope_mismatch', 'artifact format')
     if native:
         require(value['release']['security_profile'] == 'hardened', 'scope_mismatch', 'native profile')
@@ -296,7 +301,7 @@ def _q(value):
     _target(value)
     _profile(value)
     _prior(value['prior'])
-    if value['runtime_profile'] == 'native-aot':
+    if value['runtime_profile'] in NATIVE_FORMATS:
         require(value['security_profile'] == 'hardened', 'scope_mismatch', 'native profile')
 
 
@@ -312,7 +317,7 @@ def _descriptor(value):
     else:
         require(target['patch_number'] is not None and target['artifact_hash'] is not None,
                 'malformed', 'patch number and hash required')
-        _encryption(target, value['scope']['runtime_profile'] == 'native-aot')
+        _encryption(target, value['scope']['runtime_profile'] in NATIVE_FORMATS)
 
 
 def _grant(value):
@@ -769,7 +774,7 @@ def _statement_context(payload, authority, native_limit):
     require(target is not None and payload['release'] == authority.release
             and _pick(payload, TARGET_SCOPE) == _pick(target, TARGET_SCOPE),
             'scope_mismatch', 'artifact statement release or target')
-    if payload['runtime_profile'] == 'native-aot':
+    if payload['runtime_profile'] in NATIVE_FORMATS:
         _blob(payload['artifact'], native_limit)
 
 
@@ -831,7 +836,7 @@ def _grant_artifact(payload, statement):
             'grant_expired', 'grant exceeds signed content cap')
     delivery = payload['delivery']
     transport = artifact['transport']
-    if artifact['runtime_profile'] == 'native-aot':
+    if artifact['runtime_profile'] in NATIVE_FORMATS:
         encryption = delivery['encryption']
         require(encryption is not None and int(delivery['wire']['size']) == int(transport['size']) + 16
                 and unb64(encryption['aad'], 1536, url=True) == delivery_aad(grant, artifact, encryption['delivery_nonce']),
@@ -1067,8 +1072,11 @@ def verify_package_yaml(data, pin, release, target, publication_time, *,
             'scope_mismatch', 'P3 deployment declaration or signer pins')
 
     runtime = target['runtime_profile']
-    if runtime == 'native-aot':
-        require(yaml.get('aot_patch_runtime_mode', 'native-aot') == 'native-aot'
+    if runtime == IOS_AOT_LINK:
+        require('aot_patch_base_snapshot_hash' not in yaml and 'aot_patch_host_abi' not in yaml,
+                'scope_mismatch', 'linked AOT forbids interpreter scope fields')
+    if runtime in NATIVE_FORMATS:
+        require(not diversified and yaml.get('aot_patch_runtime_mode', 'native-aot') == runtime
                 and yaml.get('aot_patch_base_snapshot_hash') is None
                 and yaml.get('aot_patch_host_abi') is None
                 and yaml.get('aot_patch_structural_updates', False) is False

@@ -20,7 +20,7 @@ from artifact_routes import (BOOTSTRAP_PACKAGES, BOOTSTRAP_SOURCES, ENGINE_PREFI
                              sdk_route, toolchain_base, validate_route)
 import dart_sdk_lock as sdk
 import install_toolchain as installer
-from p4_local_producer import LocalBuild, _apple_host_archive
+from p4_local_producer import LocalBuild, _apple_host_archive, _checked_archive
 import p4_local_scope as local
 from validate_hardening_contracts import toolchain_id
 
@@ -46,8 +46,8 @@ def write_archive(path, files, *, executable=(), links=None):
     return path
 
 
-def macho(filetype, cpu=0x0100000c):
-    version = struct.pack('<6I', 0x32, 24, 1, 0, 0, 0)
+def macho(filetype, cpu=0x0100000c, *, target=1):
+    version = struct.pack('<6I', 0x32, 24, target, 0, 0, 0)
     main = struct.pack('<2I2Q', 0x80000028, 24, 152, 0)
     text = struct.pack('<2I16s4Q4I', 0x19, 72, b'__TEXT', 0, 153, 0, 153, 5, 5, 0, 0)
     commands = version + (text + main if filetype == 2 else b'')
@@ -67,6 +67,15 @@ def apple_archive(path, overrides=None, *, link_overrides=None):
     return write_archive(path, files | (overrides or {}), executable=(*producer._APPLE_TOOLS, producer._APPLE_ENGINE),
                          links={f'{framework}/{name}': target
                                 for name, target in (aliases | (link_overrides or {})).items()})
+
+
+def ios_archive(path, overrides=None, *, omit=(), executable=producer._IOS_TOOLS):
+    library = {'LibraryIdentifier': 'ios-arm64', 'LibraryPath': 'Flutter.framework',
+               'SupportedArchitectures': ['arm64'], 'SupportedPlatform': 'ios'}
+    files = {'Flutter.xcframework/Info.plist': plistlib.dumps({'AvailableLibraries': [library]}),
+             producer._IOS_ENGINE: macho(6, target=2), **{name: macho(2) for name in producer._IOS_TOOLS}}
+    return write_archive(path, {name: data for name, data in files.items() if name not in omit} | (overrides or {}),
+                         executable=(*executable, producer._IOS_ENGINE))
 
 
 class LocalP4ScopeTest(unittest.TestCase):
@@ -140,6 +149,74 @@ class LocalP4ScopeTest(unittest.TestCase):
                      'members': None, 'revision': build['upstream_engine_revision']} for route in official)
         return ac.build_v4_catalog(build, 'https://local.invalid', 'https://official.invalid', rows), records
 
+    def test_ios_scope_binds_native_device_release_and_pinned_sdk(self):
+        catalog, artifacts = self.make_transfer(local.IOS_SCOPE)
+        selected = {**self.selection, 'catalog_sha256': local.sha256(ac.canonical_json(catalog))}
+        fonts = {'route': FONT_ROUTE, 'sha256': '1' * 64, 'size': 512}
+        record = local.make_record(self.build, artifacts, kind=local.IOS_SCOPE, material_fonts=fonts)
+        scope = local.create_scope(selected, b'signer policy', b'release trust', record, kind=local.IOS_SCOPE)
+        encoded = ac.canonical_json(scope)
+        self.assertEqual(local.parse_scope(encoded), scope)
+        self.assertEqual((scope['contract_version'], scope['target'], scope['execution']), (2, 'ios-arm64', 'native'))
+        self.assertEqual(local.artifact_routes(local.IOS_SCOPE),
+                         ({**local._COMMON, local.IOS_ROUTE: ('any', 'ios-arm64')}, local.APPLE_OFFICIAL))
+        local.validate_catalog(catalog, scope)
+        local.validate_record(record, selected, catalog, scope)
+        lock = sdk.from_verified_local_catalog(catalog, selected['catalog_sha256'], selected['dart_sdk_revision'], encoded)
+        self.assertEqual(lock['local_scope'], local.IOS_SCOPE)
+        with self.assertRaisesRegex(local.ScopeError, 'Material Fonts'):
+            local.make_record(self.build, artifacts, kind=local.IOS_SCOPE)
+        with self.assertRaisesRegex(local.ScopeError, 'routes differ'):
+            local.validate_catalog(catalog, {'scope': local.APPLE_SCOPE})
+        for change in ({'target': 'macos-arm64'}, {'security_profile': 'hardened-diversified'},
+                       {'execution': 'simulator'}, {'host': 'darwin-x64'}):
+            with self.subTest(change=change), self.assertRaises(local.ScopeError):
+                local.parse_scope(ac.canonical_json(scope | change))
+        engine = next(row for row in artifacts if row['path'] == local.IOS_ROUTE)
+        fields = engine['component_args']['ios-arm64']['fields']
+        for key, value in (('dart_mixed_mode', 'false'), ('shorebird_mixed_mode', 'false'),
+                           ('shorebird_mixed_dev_patch', 'true'), ('shorebird_security_development_exceptions', 'true'),
+                           ('use_ios_simulator', 'true'), ('is_debug', 'true')):
+            with self.subTest(key=key), mock.patch.dict(fields, {key: value}):
+                changed = local.make_record(self.build, artifacts, kind=local.IOS_SCOPE, material_fonts=fonts)
+                with self.assertRaisesRegex(producer.ProducerError, 'GN evidence'):
+                    local.validate_record(changed, selected, catalog, scope | {'producer_record_sha256': local.sha256(changed)})
+        row = next(row for row in catalog['artifacts'] if row['path'] == local.IOS_ROUTE)
+        for change in ({'host': local.HOST}, {'platform': 'ios-x64'}, {'required': False}):
+            with self.subTest(change=change), mock.patch.dict(row, change), self.assertRaises(local.ScopeError):
+                local.validate_catalog(catalog, scope)
+
+    def test_ios_archive_rejects_missing_linker_wrong_os_and_extra_slices(self):
+        good = _checked_archive(ios_archive(self.root / 'valid.zip'), local.IOS_ROUTE, 'any')
+        self.assertTrue(all(good[name].executable for name in producer._IOS_TOOLS))
+        for case, options in (
+            ('missing', {'omit': ('ios_linker',)}),
+            ('mode', {'executable': producer._APPLE_TOOLS}),
+            ('x64', {'overrides': {'ios_linker': macho(2, 0x01000007)}}),
+            ('simulator', {'overrides': {producer._IOS_ENGINE: macho(6, target=7)}}),
+            ('foreign', {'overrides': {'gen_snapshot_arm64': macho(2, target=2)}}),
+            ('extra', {'overrides': {'Flutter.xcframework/ios-x64/Flutter.framework/Flutter': b'bad'}}),
+        ):
+            with self.subTest(case=case), self.assertRaises(producer.ProducerError):
+                _checked_archive(ios_archive(self.root / f'{case}.zip', **options), local.IOS_ROUTE, 'any')
+
+    def test_ios_requires_protected_apple_build_account(self):
+        catalog, artifacts = self.make_transfer(local.IOS_SCOPE)
+        selected = self.selection | {'catalog_sha256': local.sha256(ac.canonical_json(catalog))}
+        record = local.make_record(self.build, artifacts, kind=local.IOS_SCOPE,
+                                   material_fonts={'route': FONT_ROUTE, 'sha256': '1' * 64, 'size': 512})
+        scope = local.create_scope(selected, b'signer', b'release', record, kind=local.IOS_SCOPE)
+        args = SimpleNamespace(local_scope=self.scope_path, host=local.HOST, fixture=False, offline=True,
+                               bundle=self.root, base_url=None, managed_root=self.root / 'managed')
+        with (mock.patch.object(local, 'require_host'),
+              mock.patch.object(local, 'read_independent_scope', return_value=ac.canonical_json(scope))):
+            with self.assertRaisesRegex(installer.InstallError, 'apple-build-uid'):
+                installer._local_inputs(args, selected)
+            with mock.patch.object(local, 'read_apple_authority', side_effect=[b'signer', b'release']):
+                args.signer_trust = self.root / 'signer'
+                args.release_trust = self.root / 'release'
+                self.assertEqual(installer._local_inputs(args, selected, volumes=mock.Mock())[-1], scope)
+
     def test_apple_scope_has_its_own_record_sdk_lock_and_route_closure(self):
         catalog, artifacts = self.make_transfer(local.APPLE_SCOPE)
         selected = {**self.selection, 'catalog_sha256': local.sha256(ac.canonical_json(catalog))}
@@ -210,6 +287,13 @@ class LocalP4ScopeTest(unittest.TestCase):
 
     @unittest.skipUnless(os.name == 'posix', 'Apple framework links require POSIX')
     def test_apple_payloads_extract_private_verified_archives_and_reject_collisions(self):
+        self._check_apple_payloads(local.APPLE_SCOPE, local.APPLE_ROUTE)
+
+    @unittest.skipUnless(os.name == 'posix', 'Apple executable modes require POSIX')
+    def test_ios_payloads_stage_distinct_host_and_device_archives(self):
+        self._check_apple_payloads(local.IOS_SCOPE, local.IOS_ROUTE)
+
+    def _check_apple_payloads(self, scope, engine_route):
         transfer = self.root / 'apple-transfer'
         custom = transfer / toolchain_base(self.selection['toolchain_id'])
         routes = {}
@@ -224,11 +308,13 @@ class LocalP4ScopeTest(unittest.TestCase):
             patch: ({'patch': b'patcher', 'COPYING': b'patch license'}, ('patch',)),
         }
         revision = self.selection['engine_revision']
-        for route in (*archives, local.APPLE_ROUTE):
+        for route in (*archives, engine_route):
             relative = materialize_route(route, revision, self.selection['toolchain_id'])
             path = custom / relative
             if route == local.APPLE_ROUTE:
                 apple_archive(path)
+            elif route == local.IOS_ROUTE:
+                ios_archive(path)
             else:
                 files, executable = archives[route]
                 if route in (host, fonts):
@@ -241,7 +327,7 @@ class LocalP4ScopeTest(unittest.TestCase):
             index = am.render(am.measure_zip(path))
             index_digest = local.sha256(index)
             installer._write(custom, f'members/{index_digest}.tsv', index)
-            routes[route] = {'host': local.HOST, 'revision': revision, 'sha256': digest, 'size': size,
+            routes[route] = {'host': local.artifact_routes(scope)[0][route][0], 'revision': revision, 'sha256': digest, 'size': size,
                              'members': {'sha256': index_digest, 'size': len(index)}}
         revision = self.selection['upstream_engine_revision']
         for route in local.APPLE_OFFICIAL:
@@ -254,7 +340,7 @@ class LocalP4ScopeTest(unittest.TestCase):
         fonts_source = write_archive(transfer / FONT_ROUTE, {'MaterialIcons-Regular.otf': b'font'})
         digest, size = ac._sha256_file(fonts_source)
         material_fonts = {'route': FONT_ROUTE, 'sha256': digest, 'size': size}
-        record = local.make_record(self.build, [], kind=local.APPLE_SCOPE, material_fonts=material_fonts)
+        record = local.make_record(self.build, [], kind=scope, material_fonts=material_fonts)
         stage = self.root / 'install'
         installer._write(stage, 'flutter/' + local.MATERIAL_FONTS_VERSION, FONT_ROUTE.encode())
         self.assertEqual(installer._apple_material_fonts_pin(stage, record), material_fonts)
@@ -292,7 +378,13 @@ class LocalP4ScopeTest(unittest.TestCase):
         self.assertEqual((stage / 'bin/internal/tools/patch/COPYING').read_bytes(), b'patch license')
         self.assertTrue(os.access(stage / host_executable, os.X_OK))
         self.assertFalse(any(name.endswith('/without_entitlements.txt') for name in projected))
-        self.assertTrue((cache / 'artifacts/engine/darwin-x64-release' / producer._APPLE_ENGINE).is_file())
+        if scope == local.IOS_SCOPE:
+            device = cache / 'artifacts/engine/ios-release'
+            self.assertEqual((device / producer._IOS_ENGINE).read_bytes(), macho(6, target=2))
+            self.assertTrue(all(os.access(device / name, os.X_OK) for name in producer._IOS_TOOLS))
+            self.assertEqual((stage / host_executable).read_bytes(), b'compiler')
+        else:
+            self.assertTrue((cache / 'artifacts/engine/darwin-x64-release' / producer._APPLE_ENGINE).is_file())
         self.assertEqual(len([name for name in projected if name.endswith('/platform_strong.dill')]), 2)
         self.assertTrue(all((cache / 'pkg' / package / 'pubspec.yaml').is_file()
                             for package in ('sky_engine', 'flutter_gpu')))
@@ -340,6 +432,7 @@ class LocalP4ScopeTest(unittest.TestCase):
     def test_bootstrap_lock_mismatch_stops_before_patch_and_engine_builds(self):
         build = LocalBuild.__new__(LocalBuild)
         build.root = self.root
+        build.ios_linker_source = None
         build.out = self.root / 'producer'
         build.payload = self.root / 'bootstrap-test'
         build.selection = self.build

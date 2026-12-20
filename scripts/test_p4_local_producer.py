@@ -123,6 +123,76 @@ class NetworkPreflightTest(unittest.TestCase):
                         local_producer._stage_official(self.build, work, pins, fonts)
 
 
+class IOSProducerTest(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name).resolve()
+
+    def test_linker_isolated_from_unlocked_files_and_pinned_to_frozen_source(self):
+        workspace = mock.Mock()
+        entry = 'tools/ios_linker/bin/ios_linker.dart'
+        source = self.root / entry
+        source.parent.mkdir(parents=True)
+        source.write_bytes(b'void main() {}')
+        (source.parent / 'extra.dart').write_bytes(b'ambient')
+        lock = json.dumps({'sha256': {entry: local.sha256(source.read_bytes())}}).encode()
+        workspace.git.return_value = lock
+        local_lock = self.root / 'aot-tools.lock.json'
+        local_lock.write_bytes(lock)
+        stage = self.root / 'stage'
+        with mock.patch.object(local_producer.verify_aot_tools, 'verify', return_value='f' * 40) as verify:
+            proof = local_producer._stage_ios_linker(self.root, workspace, 'a' * 40, stage)
+            verify.assert_called_once_with(self.root)
+            workspace.git.assert_called_once_with('show', 'a' * 40 + ':aot-tools.lock.json')
+            self.assertEqual(proof, {'commit': 'f' * 40, 'lock_sha256': local.sha256(lock)})
+            self.assertEqual((stage / 'bin/ios_linker.dart').read_bytes(), source.read_bytes())
+            self.assertFalse((stage / 'bin/extra.dart').exists())
+            source.write_bytes(b'changed')
+            with self.assertRaisesRegex(local_producer.bundles.BundleError, 'SHA-256'):
+                local_producer._stage_ios_linker(self.root, workspace, 'a' * 40, self.root / 'changed')
+            local_lock.write_bytes(b'{}')
+            with self.assertRaisesRegex(ProducerError, 'frozen workspace'):
+                local_producer._stage_ios_linker(self.root, workspace, 'a' * 40, self.root / 'other')
+
+    def test_compiler_and_probe_use_only_selected_sdk_and_staged_source(self):
+        bundles = local_producer.bundles
+        dart = self.root / 'selected-sdk/bin/dart'
+        source = self.root / 'source'
+        with (mock.patch.object(bundles, '_network_disabled', return_value=['sandbox']),
+              mock.patch.object(bundles, '_run') as compile_exe, mock.patch.object(bundles.subprocess, 'run') as probe):
+            probe.return_value = SimpleNamespace(returncode=64, stderr=b'usage: ios_linker link --base')
+            bundles._compile_ios_linker(dart, source, {})
+            self.assertEqual(compile_exe.call_args.args[0], [
+                'sandbox', str(dart), 'compile', 'exe', 'bin/ios_linker.dart', '-o', str(source / 'ios_linker')])
+            self.assertEqual(compile_exe.call_args.kwargs['cwd'], source)
+            self.assertEqual(probe.call_args.args[0], ['sandbox', str(source / 'ios_linker')])
+            probe.return_value = SimpleNamespace(returncode=1, stderr=b'failed')
+            with self.assertRaisesRegex(bundles.BundleError, 'runnable ios_linker'):
+                bundles._compile_ios_linker(dart, source, {})
+
+    def test_ios_build_packages_native_tools_and_device_framework(self):
+        build = local_producer.LocalBuild.__new__(local_producer.LocalBuild)
+        build.ios_linker_source = self.root / 'source'
+        build.engine = self.root / 'engine'
+        output = build.engine / 'out/ios'
+        build.configure_engine = mock.Mock(return_value=output)
+        build.archive = mock.Mock()
+        framework = output / 'Flutter.xcframework/Info.plist'
+        framework.parent.mkdir(parents=True)
+        framework.touch()
+        with (mock.patch.object(local_producer, 'ninja') as ninja, mock.patch.object(local_producer, 'run')):
+            build.ios()
+        build.configure_engine.assert_called_once_with('ios_release', 'release', ('--ios',), interpreter=True, ios=True)
+        self.assertIn('flutter/shell/platform/darwin/ios:flutter_framework', ninja.call_args.args)
+        build.archive.assert_called_once_with(local.IOS_ROUTE, 'any', 'ios-arm64', {
+            'Flutter.xcframework/Info.plist': framework,
+            'ios_linker': build.ios_linker_source / 'ios_linker',
+            'gen_snapshot_arm64': output / 'artifacts_arm64/gen_snapshot_arm64',
+            'analyze_snapshot_arm64': output / 'artifacts_arm64/analyze_snapshot_arm64',
+        }, output / 'args.gn')
+
+
 class AppleBuildInputsTest(unittest.TestCase):
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()
@@ -228,7 +298,7 @@ class AppleBuildInputsTest(unittest.TestCase):
             build.configure_sdk(options)
             run.assert_called_once_with([sys.executable, 'tools/gn.py', *options], build.dart)
 
-    def test_macos_and_android_use_explicit_host_sdk_but_only_macos_uses_metal(self):
+    def test_engine_builds_use_explicit_host_sdk_but_only_macos_uses_external_metal(self):
         build = self.new_build()
         metal = self.root / 'Metal.xctoolchain'
         shader_sdk = self.platform / 'Developer/SDKs/MacOSX.sdk'
@@ -249,9 +319,13 @@ class AppleBuildInputsTest(unittest.TestCase):
             self.assertEqual(command.count(sdk_arg), 1)
             fields = (f'mac_sdk_path = "{self.sdk}"', f'mac_platform_path = "{platform_link}"',
                       f'mac_host_toolchain_path = "{toolchain_link}"', f'swift_toolchain_path = "{toolchain_link}"')
-            if '--android' in command:
+            if '--android' in command or '--ios' in command:
                 self.assertFalse(any('shorebird_metal_' in arg for arg in command))
-                self.write_gn(output, 'target_os = "android"', *fields)
+                target = 'ios' if '--ios' in command else 'android'
+                if target == 'ios':
+                    for flag in ('dart_mixed_mode=true', 'shorebird_mixed_mode=true', 'shorebird_mixed_dev_patch=false'):
+                        self.assertIn(flag, command[-1])
+                self.write_gn(output, f'target_os = "{target}"', *fields)
             else:
                 self.assertEqual(command.count(metal_arg), 1)
                 self.write_gn(output, *fields, f'shorebird_metal_toolchain_path = "{metal}"',
@@ -264,7 +338,8 @@ class AppleBuildInputsTest(unittest.TestCase):
             for arch in ('arm', 'arm64', 'x64'):
                 build.configure_engine('android_' + arch, 'release', ('--android', '--android-cpu=' + arch),
                                        interpreter=False)
-            self.assertEqual(gn.call_count, 5)
+            build.configure_engine('ios', 'release', ('--ios',), interpreter=True, ios=True)
+            self.assertEqual(gn.call_count, 6)
 
     def test_android_host_sdk_is_checked_at_generation_and_before_publication(self):
         build = self.new_build()

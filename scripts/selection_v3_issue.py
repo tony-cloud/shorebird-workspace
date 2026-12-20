@@ -10,6 +10,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import struct
 import subprocess
 import sys
 import tempfile
@@ -92,6 +93,55 @@ def _check_file(path, expected, limit=PACKAGE):
             digest.update(block)
         v.require(not stream.read(1) and digest.hexdigest() == expected['sha256'],
                   'artifact_unapproved', 'package bytes differ from target')
+
+
+def _check_linked_aot(path, diff_base, payload, limit):
+    """Measure the same bytes used to check the OSBVMC header and digest bindings."""
+    def consume(stream, size, *digests, padding=False):
+        while size:
+            block = stream.read(min(size, 1024 * 1024))
+            v.require(block, 'artifact_unapproved', 'truncated linked AOT input')
+            if padding:
+                v.require(not block.strip(b'\0'), 'artifact_unapproved', 'nonzero OSBVMC padding')
+            for digest in digests:
+                digest.update(block)
+            size -= len(block)
+
+    v.require(diff_base is not None, 'scope_mismatch', 'ios-aot-link requires --diff-base')
+    size = int(payload['artifact']['size'])
+    v.require(0 < size <= limit, 'malformed', 'linked AOT image size')
+    with path.open('rb') as stream:
+        header = stream.read(128)
+        v.require(len(header) == 128, 'artifact_unapproved', 'missing OSBVMC header')
+        (magic, version, header_size, offset, elf_size, count, entry_size, table_offset, flags,
+         text_hash, elf_hash, text_size, patch_text_size, linked_bytes, code_bytes) = struct.unpack(
+            '<8sIIQQIIII32s32sIIII', header)
+        table_end = table_offset + entry_size * count
+        v.require(magic == b'OSBVMC\x00\x01' and version == 1 and header_size == offset
+                  and offset % 16384 == 0 and entry_size == 16 and table_offset == 128 and flags == 0
+                  and table_end <= offset and elf_size >= 4 and offset + elf_size == size
+                  and text_size > 0 and patch_text_size > 0 and linked_bytes <= code_bytes,
+                  'artifact_unapproved', 'invalid OSBVMC v1 header')
+        whole = hashlib.sha256(header)
+        elf = hashlib.sha256()
+        consume(stream, table_end - len(header), whole)
+        consume(stream, offset - table_end, whole, padding=True)
+        elf_magic = stream.read(4)
+        v.require(elf_magic == b'\x7fELF', 'artifact_unapproved', 'invalid embedded ELF magic')
+        whole.update(elf_magic)
+        elf.update(elf_magic)
+        consume(stream, elf_size - len(elf_magic), whole, elf)
+        v.require(not stream.read(1) and whole.hexdigest() == payload['artifact']['sha256']
+                  and elf.digest() == elf_hash, 'artifact_unapproved', 'OSBVMC file or ELF digest mismatch')
+    with diff_base.open('rb') as stream:
+        size = os.fstat(stream.fileno()).st_size
+        v.require(0 < text_size <= size, 'artifact_unapproved', 'invalid release text length')
+        base = hashlib.sha256()
+        text = hashlib.sha256()
+        consume(stream, size - text_size, base)
+        consume(stream, text_size, base, text)
+        v.require(not stream.read(1) and base.hexdigest() == payload['base_artifact_hash']
+                  and text.digest() == text_hash, 'artifact_unapproved', 'diff base or release text digest mismatch')
 
 
 def _snapshot(source, directory, name, expected):
@@ -336,6 +386,7 @@ def main(argv=None):
     sign.add_argument('--payload', type=Path, required=True)
     sign.add_argument('--artifact', type=Path, required=True)
     sign.add_argument('--transport', type=Path, required=True)
+    sign.add_argument('--diff-base', type=Path, help='ios_linker diff-base output required for ios-aot-link')
     sign.add_argument('--package-yaml', type=Path, required=True, help='exact previously admitted YAML for the target')
     sign.add_argument('--native-limit', type=int, default=0, help='explicit host native byte limit, when configured')
     args = parser.parse_args(argv)
@@ -373,7 +424,9 @@ def main(argv=None):
             v.build_signer_eligible(proof, authority)
             v._statement_context(payload, authority, proof.native_limit)
             _check_file(args.transport, payload['transport'], v.PATCH_BLOB)
-            if payload['runtime_profile'] == 'native-aot':
+            if payload['runtime_profile'] == v.IOS_AOT_LINK:
+                _check_linked_aot(args.artifact, args.diff_base, payload, proof.native_limit)
+            elif payload['runtime_profile'] == 'native-aot':
                 _check_file(args.artifact, payload['artifact'], proof.native_limit)
             else:
                 exact_artifact = v.read_limit(args.artifact, v.PATCH_BLOB)

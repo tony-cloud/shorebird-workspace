@@ -27,7 +27,7 @@ import artifact_members as member_tools
 import dart_sdk_lock as sdk_lock
 import p4_local_scope as local_p4
 import release_trust
-from artifact_producer import _FIXTURE_KEY_IDS, _checked_members, _destination_lock
+from artifact_producer import _FIXTURE_KEY_IDS, _checked_members, _destination_lock, _validate_ios_members
 from artifact_routes import ENGINE_PREFIX, materialize_route, sdk_route, toolchain_base
 
 
@@ -956,12 +956,12 @@ def _local_inputs(args, selection: dict, *, volumes: BootVolumes | None = None) 
                                                   installer_uid=os.geteuid(), volumes=volumes)
     scope = local_p4.parse_scope(scope_bytes)
     if volumes is None:
-        if scope['scope'] == local_p4.APPLE_SCOPE:
+        if scope['scope'] in local_p4.APPLE_SCOPES:
             raise InstallError('the Apple local producer scope requires --apple-build-uid')
         signer = _read(args.signer_trust, 64 * 1024)
         release = _read(args.release_trust, 32 * 1024)
     else:
-        if scope['scope'] != local_p4.APPLE_SCOPE:
+        if scope['scope'] not in local_p4.APPLE_SCOPES:
             raise InstallError('--apple-build-uid requires the Apple local producer scope')
         signer = local_p4.read_apple_authority(args.signer_trust, 64 * 1024, volumes=volumes,
                                                transfer=args.bundle, managed_root=args.managed_root)
@@ -978,7 +978,7 @@ def _local_transfer(store: Store, private: Path, catalog: dict, selection: dict,
                  expected_sha=scope['producer_record_sha256'])
     record = record_path.read_bytes()
     local_p4.validate_record(record, selection, catalog, scope)
-    if scope['scope'] == local_p4.APPLE_SCOPE:
+    if scope['scope'] in local_p4.APPLE_SCOPES:
         # The Apple installer authenticates each object as it copies it into
         # private staging. Only those copies are opened to measure or extract.
         return record
@@ -1034,14 +1034,24 @@ def _apple_payloads(store: Store, private: Path, routes: dict, selection: dict, 
         **dict.fromkeys(local_p4.PLATFORM_DILLS, engine + 'common/'),
         ENGINE_PREFIX + f'{local_p4.HOST}/artifacts.zip': engine + 'darwin-x64/',
         ENGINE_PREFIX + f'{local_p4.HOST}/font-subset.zip': engine + 'darwin-x64/',
-        local_p4.APPLE_ROUTE: engine + 'darwin-x64-release/',
         f'tools/patch-{local_p4.HOST}.zip': 'bin/internal/tools/patch/',
     }
+    if local_p4.IOS_ROUTE in routes:
+        projections[local_p4.IOS_ROUTE] = engine + 'ios-release/'
+    else:
+        projections[local_p4.APPLE_ROUTE] = engine + 'darwin-x64-release/'
     payloads = []
     for route, prefix in projections.items():
         pin = routes[route]
         relative = materialize_route(route, pin['revision'], selection['toolchain_id'])
-        copied, members, index = _archive(store, private, route, relative, pin, pin['host'])
+        # Both the host and the iOS engine are delivered as artifacts.zip.
+        staging = private
+        if route == local_p4.IOS_ROUTE:
+            staging = private / 'ios-release'
+            staging.mkdir()
+        copied, members, index = _archive(store, staging, route, relative, pin, pin['host'])
+        if route == local_p4.IOS_ROUTE:
+            _validate_ios_members(copied, members)
         if route in local_p4.PLATFORM_DILLS:
             payloads.extend(_apple_package_payloads(route, copied, members, prefix, index))
         else:

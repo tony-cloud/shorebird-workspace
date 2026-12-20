@@ -112,8 +112,11 @@ deterministic ECDSA for the fixture generator.
   the operator trust boundary.
 - `scripts/selection_v3_issue.py sign-artifact` verifies the current authority
   under the independent pin and uses the exact previously admitted YAML to
-  check the build signer and native image bound. It checks final artifact
-  and transport bytes before invoking the artifact signer. `verify` checks a delegation and optionally a
+  check the build signer and native image bound. For [linked AOT on iOS](../HARDENING_P4_IMPLEMENTATION.md#linked-aot-on-ios),
+  supply `--diff-base` with the exact `ios_linker diff-base` output. The signer
+  checks the whole base hash, OSBVMC v1 header geometry, release text hash,
+  embedded ELF hash and both signed blob measurements. The updater rebuilds
+  the artifact from the delta before use. `verify` checks a delegation and optionally a
   statement or selection with its separately recorded request. Use `--live`
   to require current authority and online response windows.
 - Supply one `--signer 'sha256:<id>=["command","arg"]'` per signing key. The
@@ -141,6 +144,13 @@ and cache handle, and P-256 verification input. The native transport is a zstd
 frame around a bipatch v1 delta. The interpreter transport is a literal-only
 bipatch v1 frame containing a real AEAD envelope with its original fractional
 expiry. The native image and interpreter payload are synthetic content.
+
+The `ios-aot-link` cases use an independent generation 1 under the same test
+trust. `package/ios-aot-link/shorebird.yaml` binds the mode and a 32 KiB native
+budget. The `content/ios-aot-link-*` files contain a synthetic data-plus-text
+base, a complete OSBVMC v1 container with a synthetic ELF, its compressed
+delta and its encrypted delivery. The corpus checks wire and reconstruction
+bytes. Executing a linked snapshot requires a real compiler output and host.
 
 The generator and the corpus use public **DEVELOPMENT-ONLY** keys and synthetic
 package bytes. Their root fingerprints must fail production verification. The
