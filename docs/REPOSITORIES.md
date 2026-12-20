@@ -26,7 +26,7 @@ and watchdog rollback. Production signing and release are separate steps.
 | `depot_tools` | `https://chromium.googlesource.com/chromium/tools/depot_tools.git` | `main` | `e154c8eda5e63cbe85a765ae9d06e2b7af05139e` |
 | `flutter` | `https://github.com/tony-cloud/flutter.git` | `tonycloud/dev` | `02c49b38ac0397aac0bcd63c645f9e47116834ed` |
 | `shorebird` | `https://github.com/tony-cloud/shorebird.git` | `main` | `6de892640071b55b154ee9e1be6e50c19b6b1fef` |
-| `shorebird-server` | `https://github.com/tony-cloud/shorebird-server.git` | `main` | `abb280a96899042447602dffb8876269c3b6e058` |
+| `shorebird-server` | `https://github.com/tony-cloud/shorebird-server.git` | `main` | `ef0455c36e72c48063e7be158b6ae992629f6025` |
 | `updater` | `https://github.com/tony-cloud/shorebird-updater.git` | `main` | `3c748a8d6b61c851577426a60b90e85004446c8e` |
 
 ## Submodule Policy

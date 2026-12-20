@@ -1,18 +1,22 @@
 # External P4 operator handoff
 
-Both macOS and Android transfers are complete. Neither has been installed. P4 remains open until both platforms pass the live release, patch and updater lifecycle. P5 and P6 depend on those results. This handoff follows the [December 4 pause](HARDENING_PAUSE_20261204_EXTERNAL_P4.md).
+Both installers exited 0. All four macOS offline checks passed after repair. Live app fixtures are pending. P4 remains open until both platforms pass the live release, patch and updater lifecycle. P5 and P6 depend on those results. This handoff follows the [December 4 pause](HARDENING_PAUSE_20261204_EXTERNAL_P4.md).
 
 Keep all new work, including caches, logs and temporary files, on TonyCL6APFS-backed storage. Verify the backing images before using paths under `/Volumes/P4AppleProducer` or `/Volumes/P4Android`.
 
 ## Workspace and frozen inputs
 
-The [current inventory](REPOSITORIES.md) pins server `abb280a`, Shorebird CLI `6de89264` and Flutter `02c49b38ac0`. Workspace revision `4fa7ba9` added early checks for Flutter archive layouts and dependency locks. All 25 focused preflight cases passed.
+The [current inventory](REPOSITORIES.md) pins server `ef0455c`, Shorebird CLI `6de89264` and Flutter `02c49b38ac0`. Workspace revision `4fa7ba9` added early checks for Flutter archive layouts and dependency locks. All 25 focused preflight cases passed.
 
-The macOS producer and guest use server `0b717c26`. The successful Android producer uses `abb280a`. Keep the binaries and evidence for each revision separate.
+The macOS producer and guest use server `0b717c26`. The successful Android producer uses `abb280a`. The current server pin changes tests only. Keep the frozen binaries and evidence for each revision separate.
+
+The packaged engines passed export checks for all three Android ABIs and macOS ARM64. See `build/p4-exports-a31a354/check.log`.
 
 ## Server validation
 
 Server `c05dfe8` added revocable sessions and organization-scoped service keys. Revision `e78ff3e` checks app ownership during writes and concurrent transfers. Revision `abb280a` exchanges verified GitHub Actions tokens for short-lived service access. At that revision, 193 tests passed across SQLite and PostgreSQL 15, including simulated GitHub requests.
+
+At `ef0455c`, the test for competing assignment and revocation passed four times on SQLite and four times on PostgreSQL 15.14. See `build/race.NvmnVv`.
 
 The native macOS ARM64 [server self-update](../shorebird-server/docs/SELF_UPDATE.md) smoke run used development signatures with migrations 016 and 017. It rejected tampering with HTTP 422 and verified rollback, watchdog quarantine and a healthy update. Evidence is in `build/self-update-abb280a.BuaMME9M`. The app updater lifecycle remains open.
 
@@ -30,13 +34,17 @@ Use official Flutter 3.47.8 engine revision `cf636b1dfb818dd6a3ff16e390e93b1a036
 
 Keep the original VM stopped. It shares its `macid` with the independent clone. Use only clone UUID `625c4ee5-249d-4028-8b33-5f82f079aa91` at `build/p4-macos-guest-20261204/Shorebird P4 macOS.macvm`.
 
-Xcode 27 is installed. Command-line Git in the guest still requires Xcode license acceptance. The build account is `p4build` (UID 502). Host staging at `/Volumes/P4AppleProducer/guest-inputs-24796a4/` includes DaliMaster `4e515e0e02ec3fbd00beec6cab15c76bbf0682a8` and the stamped server.
+The guest has accepted the Xcode 27 license and completed first-launch setup. The build account is `p4build` (UID 502). Host staging at `/Volumes/P4AppleProducer/guest-inputs-24796a4/` includes DaliMaster `4e515e0e02ec3fbd00beec6cab15c76bbf0682a8` and the stamped server.
 
-The guest has the server and app sources at `/opt/p4/src/server` and `/opt/p4/src/dalimaster`. Use `/opt/p4/work/v/bin/python` for the fixture and `/opt/homebrew/opt/postgresql@15/bin` for PostgreSQL. The CocoaPods Ruby API reported version 1.16.2.
+The guest fixture is at `/opt/p4/work/f/src`. Run it with the `p4build`-owned DaliMaster copy at `/opt/p4/work/f/dm` and the server at `/opt/p4/src/server`. Use `/opt/p4/work/v/bin/python` for the fixture and `/opt/homebrew/opt/postgresql@15/bin` for PostgreSQL. The CocoaPods CLI check passed. The Ruby API reported version 1.16.2.
 
 Four boot Data tests passed in the guest using the user-owned copy at `/opt/p4/work/gi89`. Never run that copy with elevated privileges.
 
-All 29 files matched on readback from the clone under `/opt/p4/work/r2/{store,provision,source.tar}`. The temporary SFTP service has stopped. The root operator still needs to verify the inputs and complete the [managed installation](HARDENING_P4_APPLE_MANAGED.md). Enroll the foreground build account by UID. Follow the [host signing procedure](HARDENING_P4_EXTERNAL_SIGNING.md) and [DaliMaster runtime guide](HARDENING_P4_DALIMASTER_SIGNING.md) for the macOS ARM64 interpreter runs. Include Keychain enrollment and reopen.
+All 29 files matched on readback from the clone under `/opt/p4/work/r2/{store,provision,source.tar}`. The temporary SFTP service has stopped. The initial [managed installation](HARDENING_P4_APPLE_MANAGED.md) exited 0 after restoring the full frozen scripts and schemas, including the public test fixture vector.
+
+The first offline precache rejected the parent directory `flutter/bin/cache/shorebird` because it was missing from the inventory. The installer repair at workspace revision `6cd484a` succeeded with the corrected inventory. The layout file has mode `0644` and the private state directory has mode `0700`. All four offline checks passed for precache, the ARM64 engine, `gen_snapshot_arm64` and the patch resolver. See `/Library/P4R2/repair.log` and `/Library/P4R2/check2.log` in the guest.
+
+Follow the [host signing procedure](HARDENING_P4_EXTERNAL_SIGNING.md) and [DaliMaster runtime guide](HARDENING_P4_DALIMASTER_SIGNING.md) for the macOS ARM64 interpreter runs. Include Keychain enrollment and reopen.
 
 ## Android producer
 
@@ -48,8 +56,8 @@ Use the 480 MiB transfer at `/Volumes/P4Android/job-a31a354/transfer` for instal
 
 The earlier freeze `663320a2` produced no transfer because macOS SDK 27 TAPI stubs blocked the host `flatc` link. With the SDK fix, all 29 tests and the ARM64 host `flatc` build passed. All 9,959 Android target compile commands stayed unchanged.
 
-The matching server and launch instructions are in `/Volumes/P4Android/job-a31a354/runtime-inputs`. The lifecycle parser verified a clean `abb280a` build with SHA-256 `abc842b38a3d750dd5ccbb343c906c243dd129355f7b60ba37035e55ecea5219`. Enroll a separate cache writer and a private group shared with the Gradle caller before the protected installation. Keep the authority directory outside the installation and transfer store.
+The matching server and launch instructions are in `/Volumes/P4Android/job-a31a354/runtime-inputs`. The lifecycle parser verified a clean `abb280a` build with SHA-256 `abc842b38a3d750dd5ccbb343c906c243dd129355f7b60ba37035e55ecea5219`. The protected installer exited 0 using a temporary user and group. Keep the authority directory outside the installation and transfer store.
 
 ## Live evidence
 
-After installation, run the macOS ARM64 interpreter and Android ARM64 native-AOT fixtures against SQLite and PostgreSQL in separate work directories. Record redacted receipts for stock release and patch publication, cold launch, offline use, expiry, revocation, rejection and recovery under the [P4 exit conditions](HARDENING_P4_IMPLEMENTATION.md#commands-and-live-exit-conditions). Keep VM and emulator results separate from physical-device and store evidence in the [phase contract](HARDENING_IMPLEMENTATION_CONTRACT.md).
+Run the macOS ARM64 interpreter and Android ARM64 native-AOT fixtures against SQLite and PostgreSQL in separate work directories. Record redacted receipts for stock release and patch publication, cold launch, offline use, expiry, revocation, rejection and recovery under the [P4 exit conditions](HARDENING_P4_IMPLEMENTATION.md#commands-and-live-exit-conditions). Keep VM and emulator results separate from physical-device and store evidence in the [phase contract](HARDENING_IMPLEMENTATION_CONTRACT.md).
