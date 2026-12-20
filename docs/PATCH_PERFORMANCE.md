@@ -1,4 +1,9 @@
-# iOS patch-route performance (first on-device numbers)
+# iOS patch-route performance
+
+See the [protocol 3 iPad results](#protocol-3-on-a-physical-ipad-2026-12-20-utc)
+for the signed R2 build. Earlier sections use different releases and baselines.
+
+## First on-device numbers
 
 Measured 2026-11-03 on a physical iPad Pro 13-inch (M4), release mode, development
 signing (no JIT, no debugger), with the then-current iOS engine build
@@ -350,3 +355,55 @@ old time / new time on the variant where the metric is simulated:
   running) behave as before.
 - Frames still not measured: the ETS6 local-network dialog of another app was
   on screen at the start and end.
+
+## Protocol 3 on a physical iPad (2026-12-20 UTC)
+
+The signed production-mode release at `cee9517` used the
+[R2 pins and overlay](ios-linker/PROTOCOL_3.md#r2-validation-on-the-mac)
+(`d641f98`), Xcode 27 with iOS LTO disabled, a local service and a disposable
+test authority. Harness `375370f` ran without a debugger on one 120 Hz iPad.
+The measurement window ended on December 21 local time. The
+[dataset](validation/ios-mixed-mode-protocol3-20261220.json) includes release
+hashes, patch sizes, lifecycle reports and per-run measurements.
+
+Each condition had three cold launches with ten seconds of foreground
+animation per launch. The harness recorded frame timings for all 14,404
+ticks. Each timing cell gives the median of the three run medians and the
+median of the three run p90s in milliseconds. Counts sum all three runs.
+
+| Condition | Build (median / p90) | Raster (median / p90) | Total span (median / p90) | Frames | > 8.4 ms | > 16.7 ms |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| V0 release | 1.032 / 1.474 | 0.507 / 0.713 | 1.788 / 2.448 | 3,599 | 1 | 1 |
+| P0 unchanged patch | 0.820 / 1.122 | 0.445 / 0.493 | 1.568 / 1.871 | 3,602 | 0 | 0 |
+| P1 kernel tag | 2.093 / 2.587 | 0.535 / 0.650 | 2.924 / 3.382 | 3,601 | 0 | 0 |
+| P2 UI weight | 1.162 / 1.477 | 0.445 / 0.495 | 1.904 / 2.191 | 3,602 | 0 | 0 |
+
+One V0 frame exceeded both thresholds. P1 had the highest median build time
+(2.03× V0) and total span (1.64× V0). No patched frame exceeded 8.4 ms in
+this workload.
+
+Microbenchmark times are medians of run medians in µs per repetition.
+Ratios compare each patch with V0 from the same run series.
+
+| Microbenchmark | V0 | P0 | P1 | P2 |
+| --- | ---: | ---: | ---: | ---: |
+| numeric_loop | 5,924 | 5,755 (0.97×) | 25,355 (4.28×) | 5,838 (0.99×) |
+| virtual_interface_calls | 1,949 | 1,979 (1.02×) | 39,065 (20.04×) | 2,163 (1.11×) |
+| list_map_ops | 4,369 | 4,526 (1.04×) | 31,383 (7.18×) | 4,589 (1.05×) |
+| string_building | 11,847 | 12,223 (1.03×) | 32,544 (2.75×) | 12,329 (1.04×) |
+| object_allocation | 6,237 | 6,324 (1.01×) | 41,357 (6.63×) | 6,328 (1.01×) |
+| aot_hotpath_getter | 588 | 629 (1.07×) | 643 (1.09×) | 8,037 (13.67×) |
+
+P1 changed the tag returned by one function. The five microbenchmarks that
+exercise it took 2.75× to 20.04× their V0 median time.
+The changed P2 getter took 13.67× its V0 time. Unchanged microbenchmarks
+ranged from 0.97× to 1.11× V0. The frame results apply to this animation
+on this device. An app that spends more of each frame in changed code may
+see different timings.
+
+The linker reused 100% of instruction bytes for P0, 99.532741% for P1 and
+99.722663% for P2. Each reconstructed artifact occupied 2,753,496 bytes.
+The corresponding deltas before transport encryption were 49,167, 49,181
+and 49,259 bytes. These byte fractions do not measure how often changed
+code executes. See the [device cycle](ios-linker/PROTOCOL_3.md#physical-ipad-cycle)
+for the separate tamper test. This benchmark did not measure startup latency.

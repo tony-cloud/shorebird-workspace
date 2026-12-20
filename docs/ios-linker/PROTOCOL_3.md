@@ -4,13 +4,36 @@ The signed stock release passed. Independent approval and `release-finalize`
 succeeded with the original draft IPA on the local test authority. The hosted
 service was outside this run.
 
-Installation on a physical iPad succeeded. The device listed exactly one
-benchmark app, but required its passcode on the first launch attempt. No
-patch transitions or performance measurements were recorded. Production
-acceptance remains open.
+The physical iPad ran the signed release at `cee9517` and patches P0, P1
+and P2. Harness `375370f` recorded [14,404 frame timings](../PATCH_PERFORMANCE.md#protocol-3-on-a-physical-ipad-2026-12-20-utc)
+across twelve cold launches without a debugger on December 20, 2026 UTC.
+The [acceptance matrix](../ACCEPTANCE_MATRIX.md) tracks the separate
+variant, data retention and CI requirements.
 
-The [earlier iPad measurements](../PATCH_PERFORMANCE.md) used other builds and
-delivery paths. They cannot establish performance for this protocol 3 release.
+## Physical iPad cycle
+
+The [exported results](../validation/ios-mixed-mode-protocol3-20261220.json)
+cover 12 benchmark samples and 17 lifecycle transitions. The app enrolled,
+downloaded encrypted patches under signed `PAID` assignments and redeemed
+the keys. P0, P1 and P2 were patch numbers 1, 2 and 3. P1 changed the kernel
+tag from 1 to 2. P2 restored tag 1 and changed the chip weight from 3 to 4.
+
+P2 restarted with both running and next patch set to 3 while the updater
+endpoints were stopped. The reporting proxy stayed up. Rollback took the
+app from P2 through BASE to P1, then back to BASE.
+
+For patch 4, the 49,178-byte plaintext delta produced a 49,194-byte encrypted
+delivery. The recorder missed the hashes of the first altered stream because
+it had no content length. After the recorder fix in `8eaba21`, the harness
+repeated the authenticated check with the same assignment and retained the
+original benchmark samples. The updater rejected the altered delivery with
+status `-1` and `content_unavailable`. A cold launch ran BASE. Retrying the
+intact delivery under the same grant activated kernel tag 4. The final rollback
+reported BASE for both running and next boot.
+
+This cycle covered recovery from a damaged download. Missing-key recovery,
+the full variant and data retention lifecycle, and CI at the integration
+revision still need separate evidence.
 
 ## Host evidence
 
@@ -196,9 +219,9 @@ python3 scripts/ios_aot_device/cycle.py run --work "$WORK" \
   --cli-requirement "$CLI_REQUIREMENT" --through summary
 ```
 
-After unlocking the iPad with its passcode, repeat only the `run` command
-with the same `WORK` and publisher inputs. The cycle skips the completed
-release and install phases and resumes at the first launch.
+If the first launch requires a passcode, unlock the iPad and repeat only
+the `run` command with the same `WORK` and publisher inputs. The cycle skips
+completed release and install phases.
 
 ## Selection and recovery
 
@@ -215,7 +238,7 @@ a missing key, expect `key_unavailable`, keep the ciphertext and run BASE.
 The next update check should offer key-only recovery. After successful recovery
 the patch can run on the following launch.
 
-## Production checks still required
+## Production acceptance checklist
 
 1. Follow the [CLI publication flow](../../shorebird/docs/selection-v3-publication.md)
    with independent trust pins, HTTPS and the same authorized hardened producer
