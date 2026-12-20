@@ -1015,10 +1015,25 @@ BUILD_FAILURES = {
 }
 
 
-def build_findings(tail):
+LAUNCH_FAILURES = {
+    'device-locked': r'device(?: is| was| remains)? locked|deviceislocked|unlock (?:the |your )?device|passcode locked',
+    'device-unavailable': (r'device (?:is )?(?:unavailable|offline|disconnected|not connected|not found)'
+                           r'|no (?:matching )?devices? (?:found|available)|unable to find (?:a |the )?device'
+                           r'|failed to connect to (?:the )?device'),
+    'launch-denied': r'request (?:was )?denied|requestdenied|launch (?:was )?denied|not allowed to launch',
+    'app-not-installed': r'(?:app|application) (?:is )?not installed|applicationnotfound|not installed on (?:the )?device',
+    'developer-mode-disabled': r'developer mode (?:is )?(?:disabled|not enabled)|developermodedisabled',
+    'launch-timeout': r'timed out|timeout expired',
+}
+
+
+def build_findings(tail, operation=None):
     # Error messages can echo any input, including credentials in source snippets.
     # Emit only fixed categories and compiler coordinates, never matched messages or paths.
     text = re.sub(rb'\x1b\[[0-?]*[ -/]*[@-~]', b'', tail).decode('utf-8', 'replace').lower()
+    if operation == 'cold-launch':
+        return {'categories': [label for label, pattern in LAUNCH_FAILURES.items() if re.search(pattern, text)],
+                'locations': []}
     categories = [label for label, pattern in BUILD_FAILURES.items() if re.search(pattern, text)]
     locations = []
     for match in re.finditer(
@@ -1059,7 +1074,7 @@ def observe_build(child, timeout, work, operation):
     finally:
         if child.returncode != 0:
             report = {'operation': operation, 'exit_code': child.returncode,
-                      **{name: build_findings(tail) for name, tail in tails.items()}}
+                      **{name: build_findings(tail, operation) for name, tail in tails.items()}}
             try:
                 fd = os.open(work / 'build-diagnostics.json', os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
                 with os.fdopen(fd, 'wb') as output:
@@ -1134,7 +1149,11 @@ class Lifecycle:
                 timeout=None, diagnose_build=None):
         cwd = cwd or self.work
         args = list(map(str, command))
-        self.event('command-start', step=name, argv=display_argv(args), cwd=str(cwd))
+        launch = (name.startswith('cold-launch-')
+                  and args[:5] == ['xcrun', 'devicectl', 'device', 'process', 'launch'])
+        if launch and self.args.build_diagnostics and not capture and input is None:
+            diagnose_build = 'cold-launch'
+        self.event('command-start', step=name, argv=args[:5] if launch else display_argv(args), cwd=str(cwd))
         try:
             child = subprocess.Popen(args, cwd=cwd, env=env if env is not None else self.env,
                                      stdin=subprocess.DEVNULL if input is None else subprocess.PIPE,
@@ -2513,7 +2532,7 @@ def parser():
     result.add_argument('--build-timeout', type=int, default=1800)
     result.add_argument('--build-diagnostics', action='store_true',
                         help='write private failure categories and compiler locations to WORK_DIR/build-diagnostics.json '
-                             'when a stock CLI release or patch build fails')
+                             'when a stock CLI release, patch build or iOS cold launch fails')
     result.add_argument('--observation-timeout', type=int, default=60)
     result.add_argument('--offline-window', type=int, default=75)
     return result

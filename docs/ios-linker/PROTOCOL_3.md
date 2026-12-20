@@ -1,6 +1,14 @@
 # Protocol 3 on iOS ARM64
 
-Production acceptance and physical-device performance validation remain open.
+The signed stock release passed. Independent approval and `release-finalize`
+succeeded with the original draft IPA on the local test authority. The hosted
+service was outside this run.
+
+Installation on a physical iPad succeeded. The device listed exactly one
+benchmark app, but required its passcode on the first launch attempt. No
+patch transitions or performance measurements were recorded. Production
+acceptance remains open.
+
 The [earlier iPad measurements](../PATCH_PERFORMANCE.md) used other builds and
 delivery paths. They cannot establish performance for this protocol 3 release.
 
@@ -16,6 +24,22 @@ activation, or measure startup and frame times.
 
 ### R2 validation on the Mac
 
+The seven-file R2 installation at `d641f98` passed the signed CLI and Flutter
+version checks, offline iOS precaching and linker and patch tool resolution.
+The mounted installation verified before and after the live tamper checks.
+The verifier rejected all 18 damaged variants and a writable copy.
+
+A standalone diagnostic with the corrected provider verified the IPA exported
+by Xcode during the six-file retry.
+
+| R2 installation at `d641f98` | SHA-256 |
+| --- | --- |
+| Bootstrap source archive | `05df6d0d898b1afe224c455781b509af5ca601225a1a2d1a66c9086b033fe519` |
+| Corrected Apple provider source | `3b56ca1a9e1ca53e555718f5dc9d3e04815d00e357e4fefc860d94e70fe420e4` |
+| Developer ID signed CLI | `e7c69003f11044ee6e6c7cac2b407a92480aee96311993a6908d902945b1d169` |
+| Deployment record | `89e29f6f6d772409c4ce1c5d452581e561615c1d936e471309def244718e441b` |
+| Installation receipt | `dcd1da224e8dda0ff03d96163131b4062995b1b6f300d7e46e242bdcfc2dc227` |
+
 The R2 producer passed with Xcode 27's Apple linker and iOS link-time
 optimization disabled. The build used base `a0753868` and frozen workspace
 `81f5e098a44fdd8edc5e9b5ba5604524542e5f78`, with Flutter
@@ -23,27 +47,9 @@ optimization disabled. The build used base `a0753868` and frozen workspace
 `6dcd207172a327f6b57ee5f6dc0b126326f6dd77`, Dart SDK `adc517ba05e`,
 updater `2746abc8` and Go server `2f259971`.
 
-| First R2 deployment | SHA-256 |
-| --- | --- |
-| Bootstrap source archive | `05df6d0d898b1afe224c455781b509af5ca601225a1a2d1a66c9086b033fe519` |
-| Developer ID signed CLI | `30861bfd786544df99bd6e83eab6ad16eaf13ad8c65b2973e82055370a9cdafa` |
-| Deployment record | `c36d2e6dcc4e71af8f9de6083a47c254ab080f0d19c8b20993d590e2bc00e154` |
-
-Both the initial installation and the six-file retry passed live verification
-before and after the verifier rejected 18 damaged variants and a writable
-copy. The first deployment used offline Developer ID signing. The CLI and
-Flutter returned their versions. Offline iOS precaching passed, and Flutter
-resolved the linker and patch tool.
-
-App signing failed on the first deployment. Apple's `rsync` ignored `--chmod`
-and retained modes `0555` and `0444` on the copied framework. With the
-six-file binding, Xcode archived the app and exported the IPA. Production
-verification then failed because the provider check passed the certificate
-prefix separately to `codesign` and omitted the XML flag for entitlements.
-
-These runs used test trust material outside the deployed service. The
-seven-file installation below needs fresh verification. Publication, iPad
-activation and performance measurements remain pending.
+The first two installations also passed the tamper checks. App signing failed
+on the first because Apple's `rsync` preserved read-only framework permissions.
+The six-file retry reached IPA export but failed provider verification.
 
 ## Release inputs
 
@@ -109,7 +115,10 @@ for two additional Flutter files under `flutter/packages/flutter_tools/lib/src/`
   stays read-only.
 - `shorebird/shorebird_apple_provider_admission.dart` requests entitlements
   with `--xml --entitlements -` and passes `--extract-certificates=$prefix`
-  as one argument to `codesign`.
+  as one argument to `codesign`. On iOS the build manifest must omit runtime
+  signer pins. The provider checks the Apple distribution signature and
+  provisioning profile.
+  On macOS it checks the signing team against the verified build manifest.
 
 Supply no separate source archive. The SHA-256 of
 `.shorebird-install/signed-ios.json` identifies the deployment and binds the
@@ -159,6 +168,17 @@ and rechecks the original. Omit both scratch options for an intact check only.
 A passing check establishes local integrity for the tested install. Publication, device activation and
 timings need separate evidence.
 
+Use Python 3.10 or newer with the [selection dependencies](../schemas/selection-v3.md).
+The issuer resolves interpreter symlinks and filters the environment, so a
+symlinked virtual environment can lose access to its packages. Choose a fresh
+`VENV` on external APFS outside Git and use it for both `prepare` and `run`.
+
+```sh
+python3 -m venv --copies "$VENV"
+. "$VENV/bin/activate"
+python3 -m pip install PyYAML 'cryptography>=43' jsonschema
+```
+
 Choose a fresh private `WORK` outside Git. Supply the matching production-mode
 trust directory outside Git, server binary, Mac LAN address, provisioned
 device and installed ad hoc distribution profile. Use the same four publisher
@@ -175,6 +195,10 @@ python3 scripts/ios_aot_device/cycle.py run --work "$WORK" \
   --cli "$CLI" --managed-install "$ROOT" --cli-sha256 "$CLI_SHA256" \
   --cli-requirement "$CLI_REQUIREMENT" --through summary
 ```
+
+After unlocking the iPad with its passcode, repeat only the `run` command
+with the same `WORK` and publisher inputs. The cycle skips the completed
+release and install phases and resumes at the first launch.
 
 ## Selection and recovery
 

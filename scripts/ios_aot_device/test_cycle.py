@@ -17,6 +17,33 @@ lan = cycle.lan
 p4 = cycle.p4
 
 
+class IssuerDependencyTests(unittest.TestCase):
+    def test_uses_resolved_issuer_python_and_filtered_environment(self):
+        run = cycle.Cycle.__new__(cycle.Cycle)
+        run.verifier_env = {'HOME': '/fixture'}
+        run.command = Mock()
+        run.check_issuer_dependencies()
+        args, kwargs = run.command.call_args
+        self.assertEqual(args[1][:2], [p4.PYTHON, '-c'])
+        self.assertIn('import yaml', args[1][2])
+        self.assertIn('cryptography.hazmat', args[1][2])
+        self.assertIs(kwargs['env'], run.verifier_env)
+        self.assertEqual(kwargs['cwd'], cycle.SCRIPTS)
+
+    def test_failed_probe_stops_prepare_before_saving_cycle(self):
+        run = cycle.Cycle.__new__(cycle.Cycle)
+        run.command = Mock(side_effect=[b'revision', p4.LifecycleError('issuer-dependencies exited 1')])
+        run.prepare_service_inputs = Mock()
+        run.private_inputs = []
+        run.verifier_env = {}
+        run.bootstrap_service = Mock()
+        run.save = Mock()
+        with self.assertRaisesRegex(p4.LifecycleError, 'PyYAML and cryptography.*venv --copies'):
+            run.prepare({})
+        run.bootstrap_service.assert_called_once()
+        run.save.assert_not_called()
+
+
 class IdentityAuditTests(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()

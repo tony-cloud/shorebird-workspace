@@ -270,6 +270,17 @@ class Cycle(p4.Lifecycle):
         self.state.update(profile_sha256=wire.H(data), signer_sha1=options['signingCertificate'])
         return options
 
+    def check_issuer_dependencies(self):
+        # Match the issuer script's import path and credential-filtered environment.
+        try:
+            self.command('issuer-dependencies',
+                         [p4.PYTHON, '-c', 'import yaml; from cryptography.hazmat.primitives.asymmetric import ec'],
+                         cwd=SCRIPTS, env=self.verifier_env, timeout=30)
+        except p4.LifecycleError as error:
+            raise p4.LifecycleError(
+                f'{error}. Check PyYAML and cryptography with {p4.PYTHON}. '
+                'Use python3 -m venv --copies on external APFS and retry prepare with fresh WORK.') from None
+
     def prepare(self, options):
         revision = self.command(
             'server-revision', ['git', 'rev-parse', 'HEAD'],
@@ -278,6 +289,7 @@ class Cycle(p4.Lifecycle):
         # The key files must survive the separate prepare/run invocations.
         self.private_inputs.clear()
         self.bootstrap_service()
+        self.check_issuer_dependencies()
         with socket.socket() as offline:
             offline.bind((self.state['host'], self.state['offline_port']))
             self.state['offline_port'] = offline.getsockname()[1]
