@@ -1,7 +1,9 @@
 from datetime import datetime, timedelta, timezone
 import hashlib
+import http.client
 import io
 from pathlib import Path
+import socket
 import tempfile
 import unittest
 from unittest.mock import Mock, patch
@@ -406,6 +408,41 @@ class ObservationTests(unittest.TestCase):
                 self.assertEqual(traffic.corruption['altered'], hashlib.sha256(altered).hexdigest())
             else:
                 self.assertEqual(body, altered)
+
+    def test_chunked_delivery_records_only_after_terminating_chunk(self):
+        handler = lan.DeviceProxy.__new__(lan.DeviceProxy)
+        headers = b'HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n'
+        chunks = b'3\r\nabc\r\n2\r\nde\r\n'
+        for end in (b'0\r\n\r\n', b''):
+            client, server = socket.socketpair()
+            with self.subTest(end=end), client, server, http.client.HTTPResponse(client) as response:
+                server.sendall(headers + chunks + end)
+                server.shutdown(socket.SHUT_WR)
+                response.begin()
+                handler.wfile = io.BytesIO()
+                traffic = p4.DeviceTraffic('corrupt-delivery')
+                if not end:
+                    with self.assertRaises(http.client.IncompleteRead):
+                        handler.stream_response(response, traffic, True)
+                    self.assertIsNone(getattr(traffic, 'corruption', None))
+                    continue
+                handler.stream_response(response, traffic, True)
+                self.assertEqual(handler.wfile.getvalue(), b'`bcde')
+                self.assertEqual(traffic.corruption, dict(size=5, original=hashlib.sha256(b'abcde').hexdigest(),
+                                                          altered=hashlib.sha256(b'`bcde').hexdigest()))
+
+    def test_invalid_or_empty_delivery_has_no_corruption_record(self):
+        handler = lan.DeviceProxy.__new__(lan.DeviceProxy)
+        for body, length in ((b'abc', '2'), (b'abc', '4'), (b'abc', '+3'), (b'abc', ''),
+                             (b'abc', 'invalid'), (b'', None), (b'', '0')):
+            with self.subTest(body=body, length=length):
+                response = io.BytesIO(body)
+                response.status = 200
+                response.getheader = Mock(return_value=length)
+                handler.wfile = io.BytesIO()
+                traffic = p4.DeviceTraffic('corrupt-delivery')
+                handler.stream_response(response, traffic, True)
+                self.assertIsNone(getattr(traffic, 'corruption', None))
 
     def test_patch_edits_do_not_accumulate(self):
         base = (cycle.BENCH / 'lib/kernel.dart').read_text()

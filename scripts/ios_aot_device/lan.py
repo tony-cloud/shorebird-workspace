@@ -133,5 +133,7 @@ class DeviceProxy(p4.Proxy):
             size += len(block)
             altered.update(block)
             self.wfile.write(block)
-        if size and size == int(response.getheader('Content-Length', '0')):
+        # Chunked deliveries end at the terminating chunk without a declared length.
+        length = response.getheader('Content-Length')
+        if size and (length is None or (re.fullmatch(r'[0-9]+', length) and length.lstrip('0') == str(size))):
             traffic.corruption = dict(original=original.hexdigest(), altered=altered.hexdigest(), size=size)
