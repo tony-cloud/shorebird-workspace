@@ -515,13 +515,45 @@ class AppleLifecycleTests(unittest.TestCase):
             '1' * 64, '2' * 64, '3' * 64,
         )
 
-    def test_apple_source_uses_full_interpreter_and_publisher_only_license(self):
-        original = harness.source_settings('test', 'https://127.0.0.1:1234', b'ca', interpreter=True)
-        patch = harness.source_settings('test', 'https://127.0.0.1:1234', b'ca', 'paid', interpreter=True)
-        self.assertEqual(original['aot_patch_runtime_mode'], 'dart-bytecode-interpreter')
-        self.assertIs(original['aot_patch_full_replacement'], True)
-        self.assertEqual(patch.pop('aot_patch_license_type'), 'paid')
-        self.assertEqual(patch, original)
+    def test_apple_publish_preserves_free_baseline_and_uses_distinct_artifact_keys(self):
+        with tempfile.TemporaryDirectory() as directory:
+            run = harness.Lifecycle.__new__(harness.Lifecycle)
+            run.project = run.work = Path(directory)
+            run.app_id, run.origin, run.platform = 'test', 'https://127.0.0.1:1234', 'macos'
+            run.tls = {'update-ca.der': run.work / 'ca.der'}
+            run.tls['update-ca.der'].write_bytes(b'ca')
+            run.apple = apple.DaliMaster(run)
+            source = run.project / 'shorebird.yaml'
+
+            def settings():
+                return {key: json.loads(value) for key, value in
+                        (line.split(': ', 1) for line in source.read_text().splitlines())}
+
+            run.write_yaml()
+            original = settings()
+            self.assertEqual(original['aot_patch_runtime_mode'], 'dart-bytecode-interpreter')
+            self.assertIs(original['aot_patch_full_replacement'], True)
+            self.assertEqual(original['aot_patch_base_flavor_id'], 'free')
+            self.assertEqual(original['aot_patch_base_license_type'], 'free')
+            self.assertNotIn('aot_patch_license_type', original)
+            self.assertNotIn('aot_patch_key_hex', original)
+            ids = []
+
+            def capture(step, *args, extra_env):
+                self.assertEqual(settings(), {**original, 'aot_patch_license_type': 'paid'})
+                self.assertEqual(args[args.index('--variant') + 1], variant)
+                ids.append(extra_env['SHOREBIRD_AOT_PATCH_KEY_ID'])
+                self.assertRegex(extra_env['SHOREBIRD_AOT_PATCH_KEY_HEX'], r'^[0-9a-f]{64}$')
+                raise harness.LifecycleError('captured publication')
+
+            run.cli_run = capture
+            for variant in ('paid-first', 'paid-second'):
+                with self.assertRaisesRegex(harness.LifecycleError, 'captured publication'):
+                    run.publish(variant, variant)
+                self.assertEqual(settings(), original)
+            self.assertEqual(ids[0], original['aot_patch_key_id'])
+            self.assertTrue(all(ids))
+            self.assertNotEqual(*ids)
 
 
 if __name__ == '__main__':

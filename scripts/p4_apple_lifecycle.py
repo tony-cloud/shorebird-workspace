@@ -474,6 +474,7 @@ class DaliMaster:
     def __init__(self, run):
         self.run = run
         self.keys = ArtifactKeys()
+        self.artifact_key_ids = {variant: 'p4-' + uuid.uuid4().hex for variant in ('paid-first', 'paid-second')}
         self.listener = None
         self.process = None
         self.app = None
@@ -481,6 +482,17 @@ class DaliMaster:
         self.run_id = uuid.uuid4().hex
         self.data_marker = None
         self.saw_installation_key = False
+
+    def interpreter_policy(self):
+        # Comparison builds retain the release's default key ID. V3 grants
+        # select the actual key for each signed paid artifact.
+        return {
+            'aot_patch_runtime_mode': 'dart-bytecode-interpreter',
+            'aot_patch_full_replacement': True,
+            'aot_patch_base_flavor_id': 'free',
+            'aot_patch_base_license_type': 'free',
+            'aot_patch_key_id': self.artifact_key_ids['paid-first'],
+        }
 
     def preflight_runtime(self):
         self.uid, self.home = require_isolation(self.run.args.apple_isolated_user)
@@ -748,12 +760,6 @@ class DaliMaster:
         hash_field = 'aot_patch_base_snapshot_hash'
         current_hash = current.pop(hash_field)
         base.pop(hash_field)
-        # The stock comparison builder can encode these absent baseline
-        # metadata fields as empty strings. The installed reader treats both
-        # spellings as absent.
-        for key in ('aot_patch_key_id', 'aot_patch_base_license_type', 'aot_patch_base_flavor_id'):
-            if key not in base and current.get(key) == '':
-                current.pop(key)
         require(current == base, 'Interpreter comparison build changed the installed updater policy')
         baseline = current['aot_patch_replacement_base']
         require(Path(baseline).name == baseline and

@@ -728,16 +728,15 @@ def read_android_yaml(archive_path):
         return archive.read(matches[0])
 
 
-def source_settings(app_id, origin, ca_der, license_type=None, *, interpreter=False):
+def source_settings(app_id, origin, ca_der, license_type=None, *, interpreter_policy=None):
     settings = {
         'app_id': app_id, 'base_url': origin, 'auto_update': False,
         CA_YAML: b64(ca_der), 'patch_verification': 'strict',
         'patch_response_verification': 'required',
         'aot_patch_app_build_id': VERSION, 'aot_patch_runtime_mode': 'native-aot',
     }
-    if interpreter:
-        settings.update(aot_patch_runtime_mode='dart-bytecode-interpreter',
-                        aot_patch_full_replacement=True)
+    if interpreter_policy is not None:
+        settings.update(interpreter_policy)
     if license_type is not None:
         settings['aot_patch_license_type'] = license_type
     return settings
@@ -1581,7 +1580,7 @@ class Lifecycle:
 
     def write_yaml(self, license_type=None):
         settings = source_settings(self.app_id, self.origin, self.tls['update-ca.der'].read_bytes(), license_type,
-                                   interpreter=self.apple is not None)
+                                   interpreter_policy=self.apple.interpreter_policy() if self.apple else None)
         yaml = '\n'.join(f'{name}: {json.dumps(value)}' for name, value in settings.items()) + '\n'
         write_private(self.project / 'shorebird.yaml', yaml.encode())
 
@@ -1597,8 +1596,8 @@ class Lifecycle:
             int(time.time()), minimum=self.selected['min_delegations_version'], production=True,
         )
         policy = wire._compiled_yaml(compiled.split(b'\nshorebird_build_manifest: ', 1)[0])
-        runtime_mode = 'dart-bytecode-interpreter' if self.apple else 'native-aot'
-        require(policy.get('aot_patch_runtime_mode') == runtime_mode and
+        runtime = self.apple.interpreter_policy() if self.apple else {'aot_patch_runtime_mode': 'native-aot'}
+        require(all(policy.get(key) == value for key, value in runtime.items()) and
                 (not self.apple or policy.get('aot_patch_full_replacement') is True) and
                 policy.get(CA_YAML) == b64(self.tls['update-ca.der'].read_bytes()) and
                 policy.get('base_url') == self.origin and policy.get('auto_update') is False and
@@ -1724,7 +1723,7 @@ class Lifecycle:
                           variant, '--publication-work-dir', str(work), '--dart-define=P4_CONTENT=' + content)
             if self.apple:
                 key = secrets.token_bytes(32)
-                key_id = 'p4-' + uuid.uuid4().hex
+                key_id = self.apple.artifact_key_ids[variant]
                 self.cli_run('stock-patch-' + variant, *patch_args,
                              '--no-codesign' if external else '--codesign',
                              '--', '--target-platform=darwin-arm64', '--no-pub',
