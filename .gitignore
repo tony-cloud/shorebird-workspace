@@ -9,6 +9,7 @@ engine/
 sdk/
 
 # Root scratch output.
+/.build/
 /private/
 build_log*.txt
 build_patched_sdk.*
