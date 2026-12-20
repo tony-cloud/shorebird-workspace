@@ -1,167 +1,122 @@
 #!/usr/bin/env python3
-"""Exercise the offline signed iOS source projection using two small Git repos."""
-
-from __future__ import annotations
+"""Exercise the signed iOS identity binding against a small bootstrap archive."""
 
 from hashlib import sha256
-import json
 import os
 from pathlib import Path
-import subprocess
 import tempfile
 import unittest
 from unittest.mock import patch
+import warnings
+import zipfile
 
 import signed_ios_overlay as overlay
 
 
-def write(root, name, data):
-    path = root / name
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_bytes(data)
-    return path
-
-
-def git(repo, *args):
-    return subprocess.check_output(
-        ['/usr/bin/git', '-C', str(repo), '-c', 'user.name=Overlay Test',
-         '-c', 'user.email=overlay@example.invalid', *args],
-        env={'PATH': os.defpath, 'GIT_CONFIG_NOSYSTEM': '1', 'GIT_CONFIG_GLOBAL': os.devnull},
-    ).decode().strip()
-
-
-def commit(repo):
-    git(repo, 'add', '.')
-    git(repo, 'commit', '-m', 'Test source projection')
-    return git(repo, 'rev-parse', 'HEAD')
-
-
-def replacement(name):
-    token = overlay.IDENTITY_TOKEN if name in overlay.IDENTITY_FILES else b''
-    return b'reviewed ' + name.encode() + token
-
-
 class SignedOverlayTest(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls):
-        temp = tempfile.TemporaryDirectory()
-        cls.addClassCleanup(temp.cleanup)
-        cls.workspace = Path(temp.name)
-        cls.base = {}
-        cls.reviewed = {}
-        cls.extra_pin = {}
-        public = {}
-        for key, folder in reversed(overlay.REPOS.items()):
-            repo = cls.workspace / folder
-            repo.mkdir()
-            git(repo, 'init', '--template=', '--object-format=sha1')
-            flutter = folder == 'flutter'
-            pin = 'bin/internal/' + ('shorebird_artifact_trust.json' if flutter else 'flutter.version')
-            test = 'packages/' + ('flutter_tools' if flutter else 'shorebird_cli') + '/test/tool_test.dart'
-            paths = {name: name.removeprefix('flutter/') for name in overlay.FILES
-                     if name.startswith('flutter/') == flutter}
-            for name in paths.values():
-                write(repo, name, b'producer')
-            write(repo, pin, b'public')
-            write(repo, test, b'original test')
-            public[key] = commit(repo)
-            for name, path in paths.items():
-                write(repo, path, replacement(name))
-            write(repo, test, b'reviewed test')
-            cls.reviewed[key] = commit(repo)
-            write(repo, pin, b'unapproved pin')
-            cls.extra_pin[key] = commit(repo)
-            git(repo, 'checkout', '--quiet', '--detach', public[key])
-            write(repo, pin, b'local signer' if flutter else (cls.base['flutter_revision'] + '\n').encode())
-            cls.base[key] = commit(repo)
-            write(repo, next(iter(paths.values())), b'dirty checkout')
-        for attr, value in [('PUBLIC', public), ('SIGNED_RELEASE_SHA256', sha256(replacement(overlay.RELEASER)).hexdigest())]:
-            override = patch.object(overlay, attr, value)
-            override.start()
-            cls.addClassCleanup(override.stop)
-        cls.raw = overlay.prepare(cls.workspace, cls.workspace, cls.reviewed)
-
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name)
-        self.stage = self.root / 'install'
-        for name in overlay.FILES:
-            write(self.stage, name, b'producer')
-        self.archive = write(self.root, 'overlay.json', self.raw)
-        self.digest = sha256(self.raw).hexdigest()
+        self.stage = self.root / 'stage'
+        self.archive = self.root / 'bootstrap-sources.zip'
+        self.identity = 'AB12' * 10
+        self.selection = {'cli_revision': 'a' * 40, 'flutter_revision': 'b' * 40}
+        self.sources = {name: name.encode() + b'=' + overlay.IDENTITY_TOKEN + b'\n'
+                        for name in overlay.IDENTITY_FILES}
+        self.sources[overlay.RELEASER] = b'signed IPA only'
+        self.sources['pubspec.lock'] = b'keep this lock'
+        policy = patch.object(overlay, 'SIGNED_RELEASE_SHA256', sha256(self.sources[overlay.RELEASER]).hexdigest())
+        policy.start()
+        self.addCleanup(policy.stop)
+        for name, content in self.sources.items():
+            path = self.stage / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(content)
+        self.pack()
 
-    def apply(self, raw):
-        self.archive.write_bytes(raw)
-        return overlay.apply(self.stage, self.archive, sha256(raw).hexdigest(), self.base)
+    def pack(self, *, extra=()):
+        with zipfile.ZipFile(self.archive, 'w') as archive:
+            for name, content in [*self.sources.items(), *extra]:
+                archive.writestr(name, content)
+        data = self.archive.read_bytes()
+        self.pin = sha256(data).hexdigest()
+        self.catalog = {'artifacts': [{'path': 'tools/bootstrap-sources.zip', 'size': len(data), 'sha256': self.pin}]}
 
-    def test_deterministic_offline_projection_without_git_or_checkout_bytes(self):
-        self.assertEqual(overlay.prepare(self.workspace, self.workspace, self.reviewed), self.raw)
-        unrelated = write(self.stage, 'flutter/bin/internal/shorebird_artifact_trust.json', b'protected')
-        with patch.object(overlay, '_git', side_effect=AssertionError('offline installer invoked Git')):
-            record = self.apply(self.raw)
-        self.assertEqual(record['base'], self.base)
-        self.assertEqual(record['reviewed'], self.reviewed)
-        self.assertEqual(record['files'].keys(), overlay.FILES)
-        for name, audit in record['files'].items():
-            self.assertEqual((self.stage / name).read_bytes(), replacement(name))
-            self.assertEqual(audit, {'old_sha256': sha256(b'producer').hexdigest(),
-                                     'new_sha256': sha256(replacement(name)).hexdigest()})
-        self.assertEqual(unrelated.read_bytes(), b'protected')
+    def apply(self):
+        return overlay.apply(self.stage, self.archive, self.pin, self.selection, self.catalog, self.identity)
 
-    def test_public_pin_changes_are_never_projected(self):
-        for key in self.reviewed:
-            with self.subTest(key=key), self.assertRaisesRegex(overlay.OverlayError, 'unapproved Git change'):
-                overlay.prepare(self.workspace, self.workspace, self.reviewed | {key: self.extra_pin[key]})
-
-    def test_rejects_wrong_digest_selection_and_altered_review_proof(self):
-        with self.assertRaisesRegex(overlay.OverlayError, 'SHA-256'):
-            overlay.apply(self.stage, self.archive, '0' * 64, self.base)
-        with self.assertRaisesRegex(overlay.OverlayError, 'producer selection'):
-            overlay.apply(self.stage, self.archive, self.digest, self.reviewed)
-        for item, value in [('objects', {self.reviewed['cli_revision']: 'AA=='}),
-                            ('reviewed', {'flutter_revision': 'a' * 40}),
-                            ('sources', {overlay.RELEASER: 'unsigned draft'})]:
-            archive = json.loads(self.raw)
-            archive[item].update(value)
-            with self.subTest(item=item), self.assertRaises(overlay.OverlayError):
-                self.apply(overlay.canonical_json(archive))
-        with patch.object(overlay, 'SIGNED_RELEASE_SHA256', '0' * 64):
-            with self.assertRaisesRegex(overlay.OverlayError, 'signed distribution IPA'):
-                self.apply(self.raw)
-
-    def test_rejects_duplicate_keys_and_unapproved_or_aliased_destinations(self):
-        with self.assertRaisesRegex(ValueError, 'duplicate JSON key'):
-            self.apply(b'{"schema_version":1,' + self.raw[1:])
-        for path in ('pubspec.lock', 'flutter/DEPS', '../outside', 'bin/internal/shorebird_artifact_trust.json',
-                     'bin/../bin/internal/shorebird_bootstrap.sh', 'flutter/bin/cache/dart-sdk/bin/dart'):
-            archive = json.loads(self.raw)
-            archive['sources'][path] = 'extra'
-            with self.subTest(path=path), self.assertRaises(overlay.OverlayError):
-                self.apply(overlay.canonical_json(archive))
-
-    def test_verifies_all_preimages_before_replacing_any(self):
-        changed = self.stage / max(overlay.FILES)
-        changed.write_bytes(b'wrong preimage')
+    def test_exact_identity_only_binding_and_reproducible_audit(self):
+        record = self.apply()
+        files = {}
+        for name, original in self.sources.items():
+            expected = original
+            if name in overlay.IDENTITY_FILES:
+                expected = name.encode() + b'=' + self.identity.encode() + b'\n'
+                files[name] = {'old_sha256': sha256(original).hexdigest(), 'new_sha256': sha256(expected).hexdigest()}
+            self.assertEqual((self.stage / name).read_bytes(), expected)
+        self.assertEqual(record, {'schema_version': 2, 'kind': 'identity-only', 'bootstrap_sources_sha256': self.pin,
+                                  **self.selection, 'files': files})
+        self.assertEqual(record, overlay.audit(self.archive, self.pin, self.selection, self.catalog, self.identity))
         with self.assertRaisesRegex(overlay.OverlayError, 'staged source'):
-            self.apply(self.raw)
-        for name in overlay.FILES:
-            if self.stage / name != changed:
-                self.assertEqual((self.stage / name).read_bytes(), b'producer')
+            self.apply()
 
-    def test_rejects_symlink_and_hardlink_sources(self):
-        outside = write(self.root, 'outside', b'producer')
-        path = self.stage / overlay.RELEASER
+    def test_requires_both_pins_and_exact_archive_bytes(self):
+        original = self.pin
+        self.pin = '0' * 64
+        with self.assertRaisesRegex(overlay.OverlayError, 'signed catalog'):
+            self.apply()
+        self.pin = original
+        self.archive.write_bytes(b'x' + self.archive.read_bytes()[1:])
+        with self.assertRaisesRegex(overlay.OverlayError, 'independent SHA-256'):
+            self.apply()
+        self.catalog['artifacts'] *= 2
+        with self.assertRaisesRegex(overlay.OverlayError, 'signed catalog'):
+            self.apply()
+
+    def test_rejects_incorrect_certificate_and_missing_or_repeated_tokens(self):
+        for value in ('', 'A' * 39, 'a' * 40, 'g' * 40, 'A' * 40 + '\n'):
+            with self.subTest(value=value), self.assertRaisesRegex(overlay.OverlayError, 'fingerprint'):
+                overlay.audit(self.archive, self.pin, self.selection, self.catalog, value)
+        for count in (0, 2):
+            self.sources[overlay.IDENTITY_FILES[-1]] = overlay.IDENTITY_TOKEN * count
+            self.pack()
+            with self.subTest(count=count), self.assertRaisesRegex(overlay.OverlayError, 'placeholder'):
+                self.apply()
+
+    def test_even_a_pinned_archive_must_have_unique_sources_and_approved_ipa_policy(self):
+        name = overlay.IDENTITY_FILES[0]
+        with warnings.catch_warnings():
+            warnings.simplefilter('ignore', UserWarning)
+            self.pack(extra=[(name, self.sources[name])])
+        with self.assertRaisesRegex(overlay.OverlayError, 'exactly one bootstrap source'):
+            self.apply()
+        self.sources[overlay.RELEASER] = b'permit unsigned draft'
+        self.pack()
+        with self.assertRaisesRegex(overlay.OverlayError, 'signed distribution IPA'):
+            self.apply()
+
+    def test_staged_tampering_rejected_before_any_replacement(self):
+        for changed in (overlay.IDENTITY_FILES[-1], overlay.RELEASER):
+            path = self.stage / changed
+            path.write_bytes(b'altered')
+            with self.subTest(changed=changed), self.assertRaisesRegex(overlay.OverlayError, 'staged source'):
+                self.apply()
+            path.write_bytes(self.sources[changed])
+            for name, expected in self.sources.items():
+                self.assertEqual((self.stage / name).read_bytes(), expected)
+
+    def test_cannot_bind_through_links(self):
+        name = overlay.IDENTITY_FILES[-1]
+        outside = self.root / 'external'
+        outside.write_bytes(self.sources[name])
+        path = self.stage / name
         for link in (os.symlink, os.link):
             path.unlink()
             link(outside, path)
             with self.subTest(link=link), self.assertRaises((OSError, overlay.OverlayError)):
-                self.apply(self.raw)
-            self.assertEqual(outside.read_bytes(), b'producer')
-        alias = self.root / 'alias'
-        alias.symlink_to(self.archive)
-        with self.assertRaises(OSError):
-            overlay.apply(self.stage, alias, self.digest, self.base)
+                self.apply()
+            self.assertEqual(outside.read_bytes(), self.sources[name])
 
 
 if __name__ == '__main__':

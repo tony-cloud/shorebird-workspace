@@ -1,0 +1,172 @@
+# Protocol 3 on iOS ARM64
+
+Production acceptance and physical-device performance validation remain open.
+The [earlier iPad measurements](../PATCH_PERFORMANCE.md) used other builds and
+delivery paths. They cannot establish performance for this protocol 3 release.
+
+## Host evidence
+
+At workspace revision `fa504dd`, the host check exercised the AOT helpers
+in CLI `8ba1276f` with compiler `adc517ba05e` and public linker `2b1f176`.
+For one UI change, the diff was 44,184 bytes and the reconstructed artifact
+was 2,442,200 bytes. The linker reported 100% of the 1,244,080 instruction
+bytes linked. This measures code reuse for that change. The check did not
+exercise production admission, protocol 3 publication, delivery or device
+activation, or measure startup and frame times.
+
+## Release inputs
+
+Use the workspace gitlinks for the Dart SDK, Flutter engine, CLI, updater and
+server together. Record the actual revisions and built artifact hashes for
+each run. The [public AOT tools lock](../../aot-tools.lock.json) pins
+`2b1f176d9ecfc5b3140aa3bc3b5c0db29aa536a9`. Run
+`python3 scripts/verify_aot_tools.py` from the workspace root to compare the
+mirrored files with the lock offline. Add `--source <aot-tools-checkout>` to
+compare them with the pinned Git objects too. The lock excludes local Python
+linker drivers and cannot attest to the compiler or the engine binary.
+
+For an upgrade, review the public commit, update both mirrors and the shared
+fixture, then run the verifier with `--source <aot-tools-checkout> --refresh <full-commit>`.
+Review the lock diff and repeat verification, linking, reconstruction and
+device checks with the matching SDK and engine. A changed base requires a
+fresh release and patches built against that release.
+
+## Direct signed installation on an external Mac volume
+
+Run the trusted workspace scripts as the non-root build account on an Apple
+silicon Mac. The offline `--apple-signed-ios` path supports only the hardened
+`darwin-arm64-ios-arm64-aot-link` scope with no development exceptions or
+diversification. It needs neither a VM nor a boot-volume toolchain. The
+`--apple-build-uid` layout and other scopes retain their boot-volume checks.
+
+Use a private, ownership-enforcing local APFS volume backed by TonyCL6APFS.
+If the outer volume ignores ownership, use an ownership-enabled APFS image
+there. Give `OUTPUT` and `STATE` separate, existing mode 0700 directories
+owned by the build account without ACL grants. Choose an absent or empty
+`MOUNT` alongside them. Use canonical absolute paths on the same volume.
+Only the state link for locks and stamps points outside the read-only install.
+Its target is pinned. Writable state cannot authorize code or artifacts.
+
+Keep the independently authenticated selection, local scope, catalog signer
+policy and release trust outside the artifact store and install. Obtain
+`SCOPE_SHA256` independently of the transfer. Use the Mac's existing Developer
+ID Application certificate fingerprint (40 uppercase hex digits) for
+`CERT_SHA1`. Keep the app's distribution identity and profile separate.
+
+For device builds with Xcode 27, use one fresh producer freeze for the CLI,
+Flutter tools, Dart SDK, engine, AOT linker and patch tools. Run the installer
+from that trusted workspace root. Set `BOOTSTRAP_SOURCES_SHA256` to the
+independently approved digest of the producer’s bootstrap archive at
+`$STORE/shorebird/toolchains/<toolchain-hex>/tools/bootstrap-sources.zip`.
+Both SHA-256 arguments use lowercase hex. The installer checks the pin against
+the signed catalog v4 entry and the actual archive bytes. It also verifies
+the archive size, extracted members and SDK lock v3.
+
+The only source edits at installation bind `CERT_SHA1` to one placeholder in
+each of five files. These are the two shell bootstrap scripts, the CLI and
+Flutter Dart mount checks and the CocoaPods helper. Supply no separate source
+archive. The SHA-256 of `.shorebird-install/signed-ios.json` identifies this
+deployment and binds the producer selection, toolchain ID, source archive
+digest, five original and resulting file hashes, signing identity, account
+and state path.
+
+```sh
+python3 scripts/install_toolchain.py --host darwin-arm64 --offline \
+  --apple-signed-ios --apple-signing-identity "$CERT_SHA1" \
+  --managed-root "$OUTPUT" --apple-state "$STATE" --apple-mount "$MOUNT" \
+  --apple-bootstrap-sources-sha256 "$BOOTSTRAP_SOURCES_SHA256" \
+  --local-scope "$SCOPE" --apple-scope-sha256 "$SCOPE_SHA256" \
+  --selection "$SELECTION" --signer-trust "$SIGNER_TRUST" \
+  --release-trust "$RELEASE_TRUST" --bundle "$STORE"
+```
+
+The installer signs the native CLI with hardened runtime and
+`--timestamp=none` for offline use. This provides no trusted timestamp or
+notarization evidence. It mounts `$OUTPUT/signed-ios.dmg` read-only and
+prints the managed root. Retain `$OUTPUT/signed-ios-receipt.json` independently
+at publication. Protect that copy against replacement. A receipt found with
+a candidate image cannot authenticate it. Compare the image hash before
+remounting and retain the inventory and deployment hashes with run evidence.
+
+## Verify the signed install and run the device cycle
+
+Use the protected receipt's `cli`, `managed_install`, `cli_sha256` and
+`cli_requirement` as `CLI`, `ROOT`, `CLI_SHA256` and `CLI_REQUIREMENT`.
+Verify the CLI hash and exact Developer ID requirement before executing
+anything from the mount. The signed CLI binds the deployment record, inventory
+and verifier. The bootstrap scripts, Flutter tools and CocoaPods helper check
+the signed entry point before relying on installed tools. Use the verified
+CLI for Shorebird, `"$CLI" --flutter` for Flutter and `"$CLI" --dart` for Dart.
+
+```sh
+python3 scripts/verify_signed_ios_install.py --managed-install "$ROOT" \
+  --cli-sha256 "$CLI_SHA256" --signing-identity "$CERT_SHA1" \
+  --tamper --scratch "$SCRATCH"
+```
+
+Use a separate private 0700 scratch directory on external APFS. The check
+requires rejection of altered copies, including an ad hoc signed CLI, changed
+SDK members and manifests, catalog, engine framework, linker, patch tool,
+extra dependency and redirected state. It remounts damaged images read-only
+and rechecks the original. Omit both scratch options for an intact check only.
+A passing check establishes local integrity for the tested install. Publication, device activation and
+timings need separate evidence.
+
+Choose a fresh private `WORK` outside Git. Supply the matching production-mode
+trust directory outside Git, server binary, Mac LAN address, provisioned
+device and installed ad hoc distribution profile. Use the same four publisher
+inputs for every resume. The cycle checks the deployment identity across phases.
+
+```sh
+python3 scripts/ios_aot_device/cycle.py prepare --work "$WORK" \
+  --cli "$CLI" --managed-install "$ROOT" --cli-sha256 "$CLI_SHA256" \
+  --cli-requirement "$CLI_REQUIREMENT" --selection "$SELECTION" \
+  --signer-trust "$SIGNER_TRUST" --trust-dir "$TRUST_DIR" \
+  --transfer-store "$STORE" --local-scope "$SCOPE" --server-bin "$SERVER" \
+  --host "$LAN_ADDRESS" --device "$DEVICE" --profile "$PROFILE"
+python3 scripts/ios_aot_device/cycle.py run --work "$WORK" \
+  --cli "$CLI" --managed-install "$ROOT" --cli-sha256 "$CLI_SHA256" \
+  --cli-requirement "$CLI_REQUIREMENT" --through summary
+```
+
+## Selection and recovery
+
+The [protocol 3 target](../../testdata/selection-v3/package/target-ios-aot-link.json)
+uses `ios`, `aarch64` and `ios-aot-link`. Bind the primary and supplement
+to the signed manifest and exact base. Both `host_abi_hash` and
+`diversification_profile_id` are null. The artifact format is
+`ios-aot-link-vmcode-v1` with `transport-aes-256-gcm` and a null
+`artifact_key_id`.
+
+`next_boot.reason = ready` reflects authenticated ciphertext and enrollment.
+It can persist until the device tries to use the key. Once the device observes
+a missing key, expect `key_unavailable`, keep the ciphertext and run BASE.
+The next update check should offer key-only recovery. After successful recovery
+the patch can run on the following launch.
+
+## Production checks still required
+
+1. Follow the [CLI publication flow](../../shorebird/docs/selection-v3-publication.md)
+   with independent trust pins, HTTPS and the same authorized hardened producer
+   for release and patch. Start with a new protocol 3 native release when
+   upgrading from v1/v2 or changing installed CA trust. Use `"$CLI" release ios`
+   with distribution signing and the pinned engine. Exclude obfuscation, engine
+   overrides, interpreter settings, structural updates and full replacement.
+   Finalize one iOS scope with the signed IPA and original `App.link`. Retain
+   the `xcarchive` and `ios_supplement` for publication.
+2. For `"$CLI" patch ios`, retain the admitted YAML, authority, artifact
+   statement and matching request and signed response. Give the
+   [issuer](../schemas/selection-v3.md) `sign-artifact --diff-base` the exact
+   `ios_linker diff-base` output (release snapshot data followed by text).
+   Verify the signed plaintext bidiff/zstd delta and complete reconstructed
+   OSBVMC file, including its geometry, embedded ELF digest and release text
+   binding. Require the [native-key challenge and encrypted delivery](../HARDENING_P4_IMPLEMENTATION.md#linked-aot-on-ios).
+   Synthetic vectors alone cannot prove live issuance or activation.
+3. Run the [device cycle](../../scripts/ios_aot_device/cycle.py) with the
+   [performance fixture](../../testapps/patch_perf_bench/) on one physical
+   iOS ARM64 installation without JIT or a debugger. Record cold launches,
+   observed code changes and nonempty frame samples for V0 (release), P0
+   (unchanged), P1 (kernel tag) and P2 (UI weight). Verify offline restart,
+   recovery, rollback to a prior patch and BASE, and tamper rejection. Retain
+   the signed build identities, raw measurements and logs alongside the
+   [full lifecycle and CI evidence](../ACCEPTANCE_MATRIX.md).

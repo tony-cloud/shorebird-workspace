@@ -35,6 +35,7 @@ import verify_aot_tools
 
 METAL_GN_ARG = 'shorebird_metal_toolchain_path'
 METAL_SDK_GN_ARG = 'shorebird_metal_shader_sdk_path'
+IOS_LINKER_GN_ARG = 'ios_device_linker'
 
 
 def _apple_host_archive(source: Path, output: Path) -> None:
@@ -110,6 +111,77 @@ def _xcode_identity() -> dict:
         raise producer.ProducerError('explicit Apple build inputs require an active Xcode with its default toolchain')
     return {'developer_dir': str(developer), 'version': version[1], 'build': version[2],
             'macos_platform_path': str(platform), 'host_toolchain_path': str(toolchain), 'swiftc_path': str(swiftc)}
+
+
+def _ios_device_linker_identity(xcode: dict) -> dict:
+    developer = Path(xcode['developer_dir'])
+    env = {'DEVELOPER_DIR': str(developer), 'PATH': '/usr/bin:/bin:/usr/sbin:/sbin'}
+
+    def iphoneos(*args):
+        path = Path(subprocess.check_output(['/usr/bin/xcrun', '--no-cache', '--sdk', 'iphoneos', *args],
+                                            text=True, env=env).strip())
+        if not path.is_absolute():
+            raise producer.ProducerError('xcrun did not report an absolute iPhoneOS path')
+        return path.resolve(strict=True)
+
+    linker = iphoneos('--find', 'ld')
+    if (linker != developer / 'Toolchains/XcodeDefault.xctoolchain/usr/bin/ld'
+            or not linker.is_file() or not os.access(linker, os.X_OK)
+            or not re.fullmatch(r'/[A-Za-z0-9+._/-]+\.app/Contents/Developer', str(developer))):
+        raise producer.ProducerError(f'{linker}: expected the active Xcode default iPhoneOS linker')
+    subprocess.run(['/usr/bin/codesign', '--verify', '--strict', '-R=anchor apple', str(linker)], check=True)
+    sdk = iphoneos('--show-sdk-path')
+    metal = sdk / 'System/Library/Frameworks/Metal.framework/Metal.tbd'
+    if (sdk.parent != developer / 'Platforms/iPhoneOS.platform/Developer/SDKs'
+            or not re.fullmatch(r'iPhoneOS(?:\d+(?:\.\d+)*)?\.sdk', sdk.name)
+            or not metal.is_file() or not metal.resolve(strict=True).is_relative_to(sdk)):
+        raise producer.ProducerError(f'{sdk}: expected the active Xcode iPhoneOS SDK with Metal')
+    clang = catalog.ROOT.resolve() / 'flutter/engine/src/flutter/buildtools/mac-arm64/clang/bin/clang++'
+    if not clang.is_file() or not os.access(clang, os.X_OK):
+        raise producer.ProducerError(f'{clang}: expected the synced arm64 engine compiler')
+    return {'path': str(linker), 'sha256': catalog._sha256_file(linker)[0],
+            'clang_path': str(clang), 'clang_sha256': catalog._sha256_file(clang)[0],
+            'sdk_path': str(sdk), 'metal_tbd_sha256': catalog._sha256_file(metal)[0],
+            'linker_flag': f'-fuse-ld={linker}', 'deployment_flag': '-miphoneos-version-min=15.0',
+            'enable_lto': False}
+
+
+def _preflight_ios_device_link(inputs: dict, work: Path) -> None:
+    # Referencing a Metal symbol forces the linker to parse the device SDK's text stub.
+    source = b'extern "C" void *MTLCreateSystemDefaultDevice();\nvoid *probe() { return MTLCreateSystemDefaultDevice(); }\n'
+    linker = inputs[IOS_LINKER_GN_ARG]
+    output = work / 'metal-probe.dylib'
+    command = [linker['clang_path'], linker['linker_flag'], '-shared', '-isysroot', linker['sdk_path'],
+               linker['deployment_flag'], '-arch', 'arm64', '-framework', 'Metal', '-fno-lto',
+               '-x', 'c++', '-', '-o', str(output)]
+    try:
+        subprocess.run(command, cwd=work, input=source, check=True,
+                       env={'DEVELOPER_DIR': inputs['xcode']['developer_dir'], 'PATH': '/usr/bin:/bin:/usr/sbin:/sbin'})
+    except subprocess.CalledProcessError:
+        raise producer.ProducerError(f'iPhoneOS Metal link preflight failed with {linker["path"]}') from None
+    if not output.is_file() or not output.stat().st_size:
+        raise producer.ProducerError('iPhoneOS Metal link preflight produced no library')
+
+
+def _check_ios_link_args(output: Path, fields: dict, linker: dict) -> None:
+    if fields.get('enable_lto') != 'false':
+        raise producer.ProducerError(f'{output}/args.gn: enable_lto must be false for the Apple device linker')
+    if fields.get(IOS_LINKER_GN_ARG) != producer.ht._gn_value(linker['path']):
+        raise producer.ProducerError(f'{output}/args.gn: ios_device_linker must select {linker["path"]}')
+    raw_sdk = fields.get('ios_device_sdk_path', '')
+    sdk = Path(raw_sdk[1:-1])
+    if (not raw_sdk.startswith('"') or not raw_sdk.endswith('"') or not sdk.is_absolute()
+            or str(sdk.resolve(strict=True)) != linker['sdk_path']):
+        raise producer.ProducerError(f'{output}/args.gn: ios_device_sdk_path must select {linker["sdk_path"]}')
+    # The shared-library rule has two branches for updating the table of contents.
+    ninja = (output / 'toolchain.ninja').read_text(encoding='utf-8')
+    driver = f'{os.path.relpath(linker["clang_path"], output)} {linker["linker_flag"]}'
+    sysroot = f'-isysroot {os.path.relpath(sdk, output)} {linker["deployment_flag"]}'
+    for rule, flag, count in (('solink', ' -shared', 2), ('link', '', 1)):
+        commands = re.findall(rf'^rule {rule}\n  command = (.+)$', ninja, re.MULTILINE)
+        if (len(commands) != 1 or commands[0].count(f'{driver}{flag} {sysroot} ') != count
+                or commands[0].count('-fuse-ld=') != count):
+            raise producer.ProducerError(f'{output}/toolchain.ninja: unexpected iPhoneOS {rule} command')
 
 
 def _metal_manifest_field(value: str) -> bytes:
@@ -214,9 +286,12 @@ def _read_apple_build_inputs(args) -> dict | None:
         inputs['macos_sdk'] = _macos_sdk_identity(args.mac_sdk_path)
     if args.metal_toolchain_path is not None:
         inputs['metal_toolchain'] = _metal_toolchain_identity(args.metal_toolchain_path, args.metal_toolchain_sha256)
-    if not inputs:
+    ios = args.scope == local.IOS_SCOPE
+    if not inputs and not ios:
         return None
     inputs['xcode'] = _xcode_identity()
+    if ios:
+        inputs[IOS_LINKER_GN_ARG] = _ios_device_linker_identity(inputs['xcode'])
     if 'metal_toolchain' in inputs:
         env = os.environ.copy()
         env.pop('TOOLCHAINS', None)
@@ -271,6 +346,10 @@ class LocalBuild(Build):
             return
         args_path = output / 'args.gn'
         fields = producer.ht.parse_args_gn(args_path.read_text(encoding='utf-8'))
+        if engine_target == 'ios':
+            _check_ios_link_args(output, fields, self.apple_build_inputs[IOS_LINKER_GN_ARG])
+        elif IOS_LINKER_GN_ARG in fields:
+            raise producer.ProducerError(f'{args_path}: unexpected {IOS_LINKER_GN_ARG}')
         if engine_target == 'mac' and 'metal_toolchain' in self.apple_build_inputs:
             for name, path in _metal_gn_paths(self.apple_build_inputs).items():
                 if fields.get(name) != producer.ht._gn_value(path):
@@ -332,6 +411,14 @@ class LocalBuild(Build):
             raise producer.ProducerError(f'expected a fresh GN output at {path}')
         engine_target = next((name for name in ('mac', 'android', 'ios') if '--' + name in options), None)
         self.engine_outputs[path] = engine_target
+        if engine_target == 'ios':
+            if not self.apple_build_inputs or IOS_LINKER_GN_ARG not in self.apple_build_inputs:
+                raise producer.ProducerError('the iOS device build requires the verified Xcode linker')
+            linker = self.apple_build_inputs[IOS_LINKER_GN_ARG]
+            if _ios_device_linker_identity(_xcode_identity()) != linker:
+                raise producer.ProducerError('the iPhoneOS link inputs changed after preflight')
+            # Apple's libLTO cannot read bitcode from the newer bundled LLVM.
+            options = (*options, '--ios-device-linker=' + linker['path'], '--no-lto')
         if engine_target and self.apple_build_inputs:
             if 'macos_sdk' in self.apple_build_inputs:
                 options = (*options, '--mac-sdk-path=' + self.apple_build_inputs['macos_sdk']['path'])
@@ -614,6 +701,7 @@ def produce(args) -> Path:
             repository.check_worktree(revision, checkout)
         aot_tools = None
         if build.scope == local.IOS_SCOPE:
+            _preflight_ios_device_link(apple_build_inputs, work)
             workspace, revision, _ = next(item for item in sources if item[2] == build.root)
             aot_tools = _stage_ios_linker(build.root, workspace, revision, build.ios_linker_source)
         companions, material_fonts = _preflight_official(build, args, work, fonts_route)

@@ -5,6 +5,10 @@ records linked here remain evidence for their recorded revisions, not current
 release certification. **The goal is incomplete.** A build, host harness, mocked
 integration, or emulated run never substitutes for native app/device acceptance.
 
+The [protocol 3 iOS mixed-mode validation notes](ios-linker/PROTOCOL_3.md)
+track the new production route separately. Its device and production gates
+remain open. Earlier iOS results below apply only to their recorded configurations.
+
 The current build candidate is engine `2dea141505e6803c9b0a1796bf1b53f4f72fdb6b`,
 SDK `eaefa0a0c7cb4e9043770795bf6b8cdcaf1ab612`, Flutter
 `d1fc719e1d7ff068600a4303d4094088aface8e6`, CLI

@@ -46,7 +46,7 @@ CACHE_AUTHORITY = '.shorebird-install/cache-authority.json'
 APPLE_LAYOUT = 'shorebird-apple-immutable-v1'
 SIGNED_IOS_LAYOUT = 'shorebird-apple-signed-ios-v1'
 SIGNED_IOS_RECORD = '.shorebird-install/signed-ios.json'
-SIGNED_IOS_OPTIONS = ('apple_signing_identity', 'apple_overlay', 'apple_overlay_sha256',
+SIGNED_IOS_OPTIONS = ('apple_signing_identity', 'apple_bootstrap_sources_sha256',
                       'apple_state', 'apple_mount', 'apple_scope_sha256')
 APPLE_STATE = 'flutter/bin/cache/shorebird/state'
 APPLE_MUTABLE = (APPLE_STATE,)
@@ -1159,14 +1159,14 @@ def _signed_ios_mode(args) -> bool:
             raise InstallError('signed iOS options require --apple-signed-ios')
         return False
     if supplied != set(SIGNED_IOS_OPTIONS) or getattr(args, 'local_scope', None) is None:
-        raise InstallError('signed iOS requires signing identity, pinned local scope and overlay, state and mount')
+        raise InstallError('signed iOS requires signing identity, pinned local scope and bootstrap sources, state and mount')
     if (args.fixture or not args.offline or args.bundle is None or args.base_url is not None
         or args.repair or args.quiesced or any(getattr(args, key, None) is not None for key in
             ('apple_build_uid', 'cache_writer', 'cache_writer_uid', 'gradle_user', 'gradle_state_root'))):
         raise InstallError('signed iOS requires an offline non-fixture install without repair or other layouts')
     if (not re.fullmatch(r'[A-F0-9]{40}', args.apple_signing_identity)
         or not local_p4.DIGEST.fullmatch(args.apple_scope_sha256)
-        or not local_p4.DIGEST.fullmatch(args.apple_overlay_sha256)):
+        or not local_p4.DIGEST.fullmatch(args.apple_bootstrap_sources_sha256)):
         raise InstallError('signed iOS requires uppercase certificate SHA-1 and lowercase SHA-256 digests')
     local_p4.require_host(args.host)
     if not os.geteuid() or os.getuid() != os.geteuid():
@@ -1224,35 +1224,35 @@ def _signed_ios_inputs(args, selection: dict) -> tuple[bytes, bytes, bytes, dict
     return data, signer, release, scope
 
 
-def _signed_ios_overlay(args, stage: Path, selection: dict, installed: dict, sdk_index: str) -> bytes:
+def _signed_ios_sources(routes: dict, approved_sha256: str) -> None:
+    if routes.get(SOURCES, {}).get('sha256') != approved_sha256:
+        raise InstallError('signed iOS bootstrap sources differ from the independently approved archive')
+
+
+def _signed_ios_overlay(args, stage: Path, selection: dict, installed: dict, sdk_index: str,
+                        source_archive: Path, catalog: dict) -> bytes:
     import signed_ios_overlay
 
-    audit = signed_ios_overlay.apply(stage, args.apple_overlay, args.apple_overlay_sha256, selection)
-    tokens = set(signed_ios_overlay.IDENTITY_FILES)
-    if not tokens <= audit['files'].keys():
-        raise InstallError('signed iOS overlay is missing a required identity binding')
+    audit = signed_ios_overlay.apply(stage, source_archive, args.apple_bootstrap_sources_sha256,
+                                     selection, catalog, args.apple_signing_identity)
+    if set(signed_ios_overlay.IDENTITY_FILES) != audit['files'].keys():
+        raise InstallError('signed iOS must bind exactly the five certificate placeholders')
     for name, change in audit['files'].items():
         original = installed[name]
         path = stage / name
         if (original.kind != 'F' or original.sha256 != change['old_sha256']
             or not stat.S_ISREG(path.lstat().st_mode)):
-            raise InstallError(f'signed iOS overlay base differs at {name}')
-        data = path.read_bytes()
-        if local_p4.sha256(data) != change['new_sha256']:
-            raise InstallError(f'signed iOS overlay result differs at {name}')
-        if name in tokens:
-            token = signed_ios_overlay.IDENTITY_TOKEN
-            if data.count(token) != 1:
-                raise InstallError(f'expected exactly one signed iOS identity binding at {name}')
-            data = data.replace(token, args.apple_signing_identity.encode('ascii'))
-            path.write_bytes(data)
-        installed[name] = member_tools.Member('F', len(data), local_p4.sha256(data), original.executable)
+            raise InstallError(f'signed iOS identity source differs at {name}')
+        digest, size = catalog_tools._sha256_file(path)
+        if digest != change['new_sha256']:
+            raise InstallError(f'signed iOS identity result differs at {name}')
+        installed[name] = member_tools.Member('F', size, digest, original.executable)
     return catalog_tools.canonical_json({
         'schema_version': 1, 'layout': SIGNED_IOS_LAYOUT, 'toolchain_id': selection['toolchain_id'],
         'scope': local_p4.IOS_SCOPE, 'scope_sha256': args.apple_scope_sha256,
         'selection_sha256': local_p4.sha256(catalog_tools.canonical_json(selection)),
         'catalog_sha256': selection['catalog_sha256'], 'sdk_members_sha256': sdk_index,
-        'overlay_sha256': args.apple_overlay_sha256, 'overlay': audit, 'state': str(args.apple_state),
+        'overlay_sha256': local_p4.sha256(catalog_tools.canonical_json(audit)), 'overlay': audit, 'state': str(args.apple_state),
         'signing_identity': args.apple_signing_identity, 'build_uid': os.geteuid(),
     })
 
@@ -1424,6 +1424,8 @@ def install(args) -> Path:
                 lock = sdk_lock.from_verified_local_catalog(catalog, selection['catalog_sha256'],
                                                             selection['dart_sdk_revision'], scope_bytes)
             routes = {item['path']: item for item in catalog['artifacts']}
+            if signed:
+                _signed_ios_sources(routes, args.apple_bootstrap_sources_sha256)
             sdk = sdk_route(args.host)
             collected = []
             for route, expected_host in ((SOURCES, 'any'), (PACKAGES, 'any'), (sdk, args.host)):
@@ -1461,7 +1463,7 @@ def install(args) -> Path:
                     raise InstallError(f'extracted bytes changed at {name}')
             expected = installed if signed else None
             if signed:
-                record = _signed_ios_overlay(args, stage, selection, installed, sdk_index[0])
+                record = _signed_ios_overlay(args, stage, selection, installed, sdk_index[0], source_archive, catalog)
                 _write(stage, SIGNED_IOS_RECORD, record, expected=expected)
             _install_overlay(stage, selection, args.host, catalog_bytes, signature, signer, delegation, lock, indices,
                              apple=apple, signed_state=args.apple_state if signed else None, expected=expected)
@@ -1539,8 +1541,7 @@ def main():
     apple.add_argument('--apple-build-uid', type=int, help='existing non-root build account for the Apple local scope')
     apple.add_argument('--apple-signed-ios', action='store_true', help='sign and mount an offline iOS deployment')
     parser.add_argument('--apple-signing-identity', help='Developer ID Application certificate SHA-1')
-    parser.add_argument('--apple-overlay', type=Path, help='reviewed CLI and Flutter source overlay')
-    parser.add_argument('--apple-overlay-sha256', help='independent SHA-256 of the reviewed overlay')
+    parser.add_argument('--apple-bootstrap-sources-sha256', help='approved SHA-256 of tools/bootstrap-sources.zip')
     parser.add_argument('--apple-scope-sha256', help='independent SHA-256 of the authorized local scope')
     parser.add_argument('--apple-state', type=Path, help='private runtime state directory outside the mount')
     parser.add_argument('--apple-mount', type=Path, help='absolute mountpoint for the read-only signed image')

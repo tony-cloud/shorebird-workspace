@@ -6,6 +6,7 @@ import tempfile
 import unittest
 from unittest.mock import Mock, patch
 import uuid
+import zipfile
 
 if __package__:
     from . import cycle
@@ -14,6 +15,86 @@ else:
 
 lan = cycle.lan
 p4 = cycle.p4
+
+
+class IdentityAuditTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name) / 'install'
+        self.transfer = Path(temp.name) / 'transfer'
+        self.archive = self.transfer / cycle.direct.installer.SOURCES
+        self.archive.parent.mkdir(parents=True)
+        self.overlay = cycle.direct.signed_ios_overlay
+        self.identity = 'C' * 40
+        self.selected = dict(cli_revision='a' * 40, flutter_revision='b' * 40)
+        policy = b'require signed IPA'
+        self.enterContext(patch.object(self.overlay, 'SIGNED_RELEASE_SHA256', p4.wire.H(policy)))
+        files = {}
+        with zipfile.ZipFile(self.archive, 'w') as archive:
+            for name in self.overlay.IDENTITY_FILES:
+                original = name.encode() + b' ' + self.overlay.IDENTITY_TOKEN
+                archive.writestr(name, original)
+                bound = original.replace(self.overlay.IDENTITY_TOKEN, self.identity.encode())
+                self.install(name, bound)
+                files[name] = dict(old_sha256=p4.wire.H(original), new_sha256=p4.wire.H(bound))
+            archive.writestr(self.overlay.RELEASER, policy)
+            self.install(self.overlay.RELEASER, policy)
+        self.pin = p4.wire.H(self.archive.read_bytes())
+        self.catalog = dict(artifacts=[dict(path=cycle.direct.installer.SOURCES,
+                                            size=self.archive.stat().st_size, sha256=self.pin)])
+        self.audit = dict(schema_version=2, kind='identity-only', bootstrap_sources_sha256=self.pin,
+                          files=files, **self.selected)
+
+    def install(self, name, data):
+        path = self.root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data)
+
+    def verify(self, **changes):
+        record = dict(schema_version=1, overlay=self.audit,
+                      overlay_sha256=p4.wire.H(p4.catalog.canonical_json(self.audit)))
+        record.update(changes)
+        return cycle.direct.verify_identity_audit(self.root, self.transfer, self.selected,
+                                                  self.catalog, self.identity, record)
+
+    def test_exact_identity_binding_and_canonical_digest(self):
+        self.assertEqual(self.verify(), self.pin)
+        with self.assertRaisesRegex(p4.LifecycleError, 'audit digest'):
+            self.verify(overlay_sha256='0' * 64)
+        self.identity = 'D' * 40
+        with self.assertRaisesRegex(p4.LifecycleError, 'approved sources'):
+            self.verify()
+
+    def test_recomputed_digest_cannot_change_schema_revisions_or_sources(self):
+        for key, value in (('schema_version', 1), ('kind', 'overlay'), ('extra', 'unknown'),
+                           ('bootstrap_sources_sha256', '0' * 64), ('cli_revision', '0' * 40),
+                           ('flutter_revision', '0' * 40)):
+            with self.subTest(key=key), patch.dict(self.audit, {key: value}), self.assertRaises(p4.LifecycleError):
+                self.verify()
+        files = self.audit['files']
+        name = self.overlay.IDENTITY_FILES[0]
+        for key in ('old_sha256', 'new_sha256'):
+            with self.subTest(key=key), patch.dict(files[name], {key: '0' * 64}), self.assertRaises(p4.LifecycleError):
+                self.verify()
+        with patch.dict(files), self.assertRaises(p4.LifecycleError):
+            files['substitute'] = files.pop(name)
+            self.verify()
+
+    def test_archive_bytes_must_match_signed_catalog(self):
+        data = self.archive.read_bytes()
+        self.archive.write_bytes(bytes([data[0] ^ 1]) + data[1:])
+        with self.assertRaisesRegex(self.overlay.OverlayError, 'SHA-256'):
+            self.verify()
+
+    def test_installed_identity_and_distribution_policy_must_match_archive(self):
+        for name in (*self.overlay.IDENTITY_FILES, self.overlay.RELEASER):
+            path = self.root / name
+            original = path.read_bytes()
+            path.write_bytes(b'changed')
+            with self.subTest(name=name), self.assertRaisesRegex(p4.LifecycleError, 'Installed signed iOS source'):
+                self.verify()
+            path.write_bytes(original)
 
 
 class ObservationTests(unittest.TestCase):

@@ -8,11 +8,13 @@ import tempfile
 from types import SimpleNamespace
 import unittest
 from unittest import mock
+import zipfile
 
 import artifact_catalog as catalog
 import artifact_members as members
 import install_toolchain as installer
 import p4_local_scope as local
+import signed_ios_overlay as binding
 
 
 @unittest.skipUnless(os.name == 'posix', 'Apple deployment requires POSIX file modes')
@@ -27,7 +29,7 @@ class SignedIosInstallerTest(unittest.TestCase):
             apple_signed_ios=True, host=local.HOST, offline=True, fixture=False, repair=False, quiesced=False,
             bundle=self.root / 'store', base_url=None, local_scope=self.root / 'scope.json',
             signer_trust=self.root / 'signer.json', release_trust=self.root / 'release.json',
-            apple_signing_identity='A' * 40, apple_overlay=self.root / 'overlay.json', apple_overlay_sha256='b' * 64,
+            apple_signing_identity='A' * 40, apple_bootstrap_sources_sha256='b' * 64,
             apple_mount=self.root / 'mount', apple_state=self.root / 'state', managed_root=self.root / 'output')
         self.args.apple_state.mkdir(mode=0o700)
         self.args.managed_root.mkdir(mode=0o700)
@@ -56,7 +58,8 @@ class SignedIosInstallerTest(unittest.TestCase):
                            {'cache_writer_uid': 2}, {'gradle_user': '3'}, {'gradle_state_root': self.root},
                            {'offline': False}, {'base_url': 'https://bad.invalid'}, {'bundle': None},
                            {'fixture': True}, {'repair': True}, {'quiesced': True}, {'local_scope': None},
-                           {'apple_signing_identity': '-'}, {'apple_overlay_sha256': ''},
+                           {'apple_signing_identity': '-'}, {'apple_bootstrap_sources_sha256': ''},
+                           {'apple_bootstrap_sources_sha256': None},
                            {'apple_scope_sha256': 'A' * 64}, {'apple_mount': None}):
                 with self.subTest(change=change), self.assertRaises(installer.InstallError):
                     installer._signed_ios_mode(SimpleNamespace(**(vars(self.args) | change)))
@@ -105,45 +108,69 @@ class SignedIosInstallerTest(unittest.TestCase):
                 with self.subTest(state=state), self.assertRaises(installer.InstallError):
                     installer._signed_ios_paths(SimpleNamespace(**(vars(self.args) | {'apple_state': state})))
 
-    def test_reviewed_source_identity_and_deployment_record(self):
-        name = 'bin/internal/shorebird_bootstrap.sh'
-        token = b'__SHOREBIRD_SIGNED_IOS_IDENTITY__'
-        candidate = b'signer=' + token
-        original = members.Member('F', 3, local.sha256(b'old'), True)
-        source = self.stage / name
-        source.parent.mkdir(parents=True)
-        source.write_bytes(b'old')
-        source.chmod(0o755)
-        audit = {'files': {name: {'old_sha256': original.sha256, 'new_sha256': local.sha256(candidate)}}}
+    def test_catalog_requires_the_approved_bootstrap_sources_before_extraction(self):
+        pin = self.args.apple_bootstrap_sources_sha256
+        installer._signed_ios_sources({installer.SOURCES: {'sha256': pin}}, pin)
+        for routes in ({}, {installer.SOURCES: {'sha256': 'f' * 64}}):
+            with self.subTest(routes=routes), self.assertRaisesRegex(installer.InstallError, 'bootstrap sources'):
+                installer._signed_ios_sources(routes, pin)
 
-        def apply(stage, overlay, digest, selection):
-            self.assertEqual((stage, overlay, digest, selection),
-                             (self.stage, self.args.apple_overlay, self.args.apple_overlay_sha256, self.selection))
-            source.write_bytes(candidate)
-            return audit
+    def bootstrap(self, overrides=None):
+        cli = Path(__file__).resolve().parents[1] / 'shorebird'
+        files = {name: b'signer=' + binding.IDENTITY_TOKEN for name in binding.IDENTITY_FILES}
+        files[binding.RELEASER] = (cli / binding.RELEASER).read_bytes()
+        files.update(overrides or {})
+        archive = self.root / 'bootstrap-sources.zip'
+        with zipfile.ZipFile(archive, 'w') as output:
+            for name, data in files.items():
+                output.writestr(name, data)
+                source = self.stage / name
+                source.parent.mkdir(parents=True, exist_ok=True)
+                source.write_bytes(data)
+        self.args.apple_bootstrap_sources_sha256 = local.sha256(archive.read_bytes())
+        entry = {'path': installer.SOURCES, 'sha256': self.args.apple_bootstrap_sources_sha256,
+                 'size': archive.stat().st_size}
+        return archive, {'artifacts': [entry]}, members.measure_zip(archive)
 
-        overlay = SimpleNamespace(IDENTITY_FILES=(name,), IDENTITY_TOKEN=token, apply=apply)
-        with mock.patch.dict(sys.modules, {'signed_ios_overlay': overlay}):
-            expected = {name: original}
-            record = installer._signed_ios_overlay(self.args, self.stage, self.selection, expected, 'a' * 64)
-            final = b'signer=' + self.args.apple_signing_identity.encode()
-            self.assertEqual(source.read_bytes(), final)
-            self.assertEqual(expected[name], members.Member('F', len(final), local.sha256(final), True))
-            self.assertEqual(record, catalog.canonical_json({
-                'schema_version': 1, 'layout': installer.SIGNED_IOS_LAYOUT, 'build_uid': os.geteuid(),
-                'toolchain_id': self.selection['toolchain_id'], 'scope': local.IOS_SCOPE,
-                'scope_sha256': self.args.apple_scope_sha256, 'sdk_members_sha256': 'a' * 64,
-                'selection_sha256': local.sha256(catalog.canonical_json(self.selection)),
-                'catalog_sha256': self.selection['catalog_sha256'], 'overlay': audit,
-                'overlay_sha256': self.args.apple_overlay_sha256, 'state': str(self.args.apple_state),
-                'signing_identity': self.args.apple_signing_identity,
-            }))
-            for payload, error in ((b'changed', 'result differs'), (token * 2, 'exactly one'), (b'', 'exactly one')):
-                candidate = payload
-                if error == 'exactly one':
-                    audit['files'][name]['new_sha256'] = local.sha256(candidate)
-                with self.subTest(payload=payload), self.assertRaisesRegex(installer.InstallError, error):
-                    installer._signed_ios_overlay(self.args, self.stage, self.selection, {name: original}, 'a' * 64)
+    def test_identity_only_substitutions_and_deployment_record(self):
+        archive, verified, expected = self.bootstrap()
+        original = expected.copy()
+        record = installer._signed_ios_overlay(self.args, self.stage, self.selection, expected, 'a' * 64,
+                                                archive, verified)
+        self.assertEqual(len(binding.IDENTITY_FILES), 5)
+        self.assertEqual(expected[binding.RELEASER], original[binding.RELEASER])
+        self.assertEqual(local.sha256((self.stage / binding.RELEASER).read_bytes()), binding.SIGNED_RELEASE_SHA256)
+        final = b'signer=' + self.args.apple_signing_identity.encode()
+        for name in binding.IDENTITY_FILES:
+            self.assertEqual((self.stage / name).read_bytes(), final)
+            self.assertEqual(expected[name], members.Member('F', len(final), local.sha256(final)))
+        audit = {
+            'schema_version': 2, 'kind': 'identity-only',
+            'bootstrap_sources_sha256': self.args.apple_bootstrap_sources_sha256,
+            'cli_revision': self.selection['cli_revision'], 'flutter_revision': self.selection['flutter_revision'],
+            'files': {name: {'old_sha256': original[name].sha256, 'new_sha256': local.sha256(final)}
+                      for name in binding.IDENTITY_FILES},
+        }
+        self.assertEqual(record, catalog.canonical_json({
+            'schema_version': 1, 'layout': installer.SIGNED_IOS_LAYOUT, 'build_uid': os.geteuid(),
+            'toolchain_id': self.selection['toolchain_id'], 'scope': local.IOS_SCOPE,
+            'scope_sha256': self.args.apple_scope_sha256, 'sdk_members_sha256': 'a' * 64,
+            'selection_sha256': local.sha256(catalog.canonical_json(self.selection)),
+            'catalog_sha256': self.selection['catalog_sha256'], 'overlay': audit,
+            'overlay_sha256': local.sha256(catalog.canonical_json(audit)), 'state': str(self.args.apple_state),
+            'signing_identity': self.args.apple_signing_identity,
+        }))
+
+    def test_rejects_changed_policy_placeholder_or_authenticated_member(self):
+        identity = binding.IDENTITY_FILES[0]
+        for changes in ({binding.RELEASER: b'changed policy'}, {identity: b'no token'},
+                        {identity: binding.IDENTITY_TOKEN * 2}, {}):
+            archive, verified, expected = self.bootstrap(changes)
+            if not changes:
+                expected[identity] = members.Member('F', 3, local.sha256(b'bad'))
+            with self.subTest(changes=changes), self.assertRaises(ValueError):
+                installer._signed_ios_overlay(self.args, self.stage, self.selection, expected, 'a' * 64,
+                                               archive, verified)
 
     def stage_install(self, root):
         expected = {}
