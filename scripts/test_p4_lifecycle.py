@@ -9,10 +9,12 @@ import os
 from pathlib import Path
 import shlex
 import ssl
+import subprocess
 import tempfile
 from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch as mock_patch
+import venv
 import zipfile
 
 import p4_lifecycle as live
@@ -21,6 +23,29 @@ import selection_v3 as wire
 
 
 class LifecycleTests(unittest.TestCase):
+    def test_issuer_and_signer_keep_symlinked_venv(self):
+        with tempfile.TemporaryDirectory() as root:
+            env = Path(root).resolve() / 'issuer venv'
+            venv.EnvBuilder(symlinks=True).create(env)
+            python = env / 'bin/python'
+            self.assertTrue(python.is_symlink())
+            key = env / 'dummy-key'
+            key.touch(mode=0o600)
+            probe = (
+                'import json, sys, p4_lifecycle as live; '
+                'print(json.dumps([str(live.PYTHON), live.signer("root", live.Path(sys.argv[1]))[0]]))'
+            )
+            output = subprocess.check_output([python, '-B', '-c', probe, key],
+                                             cwd=live.ROOT / 'scripts', stderr=subprocess.DEVNULL)
+            self.assertEqual(json.loads(output), [str(python), str(python)])
+
+            args = live.parser().parse_args(['--runtime', 'native-aot', '--database', 'sqlite'])
+            run = live.Lifecycle(args, Path(root))
+            with mock_patch.object(live, 'PYTHON', python):
+                with self.assertRaisesRegex(live.InputRequired, 'PyYAML and cryptography'):
+                    run.preflight()
+            self.assertNotIn('Traceback', run.log.read_text())
+
     def test_release_status_requires_canonical_platform_and_consistent_legacy_status(self):
         run = live.Lifecycle.__new__(live.Lifecycle)
         run.api = Mock()

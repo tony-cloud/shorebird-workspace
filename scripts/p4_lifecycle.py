@@ -67,7 +67,8 @@ CONTROL_MAX = 4 * 1024 * 1024
 TRANSFER_MAX = 2 * 1024 * 1024 * 1024
 CA_YAML = 'update_service_ca_der'
 WARMED_ARTIFACT_ORIGIN = 'https://p4-build-artifacts.invalid'
-PYTHON = Path(sys.executable).resolve()
+# Python locates pyvenv.cfg relative to the invoked executable, including symlinks.
+PYTHON = Path(sys.executable).absolute()
 
 
 class LifecycleError(Exception):
@@ -1194,6 +1195,13 @@ class Lifecycle:
     def preflight(self):
         if self.args.database == 'postgres' and self.args.postgres_bin is None:
             raise InputRequired('PostgreSQL requires native initdb, pg_isready and postgres binaries')
+        try:
+            self.command('check-issuer-python', [
+                PYTHON, '-P', '-c', 'import yaml; from cryptography import x509; '
+                'from cryptography.hazmat.primitives.asymmetric import ec',
+            ], timeout=30)
+        except LifecycleError:
+            raise InputRequired('The issuer Python environment requires PyYAML and cryptography') from None
         if self.platform == apple.PLATFORM:
             if not (self.args.apple_isolated_user or self.args.apple_vm_ssh):
                 raise InputRequired('Provide an existing dedicated macOS login or authenticated Parallels guest SSH target')
