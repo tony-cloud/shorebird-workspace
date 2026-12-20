@@ -18,6 +18,7 @@ import os
 from pathlib import Path
 import re
 import secrets
+import selectors
 import shlex
 import shutil
 import signal
@@ -976,6 +977,91 @@ def validate_status(status):
     return status
 
 
+BUILD_TAIL_BYTES = 64 * 1024
+BUILD_FAILURES = {
+    'disk-full': r'no space left on device|disk quota exceeded',
+    'permission-denied': r'permission denied|operation not permitted',
+    'missing-file': r'no such file or directory|filenotfoundexception',
+    'network': r'failed host lookup|connection refused|connection timed out|unknownhostexception',
+    'tls': r'certificate_verify_failed|handshakeexception|sslhandshakeexception|pkix path building failed',
+    'authentication': r'unauthorized|forbidden|authentication failed|not logged in',
+    'toolchain-verification': r'toolchain verification failed',
+    'pub-resolution': r'version solving failed|pub get failed|failed to update packages',
+    'bytecode-dependencies': r'failed to resolve pinned bytecode dependencies',
+    'dart-package': r"couldn.t resolve the package|not found: .package:",
+    'dart-symbol': r'undefined name|method not found|isn.t defined for the type|type .{1,80} not found',
+    'dart-type': r"can.t be assigned to|isn.t a subtype of",
+    'dart-kernel': r'target kernel_snapshot_program failed|kernel snapshot failed',
+    'aot-snapshot': r'failed to build the (?:arm64|x64) aot snapshot|gen_snapshot failed',
+    'cocoapods': r'error running pod install|cocoapods could not find|cocoapods not installed',
+    'apple-signing': r'codesign failed|code sign error|no signing certificate|requires a provisioning profile',
+    'apple-linker': r'undefined symbols for architecture|linker command failed|ld: (?:library|framework) not found',
+    'xcode-script': r'phasescriptexecution failed',
+    'xcode-build': r'\*\* build failed \*\*|failed to build macos app|xcodebuild: error',
+    'missing-macos-app': r'unable to find the \.app directory',
+    'gradle-java': r'java/gradle incompatibility|unsupported class file major version|requires java',
+    'gradle-daemon': r'unable to start gradle daemon|gradle build daemon disappeared',
+    'gradle-dependencies': r'could not resolve all (?:files|dependencies|artifacts)|could not find .{1,80}\.pom',
+    'gradle-task': r'execution failed for task|gradle task .{1,80} failed',
+    'android-build': r'failed to build (?:apk|aab)|gradle build failed to produce',
+    'cli-build': r'failed to build (?:release|patch) artifacts',
+}
+
+
+def build_findings(tail):
+    # Error messages can echo any input, including credentials in source snippets.
+    # Emit only fixed categories and compiler coordinates, never matched messages or paths.
+    text = re.sub(rb'\x1b\[[0-?]*[ -/]*[@-~]', b'', tail).decode('utf-8', 'replace').lower()
+    categories = [label for label, pattern in BUILD_FAILURES.items() if re.search(pattern, text)]
+    locations = []
+    for match in re.finditer(
+            r'\.(dart|swift|m|mm|h|c|cpp|kt|java|gradle|gradle\.kts):([1-9][0-9]{0,5})'
+            r'(?::([1-9][0-9]{0,4}))?:\s*(?:fatal )?error\b', text):
+        extension, line, column = match.groups()
+        location = f'*.{extension}:{line}' + (f':{column}' if column else '')
+        if location not in locations:
+            locations.append(location)
+        if len(locations) == 12:
+            break
+    return {'categories': categories, 'locations': locations}
+
+
+def observe_build(child, timeout, work, operation):
+    tails = {'stdout': bytearray(), 'stderr': bytearray()}
+    deadline = time.monotonic() + timeout
+    try:
+        with child.stdout, child.stderr, selectors.DefaultSelector() as pipes:
+            for name, tail in tails.items():
+                pipes.register(getattr(child, name), selectors.EVENT_READ, tail)
+            while pipes.get_map():
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise subprocess.TimeoutExpired(child.args, timeout)
+                ready = pipes.select(min(remaining, 0.25))
+                # A Gradle daemon may inherit a pipe after the CLI exits.
+                if not ready and child.poll() is not None:
+                    break
+                for key, _ in ready:
+                    block = os.read(key.fd, 16384)
+                    if not block:
+                        pipes.unregister(key.fd)
+                        continue
+                    key.data.extend(block)
+                    del key.data[:-BUILD_TAIL_BYTES]
+            child.wait(timeout=max(0, deadline - time.monotonic()))
+    finally:
+        if child.returncode != 0:
+            report = {'operation': operation, 'exit_code': child.returncode,
+                      **{name: build_findings(tail) for name, tail in tails.items()}}
+            try:
+                fd = os.open(work / 'build-diagnostics.json', os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+                with os.fdopen(fd, 'wb') as output:
+                    output.write(wire.canonical_json(report) + b'\n')
+            except OSError:
+                # Diagnostics must not replace the original failure or overwrite an existing file.
+                pass
+
+
 class Lifecycle:
     wait_for = staticmethod(wait_for)
     validate_status = staticmethod(validate_status)
@@ -1038,17 +1124,22 @@ class Lifecycle:
             f.write(row)
 
     def command(self, name, command, *, cwd=None, env=None, capture=False, check=True, input=None,
-                timeout=None):
+                timeout=None, diagnose_build=None):
         cwd = cwd or self.work
         args = list(map(str, command))
         self.event('command-start', step=name, argv=display_argv(args), cwd=str(cwd))
         try:
             child = subprocess.Popen(args, cwd=cwd, env=env if env is not None else self.env,
                                      stdin=subprocess.DEVNULL if input is None else subprocess.PIPE,
-                                     stdout=subprocess.PIPE if capture else subprocess.DEVNULL,
-                                     stderr=subprocess.DEVNULL, start_new_session=True)
+                                     stdout=subprocess.PIPE if capture or diagnose_build else subprocess.DEVNULL,
+                                     stderr=subprocess.PIPE if diagnose_build else subprocess.DEVNULL,
+                                     start_new_session=True)
             try:
-                output, _ = child.communicate(input, timeout=timeout or self.args.build_timeout)
+                if diagnose_build:
+                    observe_build(child, timeout or self.args.build_timeout, self.work, diagnose_build)
+                    output = None
+                else:
+                    output, _ = child.communicate(input, timeout=timeout or self.args.build_timeout)
             finally:
                 self.stop(child)
         except (OSError, subprocess.TimeoutExpired):
@@ -1491,7 +1582,8 @@ class Lifecycle:
     def cli_run(self, step, *argv, capture=False, extra_env=None):
         env = self.cli_env if extra_env is None else {**self.cli_env, **extra_env}
         run = self.apple_managed_command if self.apple else self.command
-        return run(step, [self.cli, *argv], env=env, cwd=self.project, capture=capture)
+        operation = argv[0] if self.args.build_diagnostics and not capture and argv[0] in ('release', 'patch') else None
+        return run(step, [self.cli, *argv], env=env, cwd=self.project, capture=capture, diagnose_build=operation)
 
     def write_account_config(self, path):
         self.private_inputs.append(path)
@@ -2358,8 +2450,10 @@ def server_build_info(raw):
 
 
 def display_argv(args):
-    scrub = {'--signer', '-storepass:file', '-keypass:file', '--ks-pass', '--pwfile', '-keystore', '--ks', '-i'}
-    return ['<private fixture reference>' if index and args[index - 1] in scrub else item
+    scrub = {'--signer', '-storepass:file', '-keypass:file', '--ks-pass', '--pwfile', '-keystore', '--ks', '-i',
+             '-D', '--dart-define', '--dart-define-from-file'}
+    return ['<private fixture reference>' if (index and args[index - 1] in scrub)
+            or item.startswith(('-D', '--dart-define=', '--dart-define-from-file=')) else item
             for index, item in enumerate(args)]
 
 
@@ -2393,6 +2487,9 @@ def parser():
     result.add_argument('--android-image', default='system-images;android-34;google_apis;arm64-v8a')
     result.add_argument('--boot-timeout', type=int, default=240)
     result.add_argument('--build-timeout', type=int, default=1800)
+    result.add_argument('--build-diagnostics', action='store_true',
+                        help='write private failure categories and compiler locations to WORK_DIR/build-diagnostics.json '
+                             'when a stock CLI release or patch build fails')
     result.add_argument('--observation-timeout', type=int, default=60)
     result.add_argument('--offline-window', type=int, default=75)
     return result

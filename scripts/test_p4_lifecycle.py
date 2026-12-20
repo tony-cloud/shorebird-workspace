@@ -164,6 +164,102 @@ class LifecycleTests(unittest.TestCase):
         self.assertEqual(live.display_argv(command),
                          ['sign', '--signer', '<private fixture reference>', '--output', '/tmp/redacted.json'])
 
+    @staticmethod
+    def diagnostic_run(root, *flags):
+        args = live.parser().parse_args(['--database', 'sqlite', '--runtime', 'native-aot',
+                                         '--build-timeout', '10', *flags])
+        run = live.Lifecycle(args, Path(root))
+        run.project.mkdir()
+        run.cli = live.PYTHON
+        run.cli_env = {**run.env, 'SHOREBIRD_TOKEN': 'sb_api_sentinel', 'PYTHONDONTWRITEBYTECODE': '1'}
+        return run
+
+    def test_failed_cli_build_classifies_both_tails_without_recording_output(self):
+        with tempfile.TemporaryDirectory() as root:
+            run = self.diagnostic_run(root, '--build-diagnostics')
+            (run.project / 'release').write_text(r'''
+import os, sys
+for stream in (sys.stdout, sys.stderr):
+    print('Permission denied', 'x' * 2_000_000, file=stream, flush=True)
+print('\x1b[31m/Users/sentinel/private.dart:34:2: Error:\x1b[0m Undefined name', os.environ['SHOREBIRD_TOKEN'])
+print('Command: echo', *sys.argv[1:])
+print('error: Authorization: Bearer secret https://sentinel.invalid?proof=secret', 'a' * 64)
+print('error: -----BEGIN PRIVATE KEY-----\nprivate-data\n-----END PRIVATE KEY-----')
+print('error: unlabeled-sentinel')
+print('Execution failed for task :app:private-task', file=sys.stderr)
+print('Could not resolve all files for configuration secret', file=sys.stderr)
+sys.exit(7)
+''')
+            with self.assertRaisesRegex(live.LifecycleError, 'stock-native-release exited 7'):
+                run.cli_run('stock-native-release', 'release', 'android', '-Dproof=sentinel',
+                            '--dart-define=KEY=sentinel', '--dart-define', 'A=sentinel')
+            report = run.work / 'build-diagnostics.json'
+            self.assertEqual(report.stat().st_mode & 0o777, 0o600)
+            self.assertEqual(json.loads(report.read_bytes()), {
+                'operation': 'release', 'exit_code': 7,
+                'stdout': {'categories': ['dart-symbol'], 'locations': ['*.dart:34:2']},
+                'stderr': {'categories': ['gradle-dependencies', 'gradle-task'], 'locations': []},
+            })
+            for text in (run.log.read_text(), json.dumps(run.receipt)):
+                for value in ('sentinel', 'secret', 'private-data', 'private-task', 'dart-symbol',
+                              'build-diagnostics', 'a' * 64):
+                    self.assertNotIn(value, text)
+            run.cleanup()
+            self.assertTrue(report.exists())
+
+    def test_build_diagnostics_only_for_opted_in_failed_builds(self):
+        with tempfile.TemporaryDirectory() as root:
+            run = self.diagnostic_run(root)
+            report = run.work / 'build-diagnostics.json'
+            for action in ('release', 'release-finalize'):
+                (run.project / action).write_text("print('Failed to build macOS app.')\nraise SystemExit(2)")
+                with self.assertRaises(live.LifecycleError):
+                    run.cli_run('stock-' + action, action)
+                self.assertFalse(report.exists())
+                run.args.build_diagnostics = True
+            (run.project / 'patches').write_text("import sys\nprint('receipt')\nprint('error', file=sys.stderr)")
+            self.assertEqual(run.cli_run('stock-patch-rollback', 'patches', 'rollback', capture=True), b'receipt\n')
+            (run.project / 'patch').write_text("print('Failed to build macOS app.')")
+            self.assertEqual(run.cli_run('stock-patch-paid', 'patch'), b'')
+            self.assertFalse(report.exists())
+
+    def test_apple_patch_failure_keeps_cache_checks_and_never_overwrites_files(self):
+        with tempfile.TemporaryDirectory() as root:
+            run = self.diagnostic_run(root, '--build-diagnostics')
+            run.apple = True
+            run.apple_cache = Mock()
+            run.apple_cache.evidence.return_value = {}
+            (run.project / 'patch').write_text(
+                "print('Command PhaseScriptExecution failed with a nonzero exit code')\n"
+                "print('** BUILD FAILED **')\nraise SystemExit(1)")
+            report = run.work / 'build-diagnostics.json'
+            for attempt in range(2):
+                with self.assertRaisesRegex(live.LifecycleError, 'stock-patch-paid exited 1'):
+                    run.cli_run('stock-patch-paid', 'patch', 'macos')
+                self.assertEqual(run.apple_cache.verify.call_count, 2 * (attempt + 1))
+                if not attempt:
+                    self.assertEqual(json.loads(report.read_bytes())['stdout']['categories'],
+                                     ['xcode-script', 'xcode-build'])
+                    report.unlink()
+                    target = run.work / 'protected'
+                    target.write_bytes(b'unchanged')
+                    report.symlink_to(target)
+            self.assertEqual(target.read_bytes(), b'unchanged')
+
+    def test_build_timeout_retains_only_safe_findings_and_stops_child(self):
+        with tempfile.TemporaryDirectory() as root:
+            run = self.diagnostic_run(root, '--build-diagnostics')
+            run.args.build_timeout = 1
+            (run.project / 'release').write_text(
+                "import time\nprint('flutter pub get failed: sentinel', flush=True)\ntime.sleep(30)")
+            with mock_patch.object(run, 'stop', wraps=run.stop) as stop:
+                with self.assertRaisesRegex(live.LifecycleError, 'stock-native-release did not complete'):
+                    run.cli_run('stock-native-release', 'release')
+                self.assertIsNotNone(stop.call_args.args[0].returncode)
+            report = (run.work / 'build-diagnostics.json').read_bytes()
+            self.assertEqual(json.loads(report)['stdout']['categories'], ['pub-resolution'])
+            self.assertNotIn(b'sentinel', report)
+
     def test_observations_exclude_unrecognized_values(self):
         with self.assertRaises(live.LifecycleError):
             live.validate_provider({'signing': ['private'], 'wrapping': [], 'wrapped_entries': 0})
