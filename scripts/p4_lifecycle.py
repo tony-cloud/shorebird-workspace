@@ -1016,7 +1016,11 @@ BUILD_FAILURES = {
 
 
 LAUNCH_FAILURES = {
-    'device-locked': r'device(?: is| was| remains)? locked|deviceislocked|unlock (?:the |your )?device|passcode locked',
+    'device-locked': (r'\bdevice(?: is| was| remains)? locked\b|\bdeviceislocked\b'
+                      r'|\bunlock (?:the |your )?device\b|\bpasscode locked\b'
+                      r'|\bdevice\b[^\n]{0,120}\bmust be unlocked\b'
+                      r'|\bfbsopenapplicationerrordomain\b\s{1,8}(?:code\s{0,4}=\s{0,4}|error )7\b'
+                      r'[\s\S]{0,192}?(?<!not )\b' r'locked\b'),
     'device-unavailable': (r'device (?:is )?(?:unavailable|offline|disconnected|not connected|not found)'
                            r'|no (?:matching )?devices? (?:found|available)|unable to find (?:a |the )?device'
                            r'|failed to connect to (?:the )?device'),

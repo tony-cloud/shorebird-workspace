@@ -257,6 +257,24 @@ exit 1
             self.assertNotIn('sentinel', run.log.read_text())
             self.assertNotIn('sentinel', json.dumps(run.receipt))
 
+    def test_nested_apple_launch_denial_identifies_only_the_lock_reason(self):
+        denial = (b'Failed to launch sentinel (com.apple.dt.CoreDeviceError Code=10002)\n'
+                  b'    FBSOpenApplicationServiceErrorDomain Code=1 RequestDenied\n')
+        for reason, locked in (
+                (b'FBSOpenApplicationErrorDomain Code=7 Locked', True),
+                (b'(FBSOpenApplicationErrorDomain error 7.)\n    BSErrorCodeDescription = Locked', True),
+                (b'The device "sentinel" must be unlocked before launching the application.', True),
+                (b'FBSOpenApplicationErrorDomain Code=7 Unlocked', False),
+                (b'FBSOpenApplicationErrorDomain Code=7 Device is not locked', False),
+                (b'FBSOpenApplicationErrorDomain Code=71 Locked', False),
+                (b'OtherDomain Code=7 Locked', False),
+                (b'FBSOpenApplicationErrorDomain Code=7 ' + b'x' * 256 + b' Locked', False),
+                (b'The device is unlocked.', False)):
+            with self.subTest(reason=reason):
+                categories = ['device-locked', 'launch-denied'] if locked else ['launch-denied']
+                self.assertEqual(live.build_findings(denial + reason, 'cold-launch'),
+                                 {'categories': categories, 'locations': []})
+
     def test_launch_signatures_are_specific_to_device_failures(self):
         for message, category in (
                 (b'Unable to find a device matching sentinel', 'device-unavailable'),
