@@ -6,6 +6,20 @@ Keep all new work, including caches, logs and temporary files, on TonyCL6APFS-ba
 
 ## macOS signing and startup
 
+### 2026-12-21 producer, guest install, and P5/P6 milestone
+
+- **macOS `e5e931e` frozen producer & guest install**: Rebuilt the frozen macOS ARM64 interpreter toolchain from `e5e931e` (Dart `c0a6eabca08`, Flutter `a77f25a7f61`, CLI `6132b14e`) with local development signatures (no production key custody). Verified transfer at `/Volumes/P4AppleProducer/producer/run-e5e931e/transfer`:
+  - Toolchain ID `sha256:15b8686f08708424932d3fab59a52aa952ac5b680c7f5d619d4a24582fb4fba1`
+  - Catalog SHA-256 `54f8dbbea9fa055a1cf1caa334cf4ef391fa4abcb1ea7d94687a221286775f16`
+  - `FlutterMacOS` SHA-256 `4c8e834e4086f68401882e2a16c2dec5da410c3d2a5c0ec75509ca2dd5c0525e` (`24,857,040` bytes, `debug_info: false`, `292` exports: `boringssl: 0`, `dart_api: 0`, `rust_internal: 2`, `shorebird: 36`, `flutter_embedder: 135`)
+  - Host signing pins verified in `private/p4-host-public-e5e931e/pins.json` (`engine_sha256: ddf58498d1f989268a50c0e81caa51d34dc81a42f9590fec551384e723904a08`, `libusb_sha256: 1a6be0d655c141bb9b84e1b187f6ab99bfa751285ee267fc8985adbda2195dc0`).
+  - Offline guest installation verified at `/Library/P4E5E/managed/15b8686f08708424932d3fab59a52aa952ac5b680c7f5d619d4a24582fb4fba1/darwin-arm64` in clone `625c4ee5-249d-4028-8b33-5f82f079aa91`, with guest lifecycle scripts updated to include `4197ef3` and `60d0d33`.
+  - Live SQLite run `sqlive11` (`session=de4cb8c5c4dd1a93bdd8d34d535bd235`) passed all three offline artifact resolvers, `precache --macos --offline`, and `flutter pub get --enforce-lockfile`, and entered `stock-interpreter-release`; PostgreSQL run (`pglive1`) follows.
+- **Android `c0ffab3` lifecycle driver fixes & live SQLite retry**: Added `--allow-build-flag-diffs` (`4197ef3`) and preserved `first_query` across conflict retries (`60d0d33`) in `scripts/p4_lifecycle.py` (35/35 tests in `scripts/test_p4_lifecycle.py`). Run r6 failed transiently at `connect-private-loopback`; run r7 passed emulator boot and `connect-private-loopback` and entered `stock-native-release` (`bundleRelease` via Gradle 9.3.1); PostgreSQL run follows.
+- **P5 & P6 host/unit/surface milestones (parallel)**:
+  - Completed P5 host runtime, diversified PRODUCT full-replacement FFI wiring, operator SPKI pinning (`updater` `d50e7c5`, 539 passed / 1 ignored), Dart `dart:io` HTTPS verification (5/5), and 25-sample interleaved benchmark (`docs/validation/hardening-p5-20261221.json`).
+  - Recorded P6 packaged binary/export surfaces (Android `c0ffab3` APK `libflutter.so` + macOS `e5e931e` `FlutterMacOS`) and tooling test results (`docs/validation/hardening-p6-20261221.json`).
+
 Run `sqlive9` completed signing, approval and finalization, then timed out before the owner marker appeared. An isolated guest probe matched the signed app’s UUID and confirmed that `ListBase._compareAny` was unavailable in `dart:collection`. The guest recorded the rejection in `/opt/p4/work/probe9-e207f4/rejection.txt`.
 
 Dart `81a15c98bff` includes direct SDK mixin dependencies. All 13 structural tests and the ordinary annotator check passed. The matching `SBInlineReleaseARM64` PRODUCT full replacement passed with the default `ListMixin.sort` and patch-only `MapMixin.values`. Preflight rejected `67aeb01` because Flutter DEPS changed the bootstrap `dart_revision` instead of `dart_sdk_revision`. Flutter `d9e4cccc3d` restores the bootstrap pin and selects the corrected SDK. CLI `189eebe3` pins this Flutter revision.

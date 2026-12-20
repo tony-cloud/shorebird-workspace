@@ -6,11 +6,17 @@ import base64
 import binascii
 from dataclasses import dataclass
 import datetime as dt
+import hashlib
 import ipaddress
 import re
 from urllib.parse import urlsplit
 
 UPDATE_SERVICE_CA = 'update_service_ca_der'
+UPDATE_SERVICE_SPKI_PINS = 'update_service_spki_pins'
+SPKI_PIN_PREFIX = 'sha256/'
+SPKI_PIN_MIN = 2
+SPKI_PIN_MAX = 8
+SPKI_PIN_SCALAR_LIMIT = 512
 DER_LIMIT = 8192
 ENCODED_LIMIT = 10924
 AUTHORITY = re.compile(r'(\[[0-9a-fA-F:.]+\]|[A-Za-z0-9.-]+)(?::([0-9]{1,5}))?')
@@ -175,3 +181,68 @@ def validate_compiled_policy(config: bytes, decoded: dict, now: dt.datetime) -> 
     if sum(line.removesuffix(b'\r') == expected for line in config.split(b'\n')) != 1:
         raise TLSConfigurationError('CA must use one canonical unindented YAML scalar')
     return parse_base(decoded.get('base_url')), validate_ca(value, now)
+
+
+def spki_pin_for_cert_der(der: bytes) -> str:
+    """Compute canonical `sha256/<base64>` SPKI pin for a DER X.509 certificate."""
+    from cryptography import x509
+    from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
+
+    cert = x509.load_der_x509_certificate(der)
+    spki_der = cert.public_key().public_bytes(Encoding.DER, PublicFormat.SubjectPublicKeyInfo)
+    return SPKI_PIN_PREFIX + base64.b64encode(hashlib.sha256(spki_der).digest()).decode('ascii')
+
+
+def validate_spki_pins(value: str) -> tuple[bytes, ...]:
+    """Validate operator-configured first-party SPKI pin set (requires current + backup)."""
+    if not isinstance(value, str) or not 0 < len(value) <= SPKI_PIN_SCALAR_LIMIT or not value.isascii():
+        raise TLSConfigurationError('SPKI pins must be a bounded ASCII comma-separated list')
+    parts = value.split(',')
+    if not SPKI_PIN_MIN <= len(parts) <= SPKI_PIN_MAX:
+        raise TLSConfigurationError(
+            f'SPKI pin set requires between {SPKI_PIN_MIN} and {SPKI_PIN_MAX} distinct pins (current + backup)')
+    seen: set[bytes] = set()
+    digests: list[bytes] = []
+    for part in parts:
+        if not part.startswith(SPKI_PIN_PREFIX):
+            raise TLSConfigurationError('SPKI pin must start with sha256/')
+        b64 = part[len(SPKI_PIN_PREFIX):]
+        if len(b64) != 44:
+            raise TLSConfigurationError('SPKI pin must be 44-character canonical base64 of SHA-256')
+        try:
+            raw = base64.b64decode(b64, validate=True)
+        except binascii.Error:
+            raise TLSConfigurationError('SPKI pin is not valid padded base64') from None
+        if len(raw) != 32 or base64.b64encode(raw).decode('ascii') != b64:
+            raise TLSConfigurationError('SPKI pin must be canonical base64 of 32 bytes')
+        if raw in seen:
+            raise TLSConfigurationError('SPKI pin set must not contain duplicates')
+        seen.add(raw)
+        digests.append(raw)
+    return tuple(digests)
+
+
+def validate_compiled_spki_pins(config: bytes, decoded: dict) -> tuple[PrivateBase, tuple[bytes, ...]] | None:
+    """Validate optional top-level `update_service_spki_pins` in authenticated hardened YAML."""
+    def _contains_pins(val) -> bool:
+        if isinstance(val, dict):
+            return UPDATE_SERVICE_SPKI_PINS in val or any(_contains_pins(c) for c in val.values())
+        if isinstance(val, list):
+            return any(_contains_pins(c) for c in val)
+        return False
+
+    if any(_contains_pins(val) for val in decoded.values()):
+        raise TLSConfigurationError('SPKI pins must be a top-level YAML field')
+    if UPDATE_SERVICE_SPKI_PINS not in decoded:
+        return None
+    if (decoded.get('security_profile') not in ('hardened', 'hardened-diversified')
+            or type(decoded.get('selection_protocol')) is not int or decoded['selection_protocol'] != 3
+            or decoded.get('security_development_exceptions') is not False):
+        raise TLSConfigurationError('SPKI pins require hardened protocol 3 with development exceptions disabled')
+    value = decoded[UPDATE_SERVICE_SPKI_PINS]
+    if not isinstance(value, str) or not value.isascii():
+        raise TLSConfigurationError('SPKI pins must be an ASCII scalar')
+    expected = f'{UPDATE_SERVICE_SPKI_PINS}: {value}'.encode('ascii')
+    if sum(line.removesuffix(b'\r') == expected for line in config.split(b'\n')) != 1:
+        raise TLSConfigurationError('SPKI pins must use one canonical unindented YAML scalar')
+    return parse_base(decoded.get('base_url')), validate_spki_pins(value)

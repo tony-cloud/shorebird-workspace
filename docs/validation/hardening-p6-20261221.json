@@ -1,0 +1,130 @@
+{
+  "schema": "open-shorebird.hardening-p6-validation",
+  "version": 1,
+  "date": "2026-12-21",
+  "record": "P6 binary/export surface inventory, tooling verification, and target acceptance status",
+  "status": "partial_tooling_and_surface_verified_device_and_matrix_pending",
+  "evidence_class": "host tooling tests, packaged engine/APK binary-surface measurements, and prior macOS arm64 development-key real-install record (not physical-device acceptance, store certification, or production key custody)",
+  "inputs": {
+    "source_revisions": {
+      "dart-sdk": "1599596cb5ab57885c69b8c07fe5e28272767d5d",
+      "flutter": "e133a517a781eb9eb453f0c92036d0c2dfaebced",
+      "shorebird": "805cc9f3ee898e7c6bdff445a344b0e8e19d0b34",
+      "shorebird-server": "ef0455c36e72c48063e7be158b6ae992629f6025",
+      "updater": "d50e7c55d4571ac5be3434ac077721cd3bbb1f50"
+    },
+    "p4_frozen_producers": {
+      "android_c0ffab3": {
+        "toolchain_id": "sha256:dee568b514e4729f62f0bb30f45480f14b8a19ef85ccdaf8702fd47d98e59eaf",
+        "catalog_sha256": "706f569400cdb7214196802428b0c44419e0bd651e1fc7bf46e5475924bfa6bb"
+      },
+      "macos_e5e931e": {
+        "toolchain_id": "sha256:15b8686f08708424932d3fab59a52aa952ac5b680c7f5d619d4a24582fb4fba1",
+        "catalog_sha256": "54f8dbbea9fa055a1cf1caa334cf4ef391fa4abcb1ea7d94687a221286775f16",
+        "guest_offline_install": "/Library/P4E5E/managed/15b8686f08708424932d3fab59a52aa952ac5b680c7f5d619d4a24582fb4fba1/darwin-arm64 (verified)"
+      }
+    }
+  },
+  "packaged_binary_and_export_surface": {
+    "android_arm64_published_apk_c0ffab3": {
+      "libflutter_so": {
+        "sha256": "f22e9acb27b65b9f2a3e06c16c2cd434d76c281909716411f0be06c1a6b8993f",
+        "size_bytes": 15515864,
+        "elf_debug_info": false,
+        "export_count": 87,
+        "export_counts": {
+          "boringssl": 0,
+          "cxx_mangled": 0,
+          "dart_api": 0,
+          "flutter_embedder": 65,
+          "jni": 1,
+          "objc": 0,
+          "other": 4,
+          "rust_internal": 0,
+          "shorebird": 17,
+          "unwind": 0
+        }
+      },
+      "libapp_so": {
+        "sha256": "59f6f7818ceefbcde1efd793b637921b7d3cab7d249daf2231b4359c21a1f55d",
+        "size_bytes": 3212248,
+        "elf_debug_info": false,
+        "export_count": 3,
+        "export_counts": {
+          "boringssl": 0,
+          "cxx_mangled": 0,
+          "dart_api": 0,
+          "flutter_embedder": 0,
+          "jni": 0,
+          "objc": 0,
+          "other": 3,
+          "rust_internal": 0,
+          "shorebird": 0,
+          "unwind": 0
+        }
+      }
+    },
+    "macos_arm64_interpreter_full_e5e931e": {
+      "FlutterMacOS": {
+        "sha256": "4c8e834e4086f68401882e2a16c2dec5da410c3d2a5c0ec75509ca2dd5c0525e",
+        "size_bytes": 24857040,
+        "debug_info": false,
+        "export_count": 292,
+        "export_counts": {
+          "boringssl": 0,
+          "cxx_mangled": 12,
+          "dart_api": 0,
+          "flutter_embedder": 135,
+          "jni": 0,
+          "objc": 2,
+          "other": 105,
+          "rust_internal": 2,
+          "shorebird": 36,
+          "unwind": 0
+        },
+        "p0_comparison": "Reduced from ~11,000 exported Rust updater symbols in P0 baseline (ae8a61a) to 2 rust_internal and 0 boringssl/dart_api exports."
+      },
+      "gen_snapshot_arm64": {
+        "sha256": "20388ecfa4211ab47a227fb02b5acf0d2849b0411d8384fbb2b565e99225470a",
+        "size_bytes": 7157072,
+        "debug_info": false,
+        "export_count": 1
+      },
+      "analyze_snapshot_arm64": {
+        "sha256": "7be1a3e29e4c680be2ff72bd0e1c85f8629fa847b3da954148e9cf1ba81344ed",
+        "size_bytes": 3733632,
+        "debug_info": false,
+        "export_count": 0
+      }
+    }
+  },
+  "tooling_and_unit_suites_20261221": [
+    {"command": "python3 scripts/test_hardened_lifecycle.py -v", "passed": 13, "failed": 0},
+    {"command": "python3 scripts/test_hardening_contracts.py -v", "passed": 28, "skipped": 1, "failed": 0},
+    {"command": "python3 scripts/test_hardened_toolchain.py -v", "passed": 13, "failed": 0},
+    {"command": "python3 scripts/test_inventory_release_binaries.py -v", "passed": 13, "failed": 0},
+    {"command": "python3 scripts/test_release_trust.py -v", "passed": 13, "failed": 0},
+    {"command": "python3 scripts/test_p4_matrix.py -v", "passed": 14, "failed": 0},
+    {"command": "python3 scripts/test_cli_toolchain_pins.py -v", "passed": 6, "failed": 0},
+    {"command": "python3 scripts/test_p4_lifecycle.py -v", "passed": 35, "failed": 0},
+    {"command": "cargo test -p updater --locked -- --test-threads=1", "passed": 539, "ignored": 1, "failed": 0}
+  ],
+  "retained_historical_p6_install_record": {
+    "path": "docs/validation/hardening-p6-macos-lifecycle-20261109.json",
+    "scope": "macOS arm64 host real-install lifecycle negatives (baseline x5, tampered-config -> config_digest_mismatch, replaced-engine -> module_mismatch, reinstalled x5, gate 9.0-66.1 ms median 36.6 ms; DEVELOPMENT-ONLY release root; older engine revision)."
+  },
+  "target_acceptance_status": {
+    "macos_arm64_hardened_interpreter": "frozen e5e931e producer verified and offline-installed at /Library/P4E5E; live P4 SQLite run (sqlive11) in progress; PostgreSQL run and final-artifact hardened_lifecycle.py rerun pending",
+    "android_arm64_hardened_native_aot": "frozen c0ffab3 producer verified and installed; live P4 SQLite run r7 in progress on API 34 arm64-v8a emulator; PostgreSQL run, physical device, Play App Signing transformation, and hardened_lifecycle.py rerun pending",
+    "ios_arm64_physical_hardened": "unadvertised / pending physical device run and App Store signing checks",
+    "windows_arm64_x64_hardened": "unadvertised / pending hardened-profile desktop install lifecycle",
+    "linux_x64_arm64_hardened": "unadvertised / pending protected-deployment desktop lifecycle",
+    "hardened_diversified_interpreter": "host runtime, compiler, FFI full-replacement, cross-profile refusal, and interleaved benchmark passed (docs/validation/hardening-p5-20261221.json); full Flutter app + physical device lifecycle and production seed custody pending"
+  },
+  "operator_and_hardware_actions_remaining": [
+    "Complete all 4 live P4 matrix pairs (macOS SQLite/PostgreSQL + Android SQLite/PostgreSQL) and validate with scripts/p4_matrix.py",
+    "Run scripts/hardened_lifecycle.py against final P4/P5-pinned macOS .app and Android .apk plus in-place repair data-survival proof",
+    "Run physical Android and iOS device lifecycles (no JIT/debugger, hardware key stores, store re-signing, platform-signer rotation, device cold-start/frame benchmarks)",
+    "Provision production offline release root and role delegations (scripts/provision_release_keys.sh) and publish signed production hardened catalog"
+  ]
+}

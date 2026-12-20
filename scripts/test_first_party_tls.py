@@ -176,5 +176,45 @@ class IssuerPackageTLS(unittest.TestCase):
                         verify(*signed_prefix(config))
 
 
+class SpkiPinPolicyTest(unittest.TestCase):
+    def test_spki_pin_policy_validation_and_rotation(self):
+        cert1 = (fixtures.CORPUS / 'certificates/dns-leaf.der').read_bytes()
+        cert2 = (fixtures.CORPUS / 'certificates/dns-ip-leaf.der').read_bytes()
+        cert3 = (fixtures.CORPUS / 'certificates/ip-leaf.der').read_bytes()
+        pin1 = tls.spki_pin_for_cert_der(cert1)
+        pin2 = tls.spki_pin_for_cert_der(cert2)
+        pin3 = tls.spki_pin_for_cert_der(cert3)
+        self.assertNotEqual(pin1, pin2)
+        self.assertEqual(len(tls.validate_spki_pins(f'{pin1},{pin2}')), 2)
+        self.assertEqual(len(tls.validate_spki_pins(f'{pin1},{pin2},{pin3}')), 3)
+        for bad in (
+            '',
+            pin1,
+            f'{pin1},{pin1}',
+            f'sha1/AAAA,{pin2}',
+            f'sha256/notvalid,{pin2}',
+            ','.join([pin1] * 9),
+        ):
+            with self.subTest(bad=bad):
+                with self.assertRaises(tls.TLSConfigurationError):
+                    tls.validate_spki_pins(bad)
+
+        raw_yaml = (
+            'security_profile: hardened\n'
+            'selection_protocol: 3\n'
+            'security_development_exceptions: false\n'
+            'base_url: https://updates.example.test\n'
+            f'update_service_spki_pins: {pin1},{pin2}\n'
+        ).encode('ascii')
+        decoded = v._compiled_yaml(raw_yaml)
+        base, pins = tls.validate_compiled_spki_pins(raw_yaml, decoded)
+        self.assertEqual(base.origin, 'https://updates.example.test')
+        self.assertEqual(len(pins), 2)
+
+        dev_yaml = raw_yaml.replace(b'false', b'true')
+        with self.assertRaises(tls.TLSConfigurationError):
+            tls.validate_compiled_spki_pins(dev_yaml, v._compiled_yaml(dev_yaml))
+
+
 if __name__ == '__main__':
     unittest.main()

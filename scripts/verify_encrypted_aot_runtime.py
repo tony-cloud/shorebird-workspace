@@ -304,8 +304,6 @@ def main():
     parser.add_argument('--bytecode-profile', type=Path,
                         help='hardened-diversified profile the SDK was built with')
     args = parser.parse_args()
-    if args.bytecode_profile and args.full_replacement_ffi:
-        parser.error('--bytecode-profile is not wired into the FFI fixture')
     if args.full_replacement_ffi:
         args.product = True
     if args.product and not (args.structural or args.full_replacement or

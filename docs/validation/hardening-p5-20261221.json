@@ -1,0 +1,246 @@
+{
+  "schema": "open-shorebird.hardening-p5-validation",
+  "version": 1,
+  "date": "2026-12-21",
+  "record": "P5 optional VM diversification and transport security",
+  "status": "passed_host_and_unit_gate",
+  "evidence_class": "macos-arm64 host runtime, compiler, updater Rust/Rustls, Dart dart:io HTTPS, and packaged engine binary-surface verification (not physical mobile device execution or production key custody)",
+  "inputs": {
+    "source_revisions": {
+      "dart-sdk": "1599596cb5ab57885c69b8c07fe5e28272767d5d",
+      "flutter": "e133a517a781eb9eb453f0c92036d0c2dfaebced",
+      "shorebird": "805cc9f3ee898e7c6bdff445a344b0e8e19d0b34",
+      "shorebird-server": "ef0455c36e72c48063e7be158b6ae992629f6025",
+      "updater": "d50e7c55d4571ac5be3434ac077721cd3bbb1f50"
+    },
+    "canonical_build": "dart-sdk/xcodebuild/ReleaseARM64",
+    "diversified_build": "dart-sdk/xcodebuild/DiversifiedReleaseARM64",
+    "private_lineage_profiles": {
+      "primary_profile_id": "sha256:6c4ef1e9ef875db7e5fa7c10ab92f8b017d4fced228986345c0d9adfd3f3920d",
+      "foreign_alternate_profile_id": "sha256:2a7b0309f0254dfe1d6afdc7252bbaf1fb9bbe2ecf52703a513377fc44b3c4ad",
+      "native_layout": null,
+      "storage_note": "Generated outside git under /Volumes/TonyCL6APFS/tmp; seeds and profile JSONs are never committed."
+    }
+  },
+  "unit_and_contract_suites": [
+    {
+      "name": "diversification_profile_derivation_and_rules",
+      "command": "python3 scripts/test_diversification_profile.py -v",
+      "passed": 14,
+      "failed": 0,
+      "notes": "Includes deterministic 16-seed derivation, opcode table match with dart2bytecode, VM generator agreement, and refusal rules."
+    },
+    {
+      "name": "dart2bytecode_profile_tests",
+      "command": "dart-sdk/xcodebuild/ReleaseARM64/dart dart-sdk/pkg/dart2bytecode/test/bytecode_profile_test.dart",
+      "passed": 12,
+      "failed": 0
+    },
+    {
+      "name": "updater_full_suite_including_spki_pins",
+      "command": "cargo test -p updater --locked -- --test-threads=1",
+      "passed": 539,
+      "failed": 0,
+      "ignored": 1,
+      "notes": "Includes selection_v3::spki_pins policy validation (2-8 unique pins, hardened protocol 3, dev exceptions disabled, origin scoping) and Rustls WebPkiServerVerifier tests proving standard chain+hostname run before SPKI pinning, current/backup overlap, retirement, mismatch failure/recovery, and public-origin CA isolation."
+    },
+    {
+      "name": "first_party_tls_and_spki_policy_python",
+      "command": "/Volumes/P4Android/venv/bin/python3 scripts/test_first_party_tls.py -v",
+      "passed": 5,
+      "failed": 0
+    },
+    {
+      "name": "dart_io_https_and_transport_inventory",
+      "command": "python3 scripts/verify_p5_transport_security.py --output /Volumes/TonyCL6APFS/tmp/p5-transport-evidence.json",
+      "passed": 5,
+      "failed": 0,
+      "checks": [
+        "dart_https_valid_ca_and_host",
+        "dart_https_downgrade_redirect_blocked",
+        "authenticated_tls_cannot_admit_tampered_artifact",
+        "dart_https_wrong_host_rejected",
+        "dart_https_untrusted_ca_rejected"
+      ]
+    }
+  ],
+  "runtime_matrix": {
+    "canonical_ReleaseARM64": {
+      "body_encrypted": "passed",
+      "structural_encrypted": "passed",
+      "structural_product_encrypted": "passed",
+      "full_replacement_encrypted": "passed",
+      "full_replacement_product_encrypted": "passed",
+      "full_replacement_ffi_product_encrypted": "passed"
+    },
+    "diversified_DiversifiedReleaseARM64": {
+      "profile_id": "sha256:6c4ef1e9ef875db7e5fa7c10ab92f8b017d4fced228986345c0d9adfd3f3920d",
+      "foreign_and_canonical_refusal": {
+        "command": "python3 dart-sdk/tools/test_aot_bytecode_patch.py --build-dir dart-sdk/xcodebuild/DiversifiedReleaseARM64 --bytecode-profile <primary> --foreign-bytecode-profile <foreign>",
+        "status": "passed",
+        "refused_inputs": [
+          "foreign-profile.bytecode (sha256:2a7b0309...)",
+          "canonical.bytecode (DBC3)"
+        ]
+      },
+      "body_encrypted": "passed (refused profile mismatch before key callback)",
+      "structural_encrypted": "passed",
+      "structural_product_encrypted": "passed",
+      "full_replacement_encrypted": "passed",
+      "full_replacement_product_encrypted": "passed",
+      "full_replacement_ffi_product_encrypted": {
+        "status": "passed",
+        "command": "python3 scripts/verify_encrypted_aot_runtime.py --build-dir dart-sdk/xcodebuild/DiversifiedReleaseARM64 --full-replacement-ffi --bytecode-profile <primary>",
+        "host_abi": "04fdb1c4ea55b869c804c2a683a727b784849f613d8fc14d78524e73b7053bbf",
+        "released_native_sha256": "ef20a9afbf17a317e283f1a2c2ed06ae51398b3a3481898ac23980f75a6a5ed6",
+        "base_sha256": "52079587e96d1b779d191a9610eeb589d379d5d24020e0b2ebfed8bca9558954",
+        "update_sha256": "51e4626ab6467ffca4dd24063370f282c17cf6a873dd354bf925070013c34aff",
+        "direct_loader_rejection_count": 32,
+        "includes_cross_profile_cases": [
+          "canonical-in-diversified",
+          "wrong-profile-digest"
+        ],
+        "profile_mismatch_refused_before_key_callback": true,
+        "encrypted_additional_positive_cases": [
+          "cleared-ffi-flag"
+        ]
+      }
+    }
+  },
+  "benchmark": {
+    "host": "macos-arm64",
+    "iterations": 25,
+    "methodology": "Interleaved A/B/B/A cold-process runs with 3 warmups, 50,000 bytecode workload iterations, in-process steady_clock and getrusage(RUSAGE_SELF) CPU, plus /usr/bin/time -l peak RSS.",
+    "environment_caveat": "Measured on macOS arm64 host concurrently with active Parallels VM and Android emulator P4 runs; wall-clock jitter reflects host contention. Physical-device cold-start and frame-time measurements remain separate device work.",
+    "budgets": {
+      "startup_cpu_max_pct": 5.0,
+      "rss_max_pct": 10.0
+    },
+    "workload_result": 211503242,
+    "canonical": {
+      "cold_start_inproc_ms": {"p50": 37.33, "p95": 103.125},
+      "cold_start_wall_ms": {"p50": 168.605, "p95": 349.505},
+      "cpu_rusage_ms": {"p50": 34.259, "p95": 42.73},
+      "install_verify_ms": {"p50": 0.112, "p95": 0.661},
+      "workload_exec_ms": {"p50": 11.203, "p95": 19.705},
+      "peak_rss_kib": {"p50": 20448.0, "p95": 20476.8},
+      "sizes": {
+        "runtime_dylib_bytes": 6399136,
+        "snapshot_bytes": 8930208,
+        "base_sbr_bytes": 1150,
+        "update_sbr_bytes": 1387
+      }
+    },
+    "diversified": {
+      "cold_start_inproc_ms": {"p50": 41.898, "p95": 116.04},
+      "cold_start_wall_ms": {"p50": 205.152, "p95": 297.142},
+      "cpu_rusage_ms": {"p50": 32.056, "p95": 41.482},
+      "install_verify_ms": {"p50": 0.123, "p95": 1.035},
+      "workload_exec_ms": {"p50": 10.333, "p95": 20.3},
+      "peak_rss_kib": {"p50": 20464.0, "p95": 20508.8},
+      "sizes": {
+        "runtime_dylib_bytes": 6399200,
+        "snapshot_bytes": 8930208,
+        "base_sbr_bytes": 1196,
+        "update_sbr_bytes": 1433
+      }
+    },
+    "deltas": {
+      "cpu_rusage_p50_pct": -6.43,
+      "workload_exec_p50_pct": -7.77,
+      "install_verify_p50_pct": 9.82,
+      "peak_rss_p50_pct": 0.08,
+      "cold_start_inproc_p50_pct": 12.24,
+      "cold_start_wall_p50_pct": 21.68,
+      "cold_start_wall_p95_pct": -14.98,
+      "runtime_dylib_size_delta_bytes": 64,
+      "update_sbr_size_delta_bytes": 46
+    },
+    "budget_assessment": {
+      "cpu_within_5pct_budget": true,
+      "rss_within_10pct_budget": true,
+      "cold_start_wall_flagged_under_concurrent_host_load": true,
+      "device_frame_time": "unmeasured (host harness has no Flutter rasterizer; physical device required)"
+    }
+  },
+  "native_layout_and_surface_disposition": {
+    "native_layout_contract": "null (reserved; disabled for ordinary releases per v3 contract)",
+    "independent_extraction_and_hook_assessment": "unmeasured (not inferred from binary or bytecode digest changes)",
+    "packaged_engine_inventories": {
+      "android_arm64_libflutter_so": {
+        "sha256": "f22e9acb27b65b9f2a3e06c16c2cd434d76c281909716411f0be06c1a6b8993f",
+        "size_bytes": 15515864,
+        "debug_info": false,
+        "export_count": 87,
+        "export_counts": {
+          "boringssl": 0,
+          "cxx_mangled": 0,
+          "dart_api": 0,
+          "flutter_embedder": 65,
+          "jni": 1,
+          "objc": 0,
+          "other": 4,
+          "rust_internal": 0,
+          "shorebird": 17,
+          "unwind": 0
+        }
+      },
+      "macos_arm64_FlutterMacOS_e5e931e": {
+        "sha256": "4c8e834e4086f68401882e2a16c2dec5da410c3d2a5c0ec75509ca2dd5c0525e",
+        "size_bytes": 24857040,
+        "debug_info": false,
+        "export_count": 292,
+        "export_counts": {
+          "boringssl": 0,
+          "cxx_mangled": 12,
+          "dart_api": 0,
+          "flutter_embedder": 135,
+          "jni": 0,
+          "objc": 2,
+          "other": 105,
+          "rust_internal": 2,
+          "shorebird": 36,
+          "unwind": 0
+        }
+      }
+    }
+  },
+  "transport_inventory": {
+    "core_components": [
+      {
+        "component": "shorebird-updater (Rust)",
+        "stack": "ureq 3 + rustls 0.23 (ring) + x509-parser 0.18",
+        "coverage": "verified (WebPKI + optional pinned private CA + P5 SPKI pinning policy & lifecycle)",
+        "public_deps_isolated": true
+      },
+      {
+        "component": "dart-sdk / Flutter dart:io HttpClient",
+        "stack": "BoringSSL (pinned upstream, 0 exported BoringSSL symbols in packaged engines)",
+        "coverage": "verified (valid CA+host, wrong-host rejection, untrusted-CA rejection, downgrade redirect blocked, tampered-over-TLS rejected)",
+        "public_deps_isolated": true
+      },
+      {
+        "component": "shorebird-server interpreter key resolver (Go)",
+        "stack": "Go crypto/tls + crypto/x509 dedicated CertPool per release",
+        "coverage": "verified (go test ./..., live P4 loopback TLS)",
+        "public_deps_isolated": true
+      }
+    ],
+    "apps": {
+      "testapps/p4_live": {
+        "plugin_owned_network_transports": [],
+        "notes": "Uses only Flutter SDK + Shorebird updater + Android Keystore JNI bridge; no third-party HTTP/TLS plugins."
+      },
+      "dalimaster": {
+        "detected_network_packages_in_pubspec": ["http", "web_socket_channel", "url_launcher"],
+        "native_hardware_plugins": ["libusb-1.0.0.dylib", "usb_hid", "usb_serial", "universal_ble", "knx_stack"],
+        "coverage": "Dart http/shelf packages use dart:io HttpClient (BoringSSL); hardware plugins use local USB/BLE/serial (no TLS transport); Shorebird updater uses Rustls."
+      }
+    }
+  },
+  "remaining_non_host_work": [
+    "Idle-host and physical-device cold-start and frame-time benchmarks comparing canonical vs diversified Flutter apps",
+    "Independent extraction and hook-resistance evaluation",
+    "Production diversification seed custody and diversified toolchain publication"
+  ]
+}
