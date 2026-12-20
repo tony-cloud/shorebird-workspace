@@ -21,6 +21,28 @@ import selection_v3 as wire
 
 
 class LifecycleTests(unittest.TestCase):
+    def test_release_status_requires_canonical_platform_and_consistent_legacy_status(self):
+        run = live.Lifecycle.__new__(live.Lifecycle)
+        run.api = Mock()
+        run.app_route = '/app'
+        run.receipt = {'release_id': 4}
+        for platform in ('android', 'macos'):
+            run.platform = platform
+            for status, other in (('draft', 'active'), ('active', 'draft')):
+                release = {'id': 4, 'selection_protocol': 3, 'version': live.VERSION,
+                           'platforms': {platform: {'status': status}},
+                           'platform_statuses': {} if status == 'draft' else {platform: status}}
+                run.api.send.return_value = {'releases': [release]}
+                with self.subTest(platform=platform, status=status):
+                    self.assertEqual(run.checked_release(status), release)
+                for change in ({'platforms': {}}, {'platforms': {platform: {}}},
+                               {'platforms': {platform: {'status': other}}},
+                               {'platform_statuses': {platform: other}}, {'id': 5}):
+                    with self.subTest(platform=platform, status=status, change=change):
+                        run.api.send.return_value = {'releases': [{**release, **change}]}
+                        with self.assertRaises(live.LifecycleError):
+                            run.checked_release(status)
+
     def test_android_pubspec_bundles_shorebird_configuration(self):
         self.assertIn('\nflutter:\n  assets:\n    - shorebird.yaml\n', live.ANDROID_PUBSPEC)
         self.assertEqual(live.ANDROID_PUBSPEC.count('shorebird.yaml'), 1)

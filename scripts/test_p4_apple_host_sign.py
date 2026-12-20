@@ -318,7 +318,9 @@ class HandoffTests(unittest.TestCase):
     def test_external_release_has_two_identical_finalize_bindings_with_independent_approval(self):
         work = self.work
         staged = {'id': 4, 'selection_protocol': 3, 'version': lifecycle.VERSION,
-                  'platform_statuses': {'macos': 'draft'}}
+                  'platforms': {'macos': {'status': 'draft'}}, 'platform_statuses': {}}
+        active = {**staged, 'platforms': {'macos': {'status': 'active'}},
+                  'platform_statuses': {'macos': 'active'}}
         run = lifecycle.Lifecycle.__new__(lifecycle.Lifecycle)
         run.work = work
         run.project = work / 'project'
@@ -328,7 +330,7 @@ class HandoffTests(unittest.TestCase):
         run.apple = Mock()
         run.apple.native_source_snapshot.return_value = run.apple.source_snapshot
         run.api = Mock()
-        run.api.send.return_value = {'releases': [staged]}
+        run.api.send.side_effect = [{'releases': [release]} for release in (staged, staged, active)]
         run.read_authority = Mock()
         run.verify_packaged_yaml = Mock()
         operations = []
@@ -349,6 +351,7 @@ class HandoffTests(unittest.TestCase):
         run.apple.external_signing.exchange.side_effect = exchange
         run.authority_sign = lambda *args, **kwargs: operations.append(('approve', kwargs['draft']))
         run.release()
+        self.assertEqual(run.api.send.call_count, 3)
         self.assertIn('--stage-only', operations[0][1])
         self.assertIn('--no-codesign', operations[0][1])
         self.assertEqual(operations[1], ('sign', 'release'))

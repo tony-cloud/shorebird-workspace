@@ -1738,6 +1738,22 @@ class Lifecycle:
                    delegation_sha256=self.authority.signed.digest, target_id=self.target_id)
         return response
 
+    def checked_release(self, status):
+        releases = self.api.send('GET', self.app_route + '/releases')['releases']
+        require(len(releases) == 1, 'Expected exactly one release')
+        release = releases[0]
+        require(release['selection_protocol'] == 3 and release['version'] == VERSION and
+                release['id'] == self.receipt.get('release_id', release['id']),
+                'Expected the same protocol-3 release')
+        # Protocol 3 derives draft status from artifacts before a legacy status row exists.
+        platforms = release.get('platforms')
+        details = platforms.get(self.platform) if isinstance(platforms, dict) else None
+        legacy = release.get('platform_statuses', {})
+        require(isinstance(details, dict) and details.get('status') == status and
+                isinstance(legacy, dict) and legacy.get(self.platform, status) == status,
+                f'Expected {self.platform} release status {status}')
+        return release
+
     def release(self):
         request_dir = self.work / 'release-approval'
         request_dir.mkdir(mode=0o700)
@@ -1752,13 +1768,10 @@ class Lifecycle:
         else:
             self.cli_run('stock-native-release', 'release', 'android', '--artifact', 'apk',
                          '--target-platform', 'android-arm64', '--authority-work-dir', str(request_dir))
-        releases = self.api.send('GET', self.app_route + '/releases')['releases']
-        require(len(releases) == 1 and releases[0]['selection_protocol'] == 3 and
-                releases[0]['version'] == VERSION and releases[0]['platform_statuses'][self.platform] == 'draft',
-                'Stock release did not stage the exact protocol-3 release')
-        self.release_route = self.app_route + '/releases/' + str(releases[0]['id'])
+        staged = self.checked_release('draft')
+        self.release_route = self.app_route + '/releases/' + str(staged['id'])
         self.receipt['release_version'] = VERSION
-        self.receipt['release_id'] = releases[0]['id']
+        self.receipt['release_id'] = staged['id']
         if external:
             built = self.project / 'build/macos/Build/Products/Release' / apple.APP_NAME
             self.distribution = self.work / apple.APP_NAME
@@ -1787,12 +1800,10 @@ class Lifecycle:
             hosts = json_file(request_dir / 'final-hosts.json')
             require(hosts.get(f'{self.platform}/{ARCH}', hosts.get(self.platform)) == str(self.distribution),
                     'Stock package verifier did not bind the externally signed final host')
-            staged = self.api.send('GET', self.app_route + '/releases')['releases']
-            require(len(staged) == 1 and staged[0]['id'] == self.receipt['release_id'] and
-                    staged[0]['platform_statuses'][self.platform] == 'draft',
-                    'External host approval preparation changed the staged release')
+            self.checked_release('draft')
         self.authority_sign(request_dir, envelope, draft=True)
         self.cli_run('stock-release-finalize', *finalize, '--authority-envelope', str(envelope))
+        self.checked_release('active')
         self.authority_document = self.read_authority()
         if self.apple:
             self.installed_yaml = self.verify_packaged_yaml(

@@ -1,6 +1,10 @@
 # External P4 operator handoff
 
-The macOS production-profile build passed verification, guest installation and offline checks. The Android production build has started. P4 remains open until both platforms pass the live release, patch and updater lifecycle. P5 and P6 depend on those results. This handoff follows the [December 4 pause](HARDENING_PAUSE_20261204_EXTERNAL_P4.md).
+Run `sqlive6` passed the stock DaliMaster build and hardened package verification. After creating a fresh v3 release, the CLI failed on the legacy draft `PATCH` before host signing. The server recorded no grant or artifact rows.
+
+CLI `944845fd` removes that `PATCH`. All 204 wrapper tests passed. The validator now reads release status from the canonical `platforms` field. All 65 focused tests passed. The current Apple and Android producers predate the CLI fix. Both need new signed builds.
+
+The macOS production-profile build passed verification, guest installation and offline checks. P4 remains open until both platforms pass the live release, patch and updater lifecycle. P5 and P6 depend on those results. This handoff follows the [December 4 pause](HARDENING_PAUSE_20261204_EXTERNAL_P4.md).
 
 Keep all new work, including caches, logs and temporary files, on TonyCL6APFS-backed storage. Verify the backing images before using paths under `/Volumes/P4AppleProducer` or `/Volumes/P4Android`.
 
