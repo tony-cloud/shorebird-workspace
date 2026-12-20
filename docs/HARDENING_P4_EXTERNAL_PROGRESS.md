@@ -1,20 +1,44 @@
 # External P4 operator handoff
 
+Run `sqlive7` staged the stock CLI release, then stopped before the signing claim because PyYAML was missing. After provisioning the external wheel, an independent preflight passed against all 308 frozen entries. Follow the [host signing procedure](HARDENING_P4_EXTERNAL_SIGNING.md) for the live retry.
+
+P4 remains open until both platforms pass the live release, patch and updater lifecycle. P5 and P6 depend on those results. This handoff follows the [December 4 pause](HARDENING_PAUSE_20261204_EXTERNAL_P4.md).
+
+Keep all new work, including caches, logs and temporary files, on TonyCL6APFS-backed storage. Verify the backing images before using paths under `/Volumes/P4AppleProducer` or `/Volumes/P4Android`.
+
+## Verified builds from `fa504dd`
+
+Both production profiles built and passed verification with local development signatures. No production keys or deployment were involved.
+
+### macOS
+
+The guest verified 29 files and installed the toolchain offline at `/Library/P4FA`. Offline precache and all three artifact resolvers passed. See `build/p4-merged-fa504dd` and `build/p4-installFA`.
+
+- Freeze `054eedb5cc5fef0d5d3a8806bc76c1411cc49bb6`
+- Toolchain ID `sha256:37388f0ce063a9917ad59d8f7096c06d06a03291381d8757f7bc8be8ec0c6013`
+- Catalog SHA-256 `3401d677695b5baa370ad915ac5386a49fe5be372476e0ff051c71fece43583b`
+
+### Android
+
+Verification covered 19 custom artifacts, two official entries and engine exports for all three ABIs. See `/Volumes/P4Android/job-fa504dd` and the runtime preflight in `build/p4-android-runtime-fa504dd`.
+
+- Freeze `65e4c0104f2b49465af66406cd80b90747fad242`
+- Toolchain ID `sha256:891f74dd27c1aeb1cf98ab4a078afbcc18fc43567d70e547c5ed18eaa4b6b394`
+- Catalog SHA-256 `1666dfbf9555a78df318d05d66de3c36f78f681c160c48acfd69248f0b843f61`
+
+## Release and signing fixes included in `fa504dd`
+
 Run `sqlive6` passed the stock DaliMaster build and hardened package verification. After creating a fresh v3 release, the CLI failed on the legacy draft `PATCH` before host signing. The server recorded no grant or artifact rows.
 
 CLI `944845fd` removes that `PATCH`. All 204 wrapper tests passed. The validator now reads release status from the canonical `platforms` field. All 65 focused tests passed.
 
-Flutter `3872c53d2d5` signs canonical protocol 3 manifest bytes for both hardened profiles. All 67 producer tests passed, including six new cases. An independent Python regression test confirmed that verification rejects a noncanonical manifest even when its signature is valid. CLI `8ba1276f` authenticates the baseline before comparing replacement archives. All 124 focused CLI tests passed. Both Apple and Android need new full signed builds with these pins.
+Flutter `3872c53d2d5` signs canonical protocol 3 manifest bytes for both hardened profiles. All 67 producer tests passed, including six new cases. An independent Python regression test confirmed that verification rejects a noncanonical manifest even when its signature is valid. CLI `8ba1276f` authenticates the baseline before comparing replacement archives. All 124 focused CLI tests passed.
 
-The macOS production-profile build passed verification, guest installation and offline checks. P4 remains open until both platforms pass the live release, patch and updater lifecycle. P5 and P6 depend on those results. This handoff follows the [December 4 pause](HARDENING_PAUSE_20261204_EXTERNAL_P4.md).
-
-Keep all new work, including caches, logs and temporary files, on TonyCL6APFS-backed storage. Verify the backing images before using paths under `/Volumes/P4AppleProducer` or `/Volumes/P4Android`.
-
-## Workspace and frozen inputs
+## Earlier workspace and frozen inputs
 
 [Workspace](REPOSITORIES.md) milestone `c04af1f` added the matrix validator after `096a702` updated the pins for a test-only updater change.
 
-The Android production build uses freeze `b0f4fce1ed8d9c7e59505c493327743f4c2ff283` from the packaging fix at `4b92bda` (Flutter `b739fe30c1d`, CLI `0ae1cb00`).
+The earlier Android production build used freeze `b0f4fce1ed8d9c7e59505c493327743f4c2ff283` from the packaging fix at `4b92bda` (Flutter `b739fe30c1d`, CLI `0ae1cb00`).
 
 The macOS rerun used the production profile with a local development signer and freeze `82ce69b` at `build/p4-apple-source-978228c`. It involved no production key custody or deployment. The build compiled the Dart guard and passed checks for the exact packaged binary, engine exports, all 11 payloads, fonts and signed catalog. Evidence is in `build/p4-merged-978228c`.
 

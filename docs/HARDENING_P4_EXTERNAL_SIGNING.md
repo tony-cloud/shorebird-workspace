@@ -4,6 +4,17 @@ Use the macOS ARM64 interpreter fixture in the copy of the existing macOS VM on 
 
 The host signs with the existing Developer ID Application identity in its Keychain. The private key stays there throughout. The host initiates SFTP to the guest on port 22 using a private SSH key held on the host. Supply a `known_hosts` file with one independently verified key entry starting with the guest's literal IP. Use an absolute guest work path with simple path components and an absolute, real host path under this workspace's `build` or `private` directory. Run the direct-local fixture with its usual flags and local signing identity when external signing is unnecessary.
 
+## Check the host Python environment
+
+Before starting the guest session, set `host_python` to the absolute path of the host Python 3 interpreter. Set `host_packages` to the absolute path of a trusted PyYAML wheel or private package directory containing `yaml` on TonyCL6APFS. Run this check from the host workspace root. It loads the signer and exercises the PyYAML parser that `verify_fixture` calls before claiming a slot. Measurement alone skips that parser.
+
+```sh
+export PYTHONPATH="$PWD/scripts:${host_packages:?}"
+"${host_python:?}" -Bs -c 'import p4_apple_host_sign as signer; signer.apple.wire._compiled_yaml(b"auto_update: false")'
+```
+
+Continue only if the command exits successfully. Keep the same interpreter and `PYTHONPATH` for every host command below. The flags disable bytecode writes and user site packages.
+
 ## Start the guest fixture
 
 Create a fresh 32-character lowercase hexadecimal session for each lifecycle. Use a clean copy of DaliMaster at `4e515e0e02ec3fbd00beec6cab15c76bbf0682a8` and supply the pinned public Apple-issued profile. The profile pin is SHA-256 of the complete CMS file. The leaf pin is SHA-256 of the Developer ID certificate in DER form. The identity selector is SHA-1 of the same certificate.
@@ -31,14 +42,14 @@ For the separate PostgreSQL run, start a new session and work directory and use 
 3. Create a private `host_measure_dir` under the workspace's `build` or `private` directory, separate from the initially absent `host_work`. Measure the independently retrieved copy. Compare the code inventory with the reviewed fixture. Use the operator-approved installation selection for the toolchain and catalog pins.
 
    ```sh
-   python3 scripts/p4_apple_host_sign.py measure \
+   "$host_python" -Bs scripts/p4_apple_host_sign.py measure \
      --app "$frozen_app" --work-dir "$host_measure_dir"
    ```
 
    Obtain the libusb Mach-O from the reviewed DaliMaster source and the Flutter engine Mach-O from the independently admitted managed payload. Compare their digests with the `measure` results for the frozen app.
 
    ```sh
-   PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=scripts python3 - \
+   "$host_python" -Bs - \
      "$host_measure_dir" "$source_libusb" "$managed_engine_binary" <<'PY'
    import sys
    from pathlib import Path
@@ -59,7 +70,7 @@ For the separate PostgreSQL run, start a new session and work directory and use 
 Use the prepared fixture's `macos/Runner/Release.entitlements` from a separately trusted snapshot as `reviewed_entitlements`. Review the concrete application identifier from the pinned profile and team `43FN6K7B4C`. Require App Sandbox, network client and USB entitlements. The allowed explicit Keychain group is the concrete application identifier. Apply the fixture's removal of debugging and relaxed code-signing entitlements before calculating the pin. [Fixture entitlement preparation](../scripts/p4_apple_lifecycle.py)
 
 ```sh
-python3 scripts/p4_apple_host_sign.py \
+"$host_python" -Bs scripts/p4_apple_host_sign.py \
   --guest "$build_login@$guest_ip" --known-hosts "$known_hosts" \
   --ssh-key "$guest_ssh_key" --guest-work-dir "$guest_work" \
   --session "$session" --slot "$slot" --work-dir "$host_work" \
