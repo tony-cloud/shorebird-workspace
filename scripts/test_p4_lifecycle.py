@@ -2,10 +2,13 @@
 """Focused harness checks. No service, toolchain or emulator is started."""
 
 from contextlib import contextmanager
+from datetime import datetime, timedelta, timezone
+import ipaddress
 import json
 import os
 from pathlib import Path
 import shlex
+import ssl
 import tempfile
 from types import SimpleNamespace
 import unittest
@@ -55,7 +58,51 @@ class LifecycleTests(unittest.TestCase):
                 self.assertNotIn(key, run.env)
             self.assertFalse((Path(root) / 'home').exists())
 
-    def test_frozen_tls_inputs_are_verified_and_copied_privately(self):
+    def test_loopback_tls_uses_fresh_server_leaves_and_isolated_roots(self):
+        from cryptography import x509
+
+        def handshake(server_context, ca, hostname):
+            to_client, to_server = ssl.MemoryBIO(), ssl.MemoryBIO()
+            client = live.tls_client(ca).wrap_bio(to_client, to_server, server_hostname=hostname)
+            server = server_context.wrap_bio(to_server, to_client, server_side=True)
+            for _ in range(10):
+                for peer in (client, server):
+                    try:
+                        peer.do_handshake()
+                    except ssl.SSLWantReadError:
+                        pass
+                if client.version() and server.version():
+                    return
+            self.fail('TLS handshake did not finish')
+
+        with tempfile.TemporaryDirectory() as first, tempfile.TemporaryDirectory() as second:
+            paths = live.fixture_tls(Path(first))
+            fresh = live.fixture_tls(Path(second))
+            now = datetime.now(timezone.utc)
+            for leaf, root, wrong in (('ip-leaf', 'update-ca', 'provider-ca'),
+                                      ('provider-ip-leaf', 'provider-ca', 'update-ca')):
+                with self.subTest(leaf=leaf):
+                    pem = paths[leaf + '.pem']
+                    self.assertNotEqual(live.digest(pem), live.digest(fresh[leaf + '.pem']))
+                    self.assertEqual(live.digest(paths[root + '.der']), live.digest(fresh[root + '.der']))
+                    cert = x509.load_pem_x509_certificate(pem.read_bytes())
+                    self.assertLess(cert.not_valid_before_utc, now)
+                    self.assertGreater(cert.not_valid_after_utc, now)
+                    self.assertEqual(cert.not_valid_after_utc - cert.not_valid_before_utc, timedelta(days=1))
+                    extension = cert.extensions.get_extension_for_class
+                    self.assertFalse(extension(x509.BasicConstraints).value.ca)
+                    self.assertEqual(list(extension(x509.ExtendedKeyUsage).value),
+                                     [x509.ExtendedKeyUsageOID.SERVER_AUTH])
+                    self.assertEqual(list(extension(x509.SubjectAlternativeName).value),
+                                     [x509.IPAddress(ipaddress.IPv4Address('127.0.0.1'))])
+                    server = live.tls_server(pem, paths[leaf + '-key.pem'])
+                    handshake(server, paths[root + '.pem'], '127.0.0.1')
+                    with self.assertRaises(ssl.SSLCertVerificationError):
+                        handshake(server, paths[wrong + '.pem'], '127.0.0.1')
+                    with self.assertRaises(ssl.SSLCertVerificationError):
+                        handshake(server, paths[root + '.pem'], '127.0.0.2')
+
+    def test_tls_inputs_are_private(self):
         with tempfile.TemporaryDirectory() as root:
             paths = live.fixture_tls(Path(root))
             self.assertNotEqual(live.digest(paths['update-ca.der']), live.digest(paths['provider-ca.der']))

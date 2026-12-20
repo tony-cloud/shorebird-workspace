@@ -7,10 +7,12 @@ import argparse
 import base64
 from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, field
+from datetime import datetime, timedelta, timezone
 import hashlib
 import hmac
 import http.client
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import ipaddress
 import json
 import os
 from pathlib import Path
@@ -171,17 +173,56 @@ def prepare_trust(path):
 
 
 def fixture_tls(work):
-    require(digest(TLS / 'manifest.json') == TLS_MANIFEST, 'P4 TLS corpus manifest digest differs')
-    manifest = json_file(TLS / 'manifest.json')
-    paths = {}
-    for name in ('update-ca.pem', 'update-ca.der', 'ip-leaf.pem', 'ip-leaf-key.pem',
-                 'provider-ca.pem', 'provider-ca.der', 'provider-ip-leaf.pem', 'provider-ip-leaf-key.pem'):
+    from cryptography import x509
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import ec
+
+    manifest = (TLS / 'manifest.json').read_bytes()
+    require(hashlib.sha256(manifest).hexdigest() == TLS_MANIFEST, 'P4 TLS corpus manifest digest differs')
+    pins = json.loads(manifest)['files_sha256']
+
+    def verified(name):
         relative = f'certificates/{name}'
-        source = TLS / relative
-        require(digest(source) == manifest['files_sha256'][relative], 'P4 TLS corpus bytes differ')
-        paths[name] = work / name
-        write_private(paths[name], source.read_bytes())
-    require(digest(paths['update-ca.der']) != digest(paths['provider-ca.der']), 'TLS roots must differ')
+        data = (TLS / relative).read_bytes()
+        require(hashlib.sha256(data).hexdigest() == pins[relative], 'P4 TLS corpus bytes differ')
+        return data
+
+    # Darwin rejects the long-lived corpus leaves. Keep the pinned roots and
+    # issue a fresh server identity for each loopback listener role.
+    now = datetime.now(timezone.utc)
+    files = {}
+    for root, leaf in (('update-ca', 'ip-leaf'), ('provider-ca', 'provider-ip-leaf')):
+        files[root + '.pem'] = verified(root + '.pem')
+        files[root + '.der'] = verified(root + '.der')
+        issuer = x509.load_pem_x509_certificate(files[root + '.pem'])
+        signer = serialization.load_pem_private_key(verified(root + '-key.pem'), password=None)
+        require(issuer.public_bytes(serialization.Encoding.DER) == files[root + '.der']
+                and issuer.public_key().public_numbers() == signer.public_key().public_numbers(),
+                'P4 TLS issuer certificate and key differ')
+        key = ec.generate_private_key(ec.SECP256R1())
+        cert = (x509.CertificateBuilder()
+                .subject_name(x509.Name([x509.NameAttribute(x509.NameOID.COMMON_NAME, '127.0.0.1')]))
+                .issuer_name(issuer.subject)
+                .public_key(key.public_key())
+                .serial_number(x509.random_serial_number())
+                .not_valid_before(now - timedelta(minutes=5))
+                .not_valid_after(now + timedelta(hours=23, minutes=55))
+                .add_extension(x509.BasicConstraints(ca=False, path_length=None), critical=True)
+                .add_extension(x509.KeyUsage(True, False, False, False, False, False, False, None, None),
+                               critical=True)
+                .add_extension(x509.ExtendedKeyUsage([x509.ExtendedKeyUsageOID.SERVER_AUTH]), critical=False)
+                .add_extension(x509.SubjectAlternativeName([x509.IPAddress(ipaddress.IPv4Address('127.0.0.1'))]),
+                               critical=False)
+                .add_extension(x509.AuthorityKeyIdentifier.from_issuer_public_key(issuer.public_key()),
+                               critical=False)
+                .sign(signer, hashes.SHA256()))
+        files[leaf + '.pem'] = cert.public_bytes(serialization.Encoding.PEM)
+        files[leaf + '-key.pem'] = key.private_bytes(
+            serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption())
+    require(files['update-ca.der'] != files['provider-ca.der'], 'TLS roots must differ')
+    paths = {name: work / name for name in files}
+    for name, data in files.items():
+        write_private(paths[name], data)
     return paths
 
 
@@ -1169,9 +1210,8 @@ class Lifecycle:
         provenance = server_build_info(build_info)
         require(provenance['vcs_revision'] == server_revision,
                 'Supplied server binary has a different server source revision')
+        self.private_inputs.extend(self.work / name for name in ('ip-leaf-key.pem', 'provider-ip-leaf-key.pem'))
         self.tls = fixture_tls(self.work)
-        if self.apple:
-            self.private_inputs.extend(path for name, path in self.tls.items() if name.endswith('-key.pem'))
         self.client_tls = tls_client(self.tls['update-ca.pem'])
         self.config = self.work / 'service-v3.json'
         self.private_inputs.append(self.config)
@@ -1182,6 +1222,8 @@ class Lifecycle:
             'tls_fixture_manifest_sha256': TLS_MANIFEST,
             'update_ca_sha256': digest(self.tls['update-ca.der']),
             'interpreter_provider_ca_sha256': digest(self.tls['provider-ca.der']),
+            'update_leaf_pem_sha256': digest(self.tls['ip-leaf.pem']),
+            'interpreter_provider_leaf_pem_sha256': digest(self.tls['provider-ip-leaf.pem']),
             'tls': 'loopback HTTPS, isolated roots and hostname verification',
         })
         self.native_master = b64(secrets.token_bytes(32))
