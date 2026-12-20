@@ -232,6 +232,34 @@ class Vectors(unittest.TestCase):
                 v.verify_proof(redemption, redemption['challenge'], self.doc(args['public']), args['now'])
         self.assertEqual(set(self.manifest['development_root_key_ids']), rt.development_root_key_ids())
 
+    def test_package_requires_canonical_signed_manifest_key_order(self):
+        yaml = self.bytes('package/linux/shorebird.yaml')
+        pin = self.bytes('trust/pin.json')
+        release = self.doc('package/release.json')
+        target = self.doc('package/target-native.json')
+        proof = v.verify_package_yaml(yaml, pin, release, target, NOW, production=False)
+        self.assertEqual(proof.manifest_bytes, C(proof.manifest))
+        key = proof.trust.role_key('build-manifest', proof.manifest['signer_key_id'], at=v.time_text(NOW))
+        prefix, _, _, trust = yaml.rsplit(b'.', 3)
+
+        for scope in ('manifest', 'module'):
+            with self.subTest(scope=scope):
+                manifest = json.loads(proof.manifest_bytes)
+                obj = manifest if scope == 'manifest' else manifest['modules'][0]
+                first = next(iter(obj))
+                obj[first] = obj.pop(first)
+                raw = json.dumps(manifest, separators=(',', ':'), ensure_ascii=False).encode()
+                self.assertNotEqual(raw, proof.manifest_bytes)
+                self.assertEqual(C(json.loads(raw)), proof.manifest_bytes)
+
+                message = rt.signed_message(rt.MANIFEST_DOMAIN, raw)
+                signature = ac.ed25519_sign(fixture.seed('build-1'), message)
+                self.assertTrue(rt.strict_ed25519_verify(key, message, signature))
+                signed_yaml = b'.'.join((prefix, v.b64url(raw).encode(), v.b64url(signature).encode(), trust))
+                bound_target = {**target, 'manifest_sha256': v.H(raw)}
+                with self.assertRaisesRegex(v.WireError, 'malformed: noncanonical payload bytes'):
+                    v.verify_package_yaml(signed_yaml, pin, release, bound_target, NOW, production=False)
+
     def test_known_digests_and_exact_messages(self):
         known = self.manifest['known_values']
         for label, expected in known['target_ids'].items():

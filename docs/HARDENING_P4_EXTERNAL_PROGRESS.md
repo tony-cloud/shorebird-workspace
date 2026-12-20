@@ -2,7 +2,9 @@
 
 Run `sqlive6` passed the stock DaliMaster build and hardened package verification. After creating a fresh v3 release, the CLI failed on the legacy draft `PATCH` before host signing. The server recorded no grant or artifact rows.
 
-CLI `944845fd` removes that `PATCH`. All 204 wrapper tests passed. The validator now reads release status from the canonical `platforms` field. All 65 focused tests passed. The current Apple and Android producers predate the CLI fix. Both need new signed builds.
+CLI `944845fd` removes that `PATCH`. All 204 wrapper tests passed. The validator now reads release status from the canonical `platforms` field. All 65 focused tests passed.
+
+Flutter `3872c53d2d5` signs canonical protocol 3 manifest bytes for both hardened profiles. All 67 producer tests passed, including six new cases. An independent Python regression test confirmed that verification rejects a noncanonical manifest even when its signature is valid. CLI `8ba1276f` authenticates the baseline before comparing replacement archives. All 124 focused CLI tests passed. Both Apple and Android need new full signed builds with these pins.
 
 The macOS production-profile build passed verification, guest installation and offline checks. P4 remains open until both platforms pass the live release, patch and updater lifecycle. P5 and P6 depend on those results. This handoff follows the [December 4 pause](HARDENING_PAUSE_20261204_EXTERNAL_P4.md).
 
