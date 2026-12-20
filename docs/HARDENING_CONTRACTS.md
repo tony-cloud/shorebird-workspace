@@ -669,7 +669,7 @@ bytes.
 
 | Format | Measured regions | Excluded on purpose |
 | --- | --- | --- |
-| ELF (Android, Linux) | file bytes of each `PT_LOAD` without `PF_W` | writable segments (relocated data, RELRO), section headers |
+| ELF (Android, Linux) | file bytes of each `PT_LOAD` without `PF_W` | writable segments (relocated data, RELRO) and bytes outside load segments |
 | Mach-O (iOS, macOS) | each non-zero-fill section of a segment whose `initprot` lacks write, except `__LINKEDIT` | load commands and `__LINKEDIT` (code signing rewrites them), writable/`__DATA_CONST` segments (dyld fixups) |
 | PE (Windows) | raw data of each section without `IMAGE_SCN_MEM_WRITE` | header checksum, certificate directory and appended Authenticode data |
 
@@ -703,11 +703,12 @@ artifact that the build packages.
 | macOS | each slice of `FlutterMacOS.xcframework/macos-arm64_x86_64/.../FlutterMacOS` |
 | Windows | `flutter_windows.dll` |
 | Linux | `libflutter_linux_gtk.so` |
-| Android | `lib/<abi>/libflutter.so` of each engine jar Gradle resolved (P6, §12.2) |
+| Android | stripped copy of `lib/<abi>/libflutter.so` from each resolved engine jar (§12.2) |
 
-Android had no expected value before P6, and a missing Android entry was
-accepted. P6 measures the jars Gradle resolves (§12.2). Since then a
-missing entry is `module_unbound` on every platform (§12.3).
+On Android, stripping can change measured ELF header bytes (§12.2).
+Signing, package verification and the running updater all measure those
+bytes exactly as they appear after stripping. A missing module entry is
+`module_unbound` on every platform (§12.3).
 
 The updater measures once per process. Its cost is logged on every hardened
 start. Desktop figures are in §12.7; device figures are an operator action
@@ -1514,17 +1515,30 @@ of flutter_tools' sight (§9.2). P6 hands those jars to the build:
   passes their absolute paths to `flutter assemble` as the JSON array
   `SHOREBIRD_ANDROID_ENGINE_JARS`. A legacy build never resolves anything
   new.
-- flutter_tools (`shorebirdAndroidEngineModuleMeasurements`) opens each jar
-  and measures its single `lib/<abi>/libflutter.so` under the §9.2 ELF rule.
-  The ABIs map to `aarch64`, `arm`, `x86_64` and `x86`. It refuses to sign
-  when the variable is unset or empty, is not a JSON array of strings, names
-  a missing jar, or a jar has no `libflutter.so`, more than one, an unknown
-  ABI, or repeats an ABI.
+- The plugin tracks the `llvm-strip` executable from the NDK selected by
+  the Android Gradle plugin (AGP) as a task input and passes its path in
+  `SHOREBIRD_ANDROID_ENGINE_STRIP`.
+- flutter_tools (`shorebirdAndroidEngineModuleMeasurements`) requires a
+  non-empty JSON array of jar paths. Each jar must exist and contain a
+  single `lib/<abi>/libflutter.so`. The ABIs map to `aarch64`, `arm`,
+  `x86_64` and `x86`. Unknown and duplicate ABIs fail the build.
+- To precompute the signing input, flutter_tools extracts each library
+  into a private temporary directory and runs
+  `llvm-strip --strip-unneeded -o OUT IN`. The verified Maven jar stays
+  intact so AGP can extract native debug symbol metadata from the original
+  library. A missing tool or failed strip stops signing.
 
-The packaged library is the jar's library: AGP copies it without change, and
-strips only the symbol table, which is not in a `PT_LOAD` segment. The
-Android re-verification (§12.5) checks exactly that on the distributed AAB
-and APK.
+Even when the section header table lies outside all `PT_LOAD` segments,
+stripping can change the ELF header fields that describe it. Those fields
+can lie inside a measured segment. When comparing the original library
+with the stripped copy, flutter_tools permits differences in non-writable
+`PT_LOAD` segments only in `e_shoff`, `e_shnum` and `e_shstrndx`.
+
+That exception applies only to this comparison. Signing measures the
+stripped copy under §9.2. The final AAB or APK check (§12.5) measures the
+packaged library, and the updater measures the loaded module at launch.
+Both measurements must match the signed value. None of these steps masks
+the three fields.
 
 ### 12.3 Strict module binding on every platform
 
