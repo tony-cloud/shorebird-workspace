@@ -76,7 +76,7 @@ class SignedIosBootstrapTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         args = (self.directory / 'codesign.args').read_text().splitlines()
         self.assertEqual(args[:3], ['--verify', '--strict', '-R'])
-        self.assertEqual(args[3], 'anchor apple generic and identifier "org.open-shorebird.signed-ios-cli" '
+        self.assertEqual(args[3], '=anchor apple generic and identifier "org.open-shorebird.signed-ios-cli" '
                          'and certificate leaf[subject.OU] = "43FN6K7B4C" '
                          'and certificate 1[field.1.2.840.113635.100.6.2.6] exists '
                          'and certificate leaf[field.1.2.840.113635.100.6.1.13] exists '

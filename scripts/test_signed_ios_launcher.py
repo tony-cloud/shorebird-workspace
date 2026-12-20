@@ -94,7 +94,7 @@ class SignedLauncherTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'invalid signature'):
                 launcher.verify_install(self.root, **self.pins)
             run.assert_called_once_with('/usr/bin/codesign', '--verify', '--strict', '-R',
-                                        self.pins['expected_requirement'], self.cli)
+                                        '=' + self.pins['expected_requirement'], self.cli)
         with patch.object(launcher.subprocess, 'run', return_value=subprocess.CompletedProcess([], 0)) as run:
             launcher.verify_install(self.root, self.root / 'bin', **self.pins)
             self.assertEqual(run.call_args_list[1].args[0], (self.cli, '--verify-install', self.root, self.root / 'bin'))
@@ -164,6 +164,7 @@ class SignedLauncherTest(unittest.TestCase):
         calls = self.publish_fixture(fail=False)
         self.assertEqual(calls[-1], (self.cli, '--verify-install', self.root))
         record = json.loads((self.output / 'signed-ios-receipt.json').read_bytes())
+        self.assertEqual(record['cli_requirement'], self.pins['expected_requirement'])
         self.assertEqual(record['cli_sha256'], sha(b'cli'))
         self.assertEqual(record['image_sha256'], sha(b'image'))
         self.assertEqual(record['deployment_sha256'], sha((self.stage / launcher.RECORD).read_bytes()))

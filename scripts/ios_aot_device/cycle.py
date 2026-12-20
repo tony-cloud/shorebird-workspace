@@ -207,10 +207,10 @@ class FixtureApi(p4.Api):
 
 
 class Cycle(p4.Lifecycle):
-    def __init__(self, work, state, *, resume=False):
+    def __init__(self, work, state, *, resume=False, build_diagnostics=False):
         params = {name: Path(state['inputs'][name]) for name in INPUTS}
         args = argparse.Namespace(**params, database='sqlite', runtime='ios-aot-link', java_home=None,
-                                  build_diagnostics=False, build_timeout=state['timeout'])
+                                  build_diagnostics=build_diagnostics, build_timeout=state['timeout'])
         super().__init__(args, work, resume=resume)
         self.state = state
         self.platform, self.runtime_profile, self.fixture_name = 'ios', args.runtime, 'iPad'
@@ -710,6 +710,9 @@ def main():
     setup.add_argument('--profile', type=Path, required=True, help='installed ad hoc distribution profile')
     setup.add_argument('--build-timeout', type=int, default=3600)
     run.add_argument('--through', choices=PHASES, default='summary')
+    run.add_argument('--build-diagnostics', action='store_true',
+                     help='save private failure categories and compiler locations for the first failed '
+                          'release or patch in WORK/build-diagnostics.json without storing command output')
     args = parser.parse_args()
     work = args.work.absolute()
     if args.command == 'prepare':
@@ -735,7 +738,7 @@ def main():
         else:
             state = json_file(work / 'cycle.json')
             verify_resume_pins(args, state)
-            with contextlib.closing(Cycle(work, state, resume=True)) as cycle:
+            with contextlib.closing(Cycle(work, state, resume=True, build_diagnostics=args.build_diagnostics)) as cycle:
                 cycle.run(args.through)
 
 

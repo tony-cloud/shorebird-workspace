@@ -14,6 +14,36 @@ bytes linked. This measures code reuse for that change. The check did not
 exercise production admission, protocol 3 publication, delivery or device
 activation, or measure startup and frame times.
 
+### First R2 deployment on the Mac
+
+The R2 producer passed with Xcode 27's Apple linker and iOS link-time
+optimization disabled. The build used base `a0753868` and frozen workspace
+`81f5e098a44fdd8edc5e9b5ba5604524542e5f78`, with Flutter
+`99116b7e076f566d4a40a8639604531b998b736f`, CLI
+`6dcd207172a327f6b57ee5f6dc0b126326f6dd77`, Dart SDK `adc517ba05e`,
+updater `2746abc8` and Go server `2f259971`.
+
+| First R2 deployment | SHA-256 |
+| --- | --- |
+| Bootstrap source archive | `05df6d0d898b1afe224c455781b509af5ca601225a1a2d1a66c9086b033fe519` |
+| Developer ID signed CLI | `30861bfd786544df99bd6e83eab6ad16eaf13ad8c65b2973e82055370a9cdafa` |
+| Deployment record | `c36d2e6dcc4e71af8f9de6083a47c254ab080f0d19c8b20993d590e2bc00e154` |
+
+The Mac signed the CLI offline. The mounted installation passed verification
+before and after the tamper checks. The verifier rejected all 18 damaged
+variants and a writable copy. Both the signed CLI and Flutter returned their
+versions. Offline iOS precaching and resolution of the linker and patch tool
+also passed.
+
+App signing then failed. Apple's `rsync` ignored `--chmod` when copying
+the iOS framework from the read-only SDK. The copy retained modes `0555`
+and `0444`, so the signer could not write to it.
+
+The run used test trust material outside the deployed service. The hashes
+and results above cover only the first deployment. The corrected installation
+needs its own signed CLI, deployment record and verification results. Protocol
+3 activation and iPad performance measurements remain pending.
+
 ## Release inputs
 
 Use the workspace gitlinks for the Dart SDK, Flutter engine, CLI, updater and
@@ -62,13 +92,26 @@ Both SHA-256 arguments use lowercase hex. The installer checks the pin against
 the signed catalog v4 entry and the actual archive bytes. It also verifies
 the archive size, extracted members and SDK lock v3.
 
-The only source edits at installation bind `CERT_SHA1` to one placeholder in
-each of five files. These are the two shell bootstrap scripts, the CLI and
-Flutter Dart mount checks and the CocoaPods helper. Supply no separate source
-archive. The SHA-256 of `.shorebird-install/signed-ios.json` identifies this
-deployment and binds the producer selection, toolchain ID, source archive
-digest, five original and resulting file hashes, signing identity, account
-and state path.
+The installer binds `CERT_SHA1` to one placeholder in each of the two shell
+bootstrap scripts, the CLI and Flutter Dart mount checks and the CocoaPods
+helper. The standard `identity-only` binding uses schema version 2 and records
+the original and resulting hashes of those five files.
+
+Only the exact R2 bootstrap archive above uses the corrected
+`r2-ios-compatibility` binding (schema version 3). The installer checks all
+five original source hashes and prefixes each `codesign -R` requirement with
+`=`. This passes the same policy inline because macOS treated the unprefixed
+policy as a filename and rejected it. The binding also pins the original and
+resulting hashes of a sixth file,
+`flutter/packages/flutter_tools/lib/src/build_system/targets/ios.dart`.
+The change gives the owner write permission on the build's copy of
+`Flutter.framework` before thinning and signing. The SDK stays read-only.
+
+Supply no separate source archive. The SHA-256 of
+`.shorebird-install/signed-ios.json` identifies the deployment and binds the
+producer selection, toolchain ID, source archive digest, file hashes, signing
+identity, account and state path. Retain a new receipt for the corrected R2
+installation.
 
 ```sh
 python3 scripts/install_toolchain.py --host darwin-arm64 --offline \

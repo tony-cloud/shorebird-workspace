@@ -33,7 +33,8 @@ class IdentityAuditTests(unittest.TestCase):
         files = {}
         with zipfile.ZipFile(self.archive, 'w') as archive:
             for name in self.overlay.IDENTITY_FILES:
-                original = name.encode() + b' ' + self.overlay.IDENTITY_TOKEN
+                argv = self.overlay._ARGV[Path(name).suffix][1]
+                original = b'/usr/bin/codesign ' + argv + b'\n' + self.overlay.IDENTITY_TOKEN
                 archive.writestr(name, original)
                 bound = original.replace(self.overlay.IDENTITY_TOKEN, self.identity.encode())
                 self.install(name, bound)
@@ -66,6 +67,39 @@ class IdentityAuditTests(unittest.TestCase):
         with self.assertRaisesRegex(p4.LifecycleError, 'approved sources'):
             self.verify()
 
+    def test_r2_binding_requires_approved_target_and_rejects_identity_only_downgrade(self):
+        target = self.overlay.R2_TARGET
+        with zipfile.ZipFile(self.archive) as archive:
+            sources = {name: archive.read(name) for name in archive.namelist()}
+        preimages = {}
+        for name in self.overlay.IDENTITY_FILES:
+            legacy, inline = self.overlay._ARGV[Path(name).suffix]
+            sources[name] = sources[name].replace(inline, legacy)
+            preimages[name] = p4.wire.H(sources[name])
+        sources[target] = self.overlay._R2_OLD_BLOCK
+        with zipfile.ZipFile(self.archive, 'w') as archive:
+            for name, data in sources.items():
+                self.install(name, data)
+                archive.writestr(name, data)
+        self.pin = p4.wire.H(self.archive.read_bytes())
+        self.catalog['artifacts'][0].update(size=self.archive.stat().st_size, sha256=self.pin)
+        with patch.multiple(self.overlay, _R2_ARCHIVE=self.pin, _R2_PREIMAGES=preimages,
+                            _R2_TARGET_BEFORE=p4.wire.H(sources[target]),
+                            _R2_TARGET_AFTER=p4.wire.H(self.overlay._R2_FIXED_BLOCK)):
+            self.audit = self.overlay.apply(self.root, self.archive, self.pin, self.selected,
+                                            self.catalog, self.identity)
+            self.assertEqual(self.verify(), self.pin)
+            with patch.dict(self.audit, schema_version=2, kind='identity-only'), self.assertRaises(p4.LifecycleError):
+                self.verify()
+            with patch.dict(self.audit['files']), self.assertRaises(p4.LifecycleError):
+                del self.audit['files'][target]
+                self.verify()
+            self.install(target, b'altered')
+            with self.assertRaisesRegex(p4.LifecycleError, 'Installed signed iOS source'):
+                self.verify()
+        with self.assertRaises(p4.LifecycleError):
+            self.verify()
+
     def test_recomputed_digest_cannot_change_schema_revisions_or_sources(self):
         for key, value in (('schema_version', 1), ('kind', 'overlay'), ('extra', 'unknown'),
                            ('bootstrap_sources_sha256', '0' * 64), ('cli_revision', '0' * 40),
@@ -95,6 +129,48 @@ class IdentityAuditTests(unittest.TestCase):
             with self.subTest(name=name), self.assertRaisesRegex(p4.LifecycleError, 'Installed signed iOS source'):
                 self.verify()
             path.write_bytes(original)
+
+
+class BuildDiagnosticTests(unittest.TestCase):
+    def test_framework_copy_failures_do_not_record_tool_output(self):
+        for message in (b'Failed to make the copied Flutter.framework writable: /private/sentinel',
+                        b'Failed to copy framework (exit 23:\nrsync: /private/sentinel\n---\nsecret'):
+            with self.subTest(message=message):
+                self.assertEqual(p4.build_findings(message),
+                                 {'categories': ['flutter-framework-copy'], 'locations': []})
+
+    def test_failed_release_keeps_only_opted_in_categories_and_checks_the_launcher(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(p4.provision.Store, 'open'), \
+                patch.object(cycle.direct, 'Publisher') as publisher:
+            work = Path(tmp)
+            state = dict(inputs={name: tmp for name in cycle.INPUTS}, timeout=10, receipt={}, patches={})
+            publisher.return_value.executable.return_value = p4.PYTHON
+            publisher.return_value.pin = publisher.return_value.bundle = b'test'
+            app = work / 'app'
+            app.mkdir()
+            (app / 'release').write_text(
+                "import sys\n"
+                "print('Failed to codesign /private/sentinel/Flutter.framework/Flutter with identity -.\\n"
+                "Flutter.framework/Flutter: Permission denied', file=sys.stderr)\n"
+                "print('Failed to build IPA. Authorization: Bearer sentinel')\n"
+                "sys.exit(70)\n")
+            report = work / 'build-diagnostics.json'
+            for options in ({}, {'build_diagnostics': True}):
+                run = cycle.Cycle(work, state, resume=True, **options)
+                run.cli_env = run.env
+                publisher.return_value.executable.reset_mock()
+                with self.assertRaisesRegex(p4.LifecycleError, 'stock-release exited 70'):
+                    run.cli_run('stock-release', 'release', 'ios', '--codesign', '--dart-define=KEY=sentinel')
+                publisher.return_value.executable.assert_called_once_with()
+                self.assertNotIn('sentinel', run.log.read_text())
+                self.assertEqual(report.exists(), bool(options))
+            self.assertEqual(report.stat().st_mode & 0o777, 0o600)
+            self.assertEqual(p4.json_file(report), {
+                'operation': 'release', 'exit_code': 70,
+                'stdout': {'categories': ['ios-archive'], 'locations': []},
+                'stderr': {'categories': ['permission-denied', 'apple-signing', 'flutter-framework-copy'],
+                           'locations': []},
+            })
 
 
 class ObservationTests(unittest.TestCase):

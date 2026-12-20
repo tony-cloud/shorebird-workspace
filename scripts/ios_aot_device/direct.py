@@ -19,19 +19,20 @@ def verify_identity_audit(root, transfer, selected, catalog, identity, record):
     require(len(sources) == 1, 'Expected one authenticated bootstrap source archive')
     source_digest = sources[0]['sha256']
     audit = record.get('overlay')
-    fields = dict(schema_version=2, kind='identity-only', bootstrap_sources_sha256=source_digest,
+    version, kind = signed_ios_overlay.binding_schema(source_digest)
+    fields = dict(schema_version=version, kind=kind, bootstrap_sources_sha256=source_digest,
                   cli_revision=selected['cli_revision'], flutter_revision=selected['flutter_revision'])
     require(isinstance(audit, dict) and audit.keys() == {*fields, 'files'}
             and all(type(audit[k]) is type(v) and audit[k] == v for k, v in fields.items())
-            and isinstance(audit['files'], dict) and len(audit['files']) == 5
-            and audit['files'].keys() == set(signed_ios_overlay.IDENTITY_FILES),
-            'Expected only the five signing identity substitutions from the selected source revisions')
+            and isinstance(audit['files'], dict)
+            and audit['files'].keys() == set(signed_ios_overlay.binding_files(source_digest)),
+            'Expected the source binding approved for this bootstrap archive')
     encoded = p4.catalog.canonical_json(audit)
-    require(record.get('overlay_sha256') == wire.H(encoded), 'Signing identity audit digest differs')
+    require(record.get('overlay_sha256') == wire.H(encoded), 'Signed iOS source audit digest differs')
 
     # Derive both hashes from the authenticated source archive and the operator's certificate pin.
     expected = signed_ios_overlay.audit(transfer / installer.SOURCES, source_digest, selected, catalog, identity)
-    require(encoded == p4.catalog.canonical_json(expected), 'Signing identity audit differs from approved sources')
+    require(encoded == p4.catalog.canonical_json(expected), 'Signed iOS source audit differs from approved sources')
     installed = {name: change['new_sha256'] for name, change in expected['files'].items()}
     installed[signed_ios_overlay.RELEASER] = signed_ios_overlay.SIGNED_RELEASE_SHA256
     for name, expected_hash in installed.items():

@@ -30,7 +30,7 @@ class AdmissionTest(TestCase):
               patch.object(acceptance, 'run', return_value=CompletedProcess([], 1)) as run):
             acceptance.reject_cli(self.root, self.pins)
             run.assert_called_once_with('/usr/bin/codesign', '--verify', '--strict', '-R',
-                                        self.pins['expected_requirement'], self.cli, check=False)
+                                        '=' + self.pins['expected_requirement'], self.cli, check=False)
             run.return_value = CompletedProcess([], 0)
             with self.assertRaisesRegex(ValueError, 'Developer ID'):
                 acceptance.reject_cli(self.root, self.pins)

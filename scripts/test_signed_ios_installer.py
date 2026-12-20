@@ -117,7 +117,8 @@ class SignedIosInstallerTest(unittest.TestCase):
 
     def bootstrap(self, overrides=None):
         cli = Path(__file__).resolve().parents[1] / 'shorebird'
-        files = {name: b'signer=' + binding.IDENTITY_TOKEN for name in binding.IDENTITY_FILES}
+        files = {name: ((cli.parent if name.startswith('flutter/') else cli) / name).read_bytes()
+                 for name in binding.IDENTITY_FILES}
         files[binding.RELEASER] = (cli / binding.RELEASER).read_bytes()
         files.update(overrides or {})
         archive = self.root / 'bootstrap-sources.zip'
@@ -140,16 +141,18 @@ class SignedIosInstallerTest(unittest.TestCase):
         self.assertEqual(len(binding.IDENTITY_FILES), 5)
         self.assertEqual(expected[binding.RELEASER], original[binding.RELEASER])
         self.assertEqual(local.sha256((self.stage / binding.RELEASER).read_bytes()), binding.SIGNED_RELEASE_SHA256)
-        final = b'signer=' + self.args.apple_signing_identity.encode()
-        for name in binding.IDENTITY_FILES:
-            self.assertEqual((self.stage / name).read_bytes(), final)
-            self.assertEqual(expected[name], members.Member('F', len(final), local.sha256(final)))
+        changes = {}
+        with zipfile.ZipFile(archive) as sources:
+            for name in binding.IDENTITY_FILES:
+                final = sources.read(name).replace(binding.IDENTITY_TOKEN, self.args.apple_signing_identity.encode())
+                self.assertEqual((self.stage / name).read_bytes(), final)
+                self.assertEqual(expected[name], members.Member('F', len(final), local.sha256(final)))
+                changes[name] = {'old_sha256': original[name].sha256, 'new_sha256': local.sha256(final)}
         audit = {
             'schema_version': 2, 'kind': 'identity-only',
             'bootstrap_sources_sha256': self.args.apple_bootstrap_sources_sha256,
             'cli_revision': self.selection['cli_revision'], 'flutter_revision': self.selection['flutter_revision'],
-            'files': {name: {'old_sha256': original[name].sha256, 'new_sha256': local.sha256(final)}
-                      for name in binding.IDENTITY_FILES},
+            'files': changes,
         }
         self.assertEqual(record, catalog.canonical_json({
             'schema_version': 1, 'layout': installer.SIGNED_IOS_LAYOUT, 'build_uid': os.geteuid(),

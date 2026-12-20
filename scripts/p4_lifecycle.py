@@ -997,7 +997,11 @@ BUILD_FAILURES = {
     'dart-kernel': r'target kernel_snapshot_program failed|kernel snapshot failed',
     'aot-snapshot': r'failed to build the (?:arm64|x64) aot snapshot|gen_snapshot failed',
     'cocoapods': r'error running pod install|cocoapods could not find|cocoapods not installed',
-    'apple-signing': r'codesign failed|code sign error|no signing certificate|requires a provisioning profile',
+    'apple-signing': r'codesign failed|failed to codesign|code sign error|no signing certificate|requires a provisioning profile',
+    'flutter-framework-copy': (r'failed to copy flutter framework|failed to copy framework \(exit\b'
+                               r'|failed to make the copied flutter\.framework writable'
+                               r'|failed to codesign [^\n]{1,1024}/flutter\.framework/flutter\b'),
+    'ios-archive': r'\*\* archive failed \*\*|failed to build ios app|failed to build ipa\b',
     'apple-linker': r'undefined symbols for architecture|linker command failed|ld: (?:library|framework) not found',
     'xcode-script': r'phasescriptexecution failed',
     'xcode-build': r'\*\* build failed \*\*|failed to build macos app|xcodebuild: error',

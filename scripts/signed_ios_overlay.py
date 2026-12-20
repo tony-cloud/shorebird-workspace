@@ -1,4 +1,4 @@
-"""Bind the signing certificate to five sources in the authenticated iOS toolchain."""
+"""Bind the iOS signing certificate and verify the frozen R2 compatibility changes."""
 
 from __future__ import annotations
 
@@ -47,7 +47,7 @@ def _sources(source_archive, expected_sha256, catalog):
     with zipfile.ZipFile(io.BytesIO(raw)) as archive:
         names = archive.namelist()
         sources = {}
-        for name in (*IDENTITY_FILES, RELEASER):
+        for name in (*binding_files(expected_sha256), RELEASER):
             if names.count(name) != 1:
                 raise OverlayError(f'expected exactly one bootstrap source at {name}')
             entry = archive.getinfo(name)
@@ -60,28 +60,205 @@ def _sources(source_archive, expected_sha256, catalog):
     return sources
 
 
-def audit(source_archive: Path, expected_sha256: str, selection: dict, catalog: dict, identity: str) -> dict:
-    """Derive the full identity binding from the verified producer and independent pins."""
+# codesign interprets an unprefixed requirement as a possible filename. Only
+# the frozen R2 archive needs argv normalization when binding the certificate.
+_R2_ARCHIVE = '05df6d0d898b1afe224c455781b509af5ca601225a1a2d1a66c9086b033fe519'
+_R2_BOOTSTRAP = '8d094b9726d837105c979ff7c110887f40d63d5c6c910e8ab4e626e2b06b3938'
+_R2_PREIMAGES = {
+    IDENTITY_FILES[0]: _R2_BOOTSTRAP,
+    IDENTITY_FILES[1]: _R2_BOOTSTRAP,
+    IDENTITY_FILES[2]: 'c1827051b8feccbaf132126d734eee7300aca819298747ce4e1db48fef0cff0b',
+    IDENTITY_FILES[3]: 'adc9eacc07c0f1098885cbf27e2526a7d87a42d546f5dff54f26a20db61223dc',
+    IDENTITY_FILES[4]: '48c450c4dc86c0e8d8978b3233acbf0058a046e153202c8d9142a968cffbb964',
+}
+_ARGV = {
+    '.sh': (b'-R "$requirement" "$launcher"', b'-R "=$requirement" "$launcher"'),
+    '.dart': (b"'-R',\n        _signedIosRequirement,", b"'-R',\n        '=$_signedIosRequirement',"),
+    '.rb': (b"'-R', requirement, cli,", b"'-R', '=' + requirement, cli,"),
+}
+
+
+R2_TARGET = 'flutter/packages/flutter_tools/lib/src/build_system/targets/ios.dart'
+_R2_TARGET_BEFORE = '8f56b80fa642ab4e8f0e55985919768321ab373af91d278022f489de3bb34ef7'
+_R2_TARGET_AFTER = '22ee2f49eae877f64b2ab3b9bd59bd049bfff30ae2f7a00bff0c9ecedd958570'
+
+# Only this block of UnpackIOS changes. Pin the complete file on each side so
+# the installer and the device audit use the same reviewed Flutter source.
+_R2_OLD_BLOCK = b"""    await copyFramework(
+      environment,
+      environmentType: environmentType,
+      framework: Artifact.flutterFramework,
+      targetPlatform: TargetPlatform.ios,
+      buildMode: buildMode,
+    );
+    await _copyFrameworkDysm(environment, sdkRoot: sdkRoot, environmentType: environmentType);
+
+    final File frameworkBinary = environment.outputDir
+        .childDirectory(FlutterDarwinPlatform.ios.frameworkName)
+        .childFile(FlutterDarwinPlatform.ios.binaryName);
+    final String frameworkBinaryPath = frameworkBinary.path;
+    if (!frameworkBinary.existsSync()) {
+      throw Exception('Binary $frameworkBinaryPath does not exist, cannot thin');
+    }
+    await thinFramework(environment, frameworkBinaryPath, archs);
+
+    await _signFramework(environment, frameworkBinary, buildMode);
+  }
+
+"""
+_R2_FIXED_BLOCK = b"""    final Directory source = environment.fileSystem.directory(
+      environment.artifacts.getArtifactPath(
+        Artifact.flutterFramework,
+        platform: TargetPlatform.ios,
+        mode: buildMode,
+        environmentType: environmentType,
+      ),
+    );
+    final Directory framework = environment.outputDir.childDirectory(
+      FlutterDarwinPlatform.ios.frameworkName,
+    );
+    final bool readOnlySource = source.existsSync() && source.statSync().mode & 0x80 == 0;
+    if (readOnlySource) {
+      await _removePreviousFramework(environment, source, framework);
+    }
+    await copyFramework(
+      environment,
+      environmentType: environmentType,
+      framework: Artifact.flutterFramework,
+      targetPlatform: TargetPlatform.ios,
+      buildMode: buildMode,
+    );
+    // Apple openrsync can ignore --chmod. Only change the fresh copy, before lipo and codesign.
+    if (readOnlySource) {
+      await _makeWritable(environment, <String>[
+        '/bin/chmod',
+        '-R',
+        '-P',
+        'u+w',
+        framework.absolute.path,
+      ]);
+    }
+    await _copyFrameworkDysm(environment, sdkRoot: sdkRoot, environmentType: environmentType);
+
+    final File frameworkBinary = framework.childFile(FlutterDarwinPlatform.ios.binaryName);
+    final String frameworkBinaryPath = frameworkBinary.path;
+    if (!frameworkBinary.existsSync()) {
+      throw Exception('Binary $frameworkBinaryPath does not exist, cannot thin');
+    }
+    await thinFramework(environment, frameworkBinaryPath, archs);
+
+    await _signFramework(environment, frameworkBinary, buildMode);
+  }
+
+  Future<void> _removePreviousFramework(
+    Environment environment,
+    Directory source,
+    Directory framework,
+  ) async {
+    final FileSystem fs = environment.fileSystem;
+    final FileSystemEntityType type = fs.typeSync(framework.path, followLinks: false);
+    if (type != FileSystemEntityType.notFound && type != FileSystemEntityType.directory) {
+      throw Exception('Expected a directory at ${framework.path}');
+    }
+    final String input = source.resolveSymbolicLinksSync();
+    final String output = fs.path.join(
+      framework.parent.resolveSymbolicLinksSync(),
+      framework.basename,
+    );
+    if (fs.path.equals(input, output) ||
+        fs.path.isWithin(input, output) ||
+        fs.path.isWithin(output, input)) {
+      throw Exception('Flutter framework output overlaps the SDK framework: $output');
+    }
+
+    if (type == FileSystemEntityType.notFound) {
+      return;
+    }
+    // Only directories need write access to unlink old files, which may be hard links.
+    await _makeWritable(environment, <String>[
+      '/usr/bin/find',
+      '-P',
+      output,
+      '-type',
+      'd',
+      '-exec',
+      '/bin/chmod',
+      'u+w',
+      '{}',
+      '+',
+    ]);
+    framework.deleteSync(recursive: true);
+  }
+
+  Future<void> _makeWritable(Environment environment, List<String> command) async {
+    final ProcessResult result = await environment.processManager.run(command);
+    if (result.exitCode != 0) {
+      throw Exception('Failed to make the copied Flutter.framework writable: ${result.stderr}');
+    }
+  }
+
+"""
+
+
+def _r2_ios_target(source: bytes) -> bytes:
+    if sha256(source).hexdigest() != _R2_TARGET_BEFORE or source.count(_R2_OLD_BLOCK) != 1:
+        raise OverlayError('unrecognized R2 iOS source')
+    result = source.replace(_R2_OLD_BLOCK, _R2_FIXED_BLOCK, 1)
+    if sha256(result).hexdigest() != _R2_TARGET_AFTER:
+        raise OverlayError('unexpected R2 iOS result')
+    return result
+
+
+def binding_files(source_digest: str) -> tuple[str, ...]:
+    return (*IDENTITY_FILES, R2_TARGET) if source_digest == _R2_ARCHIVE else IDENTITY_FILES
+
+
+def binding_schema(source_digest: str) -> tuple[int, str]:
+    return (3, 'r2-ios-compatibility') if source_digest == _R2_ARCHIVE else (2, 'identity-only')
+
+
+def _binding(source_archive, expected_sha256, selection, catalog, identity):
     if not isinstance(identity, str) or not re.fullmatch('[0-9A-F]{40}', identity):
         raise OverlayError('expected an uppercase signing certificate fingerprint')
     sources = _sources(source_archive, expected_sha256, catalog)
     files = {}
+    replacements = {}
     for name in IDENTITY_FILES:
         original = sources[name]
         if original.count(IDENTITY_TOKEN) != 1:
             raise OverlayError(f'expected exactly one signing identity placeholder at {name}')
-        bound = original.replace(IDENTITY_TOKEN, identity.encode('ascii'))
-        files[name] = {'old_sha256': sha256(original).hexdigest(), 'new_sha256': sha256(bound).hexdigest()}
+        digest = sha256(original).hexdigest()
+        legacy, current = _ARGV[Path(name).suffix]
+        bound = original
+        if expected_sha256 == _R2_ARCHIVE:
+            if digest != _R2_PREIMAGES[name] or original.count(legacy) != 1:
+                raise OverlayError(f'unrecognized frozen R2 source at {name}')
+            bound = original.replace(legacy, current, 1)
+        if bound.count(current) != 1 or bound.count(b'-R') != 1 or bound.count(b'/usr/bin/codesign') != 1:
+            raise OverlayError(f'unexpected codesign requirement argument at {name}')
+        bound = bound.replace(IDENTITY_TOKEN, identity.encode('ascii'))
+        replacements[name] = bound
+        files[name] = {'old_sha256': digest, 'new_sha256': sha256(bound).hexdigest()}
+    if expected_sha256 == _R2_ARCHIVE:
+        replacements[R2_TARGET] = _r2_ios_target(sources[R2_TARGET])
+        files[R2_TARGET] = {'old_sha256': _R2_TARGET_BEFORE, 'new_sha256': _R2_TARGET_AFTER}
+    version, kind = binding_schema(expected_sha256)
     return {
-        'schema_version': 2, 'kind': 'identity-only', 'bootstrap_sources_sha256': expected_sha256,
+        'schema_version': version, 'kind': kind, 'bootstrap_sources_sha256': expected_sha256,
         'cli_revision': selection['cli_revision'], 'flutter_revision': selection['flutter_revision'],
         'files': files,
-    }
+    }, replacements
+
+
+def audit(source_archive: Path, expected_sha256: str, selection: dict, catalog: dict, identity: str) -> dict:
+    """Derive the source binding from the verified producer and independent pins."""
+    record, _ = _binding(source_archive, expected_sha256, selection, catalog, identity)
+    return record
 
 
 def apply(stage: Path, source_archive: Path, expected_sha256: str, selection: dict,
           catalog: dict, identity: str) -> dict:
-    record = audit(source_archive, expected_sha256, selection, catalog, identity)
+    record, bound = _binding(source_archive, expected_sha256, selection, catalog, identity)
     expected = {name: row['old_sha256'] for name, row in record['files'].items()}
     expected[RELEASER] = SIGNED_RELEASE_SHA256
     # Keep the checked descriptors open and verify every preimage before the first write.
@@ -102,9 +279,9 @@ def apply(stage: Path, source_archive: Path, expected_sha256: str, selection: di
             if sha256(original).hexdigest() != digest:
                 raise OverlayError(f'staged source differs from the authenticated archive at {name}')
             if name != RELEASER:
-                replacements[stream] = original.replace(IDENTITY_TOKEN, identity.encode('ascii'))
-        for stream, bound in replacements.items():
+                replacements[stream] = bound[name]
+        for stream, data in replacements.items():
             stream.seek(0)
-            stream.write(bound)
+            stream.write(data)
             stream.truncate()
     return record

@@ -55,7 +55,8 @@ def _sha256(path: Path) -> str:
 
 
 def _signature(cli: Path, policy: str) -> None:
-    _run('/usr/bin/codesign', '--verify', '--strict', '-R', policy, cli)
+    # Without the leading '=', codesign probes the long requirement as a filename.
+    _run('/usr/bin/codesign', '--verify', '--strict', '-R', '=' + policy, cli)
 
 
 def verified_cli(root: Path, *, expected_sha256: str, expected_requirement: str) -> Path:

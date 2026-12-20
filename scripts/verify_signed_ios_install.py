@@ -82,7 +82,7 @@ def reject_cli(root, pins, *, writable=False):
     if not writable:
         # Test the independent certificate policy even if the hash check already failed.
         cli = root.parent.parent / 'shorebird'
-        result = run('/usr/bin/codesign', '--verify', '--strict', '-R', pins['expected_requirement'], cli,
+        result = run('/usr/bin/codesign', '--verify', '--strict', '-R', '=' + pins['expected_requirement'], cli,
                      check=False)
         if result.returncode <= 0:
             raise ValueError('Developer ID verification did not reject the altered launcher')

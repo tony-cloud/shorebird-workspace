@@ -1235,17 +1235,17 @@ def _signed_ios_overlay(args, stage: Path, selection: dict, installed: dict, sdk
 
     audit = signed_ios_overlay.apply(stage, source_archive, args.apple_bootstrap_sources_sha256,
                                      selection, catalog, args.apple_signing_identity)
-    if set(signed_ios_overlay.IDENTITY_FILES) != audit['files'].keys():
-        raise InstallError('signed iOS must bind exactly the five certificate placeholders')
+    if set(signed_ios_overlay.binding_files(args.apple_bootstrap_sources_sha256)) != audit['files'].keys():
+        raise InstallError('signed iOS source binding differs from the approved archive')
     for name, change in audit['files'].items():
         original = installed[name]
         path = stage / name
         if (original.kind != 'F' or original.sha256 != change['old_sha256']
             or not stat.S_ISREG(path.lstat().st_mode)):
-            raise InstallError(f'signed iOS identity source differs at {name}')
+            raise InstallError(f'signed iOS binding source differs at {name}')
         digest, size = catalog_tools._sha256_file(path)
         if digest != change['new_sha256']:
-            raise InstallError(f'signed iOS identity result differs at {name}')
+            raise InstallError(f'signed iOS binding result differs at {name}')
         installed[name] = member_tools.Member('F', size, digest, original.executable)
     return catalog_tools.canonical_json({
         'schema_version': 1, 'layout': SIGNED_IOS_LAYOUT, 'toolchain_id': selection['toolchain_id'],
