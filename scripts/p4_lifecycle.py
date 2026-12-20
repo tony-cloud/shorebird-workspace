@@ -515,6 +515,7 @@ class DeviceTraffic:
     held_authority: dict | None = None
     selection: dict | None = None
     refused_selection: dict | None = None
+    first_query: dict | None = None
     query: dict | None = None
     redemption: dict | None = None
     redemption_denial: str | None = None
@@ -656,6 +657,8 @@ class Proxy(BaseHTTPRequestHandler):
                 parsed = json.loads(body)
                 if parsed.get('version') == 3:
                     traffic.query, traffic.selection = json.loads(request), parsed
+                    if traffic.first_query is None:
+                        traffic.first_query = traffic.query
                     if self.server.authorize_delivery and traffic.mutation not in (
                             'wrong-signer', 'downgrade', 'revocation-without-selection',
                             'revocation-with-forged-selection', 'missing-delivery'):
@@ -2279,9 +2282,10 @@ class Lifecycle:
         key_checks = self.apple.keys.checkpoint() if self.apple else None
         refused, traffic = self.launch('update', 'paid-first', fault=fault, held_authority=old_head)
         self.check(traffic, 'patch')
+        first = traffic.first_query or traffic.query
         require(traffic.held_authority_served and
-                traffic.query['request']['prior']['generation'] == former_authority.generation and
-                traffic.query['request']['prior']['grant_sha256'] == old_grant[1],
+                first['request']['prior']['generation'] == former_authority.generation and
+                first['request']['prior']['grant_sha256'] == old_grant[1],
                 'Faulted response was not the first evidence of the new authority')
         if fault == 'revocation-with-forged-selection':
             self.verify_refused_signer(traffic)
