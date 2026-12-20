@@ -483,6 +483,45 @@ def stripped_macho_digest(path):
         return hashlib.sha256(canonical_json(architecture)).hexdigest()
 
 
+_CODESIGN_FAILURES = {
+    b'the timestamp service is not available.': 'timestamp service unavailable',
+    b'the timestamp service is not available': 'timestamp service unavailable',
+    b'a timestamp was expected but was not found.': 'timestamp missing',
+    b'a timestamp was expected but was not found': 'timestamp missing',
+    b'the internet connection appears to be offline.': 'network unavailable',
+    b'user canceled the operation.': 'user cancelled',
+    b'user canceled the operation': 'user cancelled',
+    b'user denied access': 'access denied',
+    b'user interaction is not allowed.': 'keychain interaction unavailable',
+    b'user interaction is not allowed': 'keychain interaction unavailable',
+    b'errsecinternalcomponent': 'errSecInternalComponent',
+    b'bundle format unrecognized, invalid, or unsuitable': 'invalid bundle',
+    b'a sealed resource is missing or invalid': 'invalid resource',
+    b'resource fork, finder information, or similar detritus not allowed': 'invalid resource',
+    b'invalid entitlements': 'invalid entitlements',
+    b'cannot read entitlement data': 'invalid entitlements',
+    b'no identity found': 'missing identity',
+    b'the specified item could not be found in the keychain.': 'missing identity',
+}
+
+
+def codesign_failure(args, output):
+    if '--sign' in args:
+        stage = 'sign app' if '--entitlements' in args else 'sign nested'
+    elif '--verify' in args:
+        stage = 'verify'
+    else:
+        stage = 'inspect'
+    # Match only known diagnostics after the optional path or identity prefix.
+    category = 'unknown'
+    for line in reversed(output[-8192:].splitlines()):
+        match = _CODESIGN_FAILURES.get(line.rpartition(b': ')[2].strip().lower())
+        if match:
+            category = match
+            break
+    return f'Apple codesign command failed ({stage}, {category})'
+
+
 class NativeTools:
     def __init__(self, scratch):
         self.scratch = scratch
@@ -492,8 +531,11 @@ class NativeTools:
         require(tool in ('codesign', 'lipo', 'openssl', 'security'), 'Unexpected host-native signing tool')
         result = subprocess.run(['/usr/bin/' + tool, *map(str, args)], cwd=self.scratch, env=self.env,
                                 stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                                stderr=subprocess.STDOUT if merge_stderr else subprocess.DEVNULL,
+                                stderr=subprocess.STDOUT if merge_stderr else (
+                                    subprocess.PIPE if tool == 'codesign' else subprocess.DEVNULL),
                                 timeout=180)
+        if check and result.returncode and tool == 'codesign':
+            raise SigningError(codesign_failure(args, result.stdout if merge_stderr else result.stderr))
         require(not check or result.returncode == 0, f'Apple {tool} command failed')
         return result
 
@@ -653,7 +695,7 @@ def verify_signatures(app, layout, native, approval, entitlements):
                 re.search(rb'^Timestamp=.+$', display, re.M), 'Signed code lacks its required team, runtime or timestamp')
         prefix = native.scratch / 'verified-cert-'
         try:
-            native.run('codesign', '-d', '--extract-certificates', prefix, code)
+            native.run('codesign', '-d', f'--extract-certificates={prefix}', code)
             cert = Path(str(prefix) + '0')
             require(apple.sha256(cert) == approval['leaf_sha256'], 'Signed code used a different leaf certificate')
         finally:

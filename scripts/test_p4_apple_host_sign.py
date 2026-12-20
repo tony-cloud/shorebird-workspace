@@ -2,6 +2,7 @@
 
 from datetime import datetime, timedelta, timezone
 import hashlib
+import io
 import json
 import os
 from pathlib import Path
@@ -16,6 +17,7 @@ from zipfile import ZipFile, ZipInfo
 
 import p4_apple_host_sign as handoff
 import p4_apple_lifecycle as apple
+import p4_dalimaster_guest as guest
 import p4_lifecycle as lifecycle
 
 
@@ -269,6 +271,125 @@ class HandoffTests(unittest.TestCase):
         self.assertTrue(transport.remote.endswith(f'/apple-signing/{SESSION}/release'))
         with self.assertRaisesRegex(handoff.SigningError, 'Unexpected host-native signing tool'):
             handoff.NativeTools(self.work).run('open', '/untrusted/dalimaster.app')
+
+    def test_host_and_guest_codesign_arguments(self):
+        app = write_fixture(self.work / 'signed fixture')
+        (app / apple.PROFILE).write_bytes(b'profile')
+        profile = apple.sha256(app / apple.PROFILE)
+        leaf = hashlib.sha256(b'leaf').hexdigest()
+        group = apple.TEAM + '.' + apple.BUNDLE_ID
+        claims = {
+            'com.apple.application-identifier': group,
+            'com.apple.developer.team-identifier': apple.TEAM,
+            'com.apple.security.app-sandbox': True,
+            'com.apple.security.network.client': True,
+            'com.apple.security.device.usb': True,
+        }
+        display = (f'TeamIdentifier={apple.TEAM}\nCodeDirectory flags=0x10000(runtime)\n'
+                   f'Timestamp=now\nCDHash={IDENTITY.lower()}\n').encode()
+        self.assertTrue(apple.DEVELOPER_ID.startswith('=anchor apple generic '))
+        strict = ('--strict', '--test-requirement', apple.DEVELOPER_ID)
+        deep = ('--verify', '--deep', *strict, app)
+        usb = ('--verify', *strict, app / apple.LIBUSB)
+
+        def extract(args, target):
+            option, path = args
+            self.assertEqual(path, target)
+            self.assertTrue(option.startswith('--extract-certificates='))
+            Path(option.split('=', 1)[1] + '0').write_bytes(b'leaf')
+
+        def native_run(tool, *args, **kwargs):
+            if args[0] == '-d' and args[1].startswith('--extract-certificates'):
+                extract(args[1:], app / apple.LIBUSB)
+            return SimpleNamespace(stdout=plistlib.dumps(claims) if '--xml' in args else display)
+
+        native = SimpleNamespace(scratch=self.work, run=Mock(side_effect=native_run))
+        handoff.verify_signatures(app, [apple.LIBUSB], native,
+                                  {'leaf_sha256': leaf, 'profile_sha256': profile}, claims)
+        native.run.assert_any_call('codesign', *usb)
+        native.run.assert_any_call('codesign', *deep)
+
+        def command(stage, argv, **kwargs):
+            if stage == 'extract-verified-dalimaster-certificate':
+                extract(argv[2:], app)
+            elif stage == 'archive-sealed-guest-app':
+                argv[-1].write_bytes(b'archive')
+            elif '--xml' in argv:
+                return plistlib.dumps(claims)
+            elif '-archs' in argv:
+                return b'arm64'
+            return display
+
+        run = SimpleNamespace(work=self.work, command=Mock(side_effect=command), event=Mock())
+        adapter = guest.ParallelsDaliMaster(run)
+        adapter.group, adapter.profile_digest, adapter.certificate = group, profile, leaf
+        adapter.remote, adapter.copy = Mock(), Mock()
+        adapter.install(app)
+        run.command.assert_any_call('verify-final-developer-id-host', ['/usr/bin/codesign', *deep])
+        run.command.assert_any_call('verify-same-team-bundled-libusb', ['/usr/bin/codesign', *usb])
+        self.assertEqual(adapter.remote.call_args.args[4], apple.DEVELOPER_ID)
+
+    def test_native_diagnostics_only_emit_fixed_stages_and_categories(self):
+        native = handoff.NativeTools(self.work)
+        cases = [
+            (('--sign', IDENTITY), b'the timestamp service is not available.', 'sign nested, timestamp service unavailable'),
+            (('--sign', IDENTITY, '--entitlements', '/secret'), b'User interaction is not allowed.',
+             'sign app, keychain interaction unavailable'),
+            (('--verify',), b'a sealed resource is missing or invalid', 'verify, invalid resource'),
+            (('-d',), b'errSecInternalComponent', 'inspect, errSecInternalComponent'),
+            (('--verify', '--test-requirement', apple.DEVELOPER_ID), b'unknown', 'verify, unknown'),
+            (('-d', '--extract-certificates=/secret'), b'unknown', 'inspect, unknown'),
+            (('--verify',), b'category=missing identity', 'verify, unknown'),
+            (('--verify',), b'Apple codesign command failed (sign app, invalid bundle)', 'verify, unknown'),
+            (('--verify',), b'unknown secret\xff', 'verify, unknown'),
+        ]
+        for args, diagnostic, expected in cases:
+            with self.subTest(expected=expected), patch.object(handoff.subprocess, 'run') as run:
+                merged = args != ('-d',)
+                output = b'secret token\n/private/path: ' + diagnostic + b'\n'
+                run.return_value = SimpleNamespace(returncode=1, stdout=output if merged else b'secret plist',
+                                                   stderr=None if merged else output)
+                with self.assertRaises(handoff.SigningError) as caught:
+                    native.run('codesign', *args, '/private/path', merge_stderr=merged)
+                self.assertEqual(str(caught.exception), f'Apple codesign command failed ({expected})')
+        with patch.object(handoff.subprocess, 'run') as run:
+            run.return_value = SimpleNamespace(returncode=1, stdout=b'secret: errSecInternalComponent')
+            with self.assertRaisesRegex(handoff.SigningError, '^Apple security command failed$'):
+                native.run('security', 'find-identity')
+            self.assertIs(native.run('codesign', '--remove-signature', '/secret', check=False), run.return_value)
+
+    def test_codesign_failure_reaches_cli_and_blocks_claimed_slot(self):
+        work = self.work / 'failed-slot'
+        argv = ['--guest', 'builder@10.0.0.1', '--known-hosts', 'hosts', '--ssh-key', 'key',
+                '--guest-work-dir', '/guest', '--session', SESSION, '--slot', 'release', '--work-dir', str(work),
+                '--profile', 'profile', '--identity', IDENTITY, '--entitlements', 'entitlements',
+                '--approval', 'approval', '--approval-sha256', DIGEST]
+        approval = {'code': {}, 'toolchain_id': 'sha256:' + DIGEST,
+                    **dict.fromkeys(handoff._APPROVAL_DIGESTS, DIGEST)}
+
+        def fail_after_claim(args, approval, transport, scratch, request):
+            handoff.atomic_file(handoff.slot_claim(args), b'{}', sync=True)
+            handoff.NativeTools(scratch).run('codesign', '--sign', IDENTITY, '/private/path')
+
+        with patch.object(handoff, 'host_work_path', side_effect=lambda path: path), \
+             patch.object(handoff, 'load_approval', return_value=approval), \
+             patch.object(handoff, 'PinnedSftp', return_value=SimpleNamespace(binding={})), \
+             patch.object(handoff, 'transfer_request') as transfer, \
+             patch.object(handoff, 'perform_slot', side_effect=fail_after_claim), \
+             patch.object(handoff.subprocess, 'run') as run, patch.object(os, 'umask'), \
+             patch.object(handoff.sys, 'stderr', new_callable=io.StringIO) as errors:
+            run.return_value = SimpleNamespace(returncode=1, stdout=f'{IDENTITY}: no identity found\n'.encode())
+            self.assertEqual(handoff.main(argv), 1)
+            self.assertEqual(errors.getvalue(),
+                             'p4-apple-host-sign: Apple codesign command failed (sign nested, missing identity)\n')
+            self.assertEqual(json.loads((work / 'failed.json').read_bytes()),
+                             {'v': 1, 'session': SESSION, 'slot': 'release'})
+            self.assertTrue((work / 'release.claim.json').is_file())
+            self.assertFalse((work / 'release.json').exists())
+            self.assertEqual(handoff.main(argv), 1)
+            self.assertIn('session already failed', errors.getvalue())
+            transfer.assert_called_once()
+            run.assert_called_once()
 
     def test_retry_reuses_unchanged_output_and_rejects_collision(self):
         staging = self.work / handoff.SIGNED

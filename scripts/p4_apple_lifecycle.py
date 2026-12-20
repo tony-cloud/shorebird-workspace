@@ -55,8 +55,9 @@ FORBIDDEN_ENTITLEMENTS = {
     'com.apple.security.cs.disable-library-validation',
     'com.apple.security.cs.allow-dyld-environment-variables',
 }
+# codesign treats a requirement without a leading '=' as a file path.
 DEVELOPER_ID = (
-    'anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] exists '
+    '=anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] exists '
     'and certificate leaf[field.1.2.840.113635.100.6.1.13] exists '
     'and certificate leaf[subject.OU] = "' + TEAM + '"'
 )
@@ -767,7 +768,7 @@ class DaliMaster:
         with tempfile.TemporaryDirectory(prefix='p4-apple-cert-', dir=self.run.work) as directory:
             prefix = Path(directory) / 'leaf-'
             self.run.command('extract-verified-dalimaster-certificate', [
-                '/usr/bin/codesign', '-d', '--extract-certificates', prefix, app,
+                '/usr/bin/codesign', '-d', f'--extract-certificates={prefix}', app,
             ])
             cert = Path(str(prefix) + '0')
             require(sha256(cert) == self.certificate, 'Finished host did not use the selected profile certificate')
