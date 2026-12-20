@@ -24,9 +24,15 @@ SQLite retry harness `6b901a03` applies only the two script changes from `f98e4c
 
 The retry staged signed release `1.0.0+1` and finalized generation 1 after independent approval. The installed BASE app crashed in `DispatchPlatformMessage`. Two fresh diagnostic launches each passed all four integrity checks and reported a zero JNI holder. The signed `libapp.so` exports only underscored snapshot symbols.
 
-Flutter `19ec7daecab` uses `SymbolMapping` with origin checks. The standalone macOS fixture passed. Android ARM64 validation covered compilation only. Flutter `40652bbc339` handles a zero JNI holder and cleans up registration. All 19 Robolectric tests passed. CLI `c43ae985` pins this revision. A fresh production build and device retry are pending.
+Flutter `19ec7daecab` uses `SymbolMapping` with origin checks. The standalone macOS fixture passed. Android ARM64 validation covered compilation only. Flutter `40652bbc339` handles a zero JNI holder and cleans up registration. All 19 Robolectric tests passed. CLI `c43ae985` pins this revision.
 
 The primary checkout also avoids Python’s `-P` flag, which requires Python 3.11 or later. All 29 lifecycle tests passed on Python 3.13.7. Python 3.10 remains untested.
+
+## Android authority journal
+
+The team signed and installed freeze `05e1ebd9` from `bc3b457`. The live SQLite release passed approval and finalization. After a clean install, BASE rendered and passed the integrity checks. The authority request returned HTTP 200, but the server received no patch check. Public verification and TLS replay passed. The APK’s `libflutter.so` journal routine references `lock() not supported`, and the library has no `flock` import.
+
+Updater `6581ade` uses `flock` on Android. All seven host journal tests passed and the Android arm64 release build compiled. Flutter `8173722e` pins that updater and CLI `14d67976` pins Flutter. The fixture diagnostics in `aaabac8` passed 35 Python tests and 45 Dart tests. A signed device rerun is pending.
 
 ## Verified builds from `fa504dd`
 
