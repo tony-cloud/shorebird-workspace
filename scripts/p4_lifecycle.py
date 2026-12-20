@@ -1192,16 +1192,21 @@ class Lifecycle:
         finally:
             self.event('stage-finish', phase=name, status=row['status'])
 
-    def preflight(self):
-        if self.args.database == 'postgres' and self.args.postgres_bin is None:
-            raise InputRequired('PostgreSQL requires native initdb, pg_isready and postgres binaries')
+    def preflight_issuer_python(self):
+        # Python 3.10 lacks -P. Exclude the working directory added by -c.
         try:
             self.command('check-issuer-python', [
-                PYTHON, '-P', '-c', 'import yaml; from cryptography import x509; '
+                PYTHON, '-c', 'import sys; sys.path[:] = [p for p in sys.path if p]; '
+                'import yaml; from cryptography import x509; '
                 'from cryptography.hazmat.primitives.asymmetric import ec',
             ], timeout=30)
         except LifecycleError:
             raise InputRequired('The issuer Python environment requires PyYAML and cryptography') from None
+
+    def preflight(self):
+        if self.args.database == 'postgres' and self.args.postgres_bin is None:
+            raise InputRequired('PostgreSQL requires native initdb, pg_isready and postgres binaries')
+        self.preflight_issuer_python()
         if self.platform == apple.PLATFORM:
             if not (self.args.apple_isolated_user or self.args.apple_vm_ssh):
                 raise InputRequired('Provide an existing dedicated macOS login or authenticated Parallels guest SSH target')

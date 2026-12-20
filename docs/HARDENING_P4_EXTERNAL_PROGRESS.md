@@ -1,10 +1,24 @@
 # External P4 operator handoff
 
-Run `sqlive7` staged the stock CLI release, then stopped before the signing claim because PyYAML was missing. After provisioning the external wheel, an independent preflight passed against all 308 frozen entries. Follow the [host signing procedure](HARDENING_P4_EXTERNAL_SIGNING.md) for the live retry.
-
 P4 remains open until both platforms pass the live release, patch and updater lifecycle. P5 and P6 depend on those results. This handoff follows the [December 4 pause](HARDENING_PAUSE_20261204_EXTERNAL_P4.md).
 
 Keep all new work, including caches, logs and temporary files, on TonyCL6APFS-backed storage. Verify the backing images before using paths under `/Volumes/P4AppleProducer` or `/Volumes/P4Android`.
+
+## macOS signing
+
+Run `sqlive8` staged the release with `/Library/P4FA`. After the signing claim, `codesign` failed and no signed app was delivered. The next Apple build from `f98e4c4`, freeze `b660588d35fb838833c955de4f9df096b9f8a03a`, is pending.
+
+Revision `6477c3c` corrected argument handling (Flutter `f8e043a8`, CLI `5ca0d822`). The host passed 44 of 46 Python tests. The two Apple Data mount cases passed separately in the guest under UID 502.
+
+An isolated signing diagnostic used an independently verified copy of the `sqlive8` app. All 12 code objects passed verification, along with the signature, secure timestamps, expected team ID, pinned leaf certificate and nine reviewed entitlements. The private diagnostic copy was discarded without launch or delivery. This result does not establish a unique cause for the original failure.
+
+## Android signing and SQLite retry
+
+Protected installation of `65e4c010` passed. The stock CLI staged the AAB and APK, and final host verification and `apksigner` checks passed. The issuer lost the virtual environment when it resolved the Python symlink. Revision `f98e4c4` preserves the interpreter path. Replaying YAML validation with the same APK passed through the pre-signing checks only.
+
+SQLite retry harness `6b901a03` applies only the two script changes from `f98e4c4` to `65e4c010`. The signed tools are unchanged. See `build/p4-android-runtime-fa504dd/retry-provenance.txt`.
+
+The primary checkout also avoids Python’s `-P` flag, which requires Python 3.11 or later. All 29 lifecycle tests passed on Python 3.13.7. Python 3.10 remains untested.
 
 ## Verified builds from `fa504dd`
 
@@ -25,6 +39,10 @@ Verification covered 19 custom artifacts, two official entries and engine export
 - Freeze `65e4c0104f2b49465af66406cd80b90747fad242`
 - Toolchain ID `sha256:891f74dd27c1aeb1cf98ab4a078afbcc18fc43567d70e547c5ed18eaa4b6b394`
 - Catalog SHA-256 `1666dfbf9555a78df318d05d66de3c36f78f681c160c48acfd69248f0b843f61`
+
+## Earlier signing preflight
+
+Run `sqlive7` staged the stock CLI release, then stopped before the signing claim because PyYAML was missing. After provisioning the external wheel, an independent preflight passed against all 308 frozen entries. Follow the [host signing procedure](HARDENING_P4_EXTERNAL_SIGNING.md) for the live retry.
 
 ## Release and signing fixes included in `fa504dd`
 

@@ -23,6 +23,16 @@ import selection_v3 as wire
 
 
 class LifecycleTests(unittest.TestCase):
+    def test_issuer_imports_installed_packages_outside_working_directory(self):
+        with tempfile.TemporaryDirectory() as root:
+            work = Path(root)
+            (work / 'yaml.py').write_text('raise RuntimeError("shadowed PyYAML")')
+            args = live.parser().parse_args(['--runtime', 'native-aot', '--database', 'sqlite'])
+            run = live.Lifecycle(args, work)
+            run.preflight_issuer_python()
+            event = json.loads(run.log.read_text().splitlines()[0])
+            self.assertNotIn('-P', event['argv'])
+
     def test_issuer_and_signer_keep_symlinked_venv(self):
         with tempfile.TemporaryDirectory() as root:
             env = Path(root).resolve() / 'issuer venv'
