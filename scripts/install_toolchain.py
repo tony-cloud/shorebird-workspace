@@ -21,6 +21,7 @@ import urllib.request
 import zipfile
 from pathlib import Path
 
+import apple_boot_data as apple_fs
 from apple_boot_data import AppleVolumeError, BootVolumes
 import artifact_catalog as catalog_tools
 import artifact_members as member_tools
@@ -43,6 +44,10 @@ GRADLE_MAPPING = 'flutter/packages/flutter_tools/gradle/.gradle'
 GRADLE_STATE = '.shorebird-install/gradle-state.json'
 CACHE_AUTHORITY = '.shorebird-install/cache-authority.json'
 APPLE_LAYOUT = 'shorebird-apple-immutable-v1'
+SIGNED_IOS_LAYOUT = 'shorebird-apple-signed-ios-v1'
+SIGNED_IOS_RECORD = '.shorebird-install/signed-ios.json'
+SIGNED_IOS_OPTIONS = ('apple_signing_identity', 'apple_overlay', 'apple_overlay_sha256',
+                      'apple_state', 'apple_mount', 'apple_scope_sha256')
 APPLE_STATE = 'flutter/bin/cache/shorebird/state'
 APPLE_MUTABLE = (APPLE_STATE,)
 MUTABLE = (
@@ -241,13 +246,15 @@ class Store:
             raise InstallError(f'{relative}: transfer differs from the authenticated pin')
 
 
-def _write(root: Path, name: str, data: bytes) -> None:
+def _write(root: Path, name: str, data: bytes, *, expected: dict | None = None) -> None:
     output = root / name
     output.parent.mkdir(parents=True, exist_ok=True)
     with output.open('xb') as stream:
         stream.write(data)
     if os.name != 'nt':
         output.chmod(0o644)
+    if expected is not None:
+        expected[name] = member_tools.Member('F', len(data), local_p4.sha256(data))
 
 
 def _paths(source: dict, deps: dict) -> None:
@@ -489,7 +496,10 @@ def _manifest(root: Path, names: set[str], *, mutable=MUTABLE, volumes: BootVolu
 
 
 def _install_overlay(stage, selection, host, catalog_bytes, signature, signer, delegation, lock, indices,
-                     *, apple=False):
+                     *, apple=False, signed_state=None, expected=None):
+    def put(name, data):
+        _write(stage, name, data, expected=expected)
+
     descriptor = {
         'schema': 'open-shorebird.toolchain-security',
         'contract_version': 3 if selection['diversification_profile_id'] else 2,
@@ -512,14 +522,14 @@ def _install_overlay(stage, selection, host, catalog_bytes, signature, signer, d
             'shorebird_install.tsv': f"{selection['toolchain_id']}\t{host}\n".encode(),
         }
         for name, value in overlay.items():
-            _write(stage, prefix + name, value)
-    _write(stage, 'bin/internal/flutter.version', (selection['flutter_revision'] + '\n').encode())
-    _write(stage, 'bin/internal/shorebird.version', (selection['cli_revision'] + '\n').encode())
-    _write(stage, 'flutter/bin/cache/engine.stamp', (selection['engine_revision'] + '\n').encode())
-    _write(stage, 'flutter/bin/cache/engine.realm', b'\n')
+            put(prefix + name, value)
+    put('bin/internal/flutter.version', (selection['flutter_revision'] + '\n').encode())
+    put('bin/internal/shorebird.version', (selection['cli_revision'] + '\n').encode())
+    put('flutter/bin/cache/engine.stamp', (selection['engine_revision'] + '\n').encode())
+    put('flutter/bin/cache/engine.realm', b'\n')
     versions = selection['flutter_version_metadata']
-    _write(stage, 'flutter/bin/cache/flutter.version.json', catalog_tools.canonical_json(versions))
-    _write(stage, 'flutter/version', (versions['frameworkVersion'] + '\n').encode())
+    put('flutter/bin/cache/flutter.version.json', catalog_tools.canonical_json(versions))
+    put('flutter/version', (versions['frameworkVersion'] + '\n').encode())
     engine_metadata = {
         'git_revision': selection['engine_revision'],
         'git_revision_date': versions.get('engineCommitDate', versions['frameworkCommitDate']),
@@ -527,21 +537,27 @@ def _install_overlay(stage, selection, host, catalog_bytes, signature, signer, d
         'content_hash': versions.get('engineContentHash', selection['engine_revision']),
         'build_time_ms': versions.get('engineBuildTimeMs', 0),
     }
-    _write(stage, 'flutter/bin/cache/engine_stamp.json', catalog_tools.canonical_json(engine_metadata))
+    put('flutter/bin/cache/engine_stamp.json', catalog_tools.canonical_json(engine_metadata))
     for digest, index in indices:
         path = stage / f'.shorebird-install/indices/{digest}.tsv'
         if not path.exists():
-            _write(stage, path.relative_to(stage).as_posix(), index)
+            put(path.relative_to(stage).as_posix(), index)
     for digest, index in indices[2:]:
         path = stage / f'flutter/bin/internal/members/{digest}.tsv'
         if not path.exists():
-            _write(stage, path.relative_to(stage).as_posix(), index)
-    _write(stage, '.shorebird-install/selection.json', catalog_tools.canonical_json(selection))
+            put(path.relative_to(stage).as_posix(), index)
+    put('.shorebird-install/selection.json', catalog_tools.canonical_json(selection))
     if apple:
         # The launcher derives protected directories from manifest file rows.
         (stage / APPLE_STATE).parent.mkdir()
-        _write(stage, 'flutter/bin/cache/shorebird/layout', (APPLE_LAYOUT + '\n').encode())
-        (stage / APPLE_STATE).mkdir(mode=0o700)
+        layout = SIGNED_IOS_LAYOUT if signed_state is not None else APPLE_LAYOUT
+        put('flutter/bin/cache/shorebird/layout', (layout + '\n').encode())
+        if signed_state is None:
+            (stage / APPLE_STATE).mkdir(mode=0o700)
+        else:
+            (stage / APPLE_STATE).symlink_to(signed_state, target_is_directory=True)
+            target = os.fsencode(signed_state)
+            expected[APPLE_STATE] = member_tools.Member('L', len(target), local_p4.sha256(target))
         return
     for relative in MUTABLE:
         (stage / relative).mkdir(parents=True)
@@ -1135,10 +1151,154 @@ def _check_apple_cleanup_tree(root: Path, volumes: BootVolumes) -> None:
         pass
 
 
+def _signed_ios_mode(args) -> bool:
+    signed = getattr(args, 'apple_signed_ios', False)
+    supplied = {key for key in SIGNED_IOS_OPTIONS if getattr(args, key, None) is not None}
+    if not signed:
+        if supplied:
+            raise InstallError('signed iOS options require --apple-signed-ios')
+        return False
+    if supplied != set(SIGNED_IOS_OPTIONS) or getattr(args, 'local_scope', None) is None:
+        raise InstallError('signed iOS requires signing identity, pinned local scope and overlay, state and mount')
+    if (args.fixture or not args.offline or args.bundle is None or args.base_url is not None
+        or args.repair or args.quiesced or any(getattr(args, key, None) is not None for key in
+            ('apple_build_uid', 'cache_writer', 'cache_writer_uid', 'gradle_user', 'gradle_state_root'))):
+        raise InstallError('signed iOS requires an offline non-fixture install without repair or other layouts')
+    if (not re.fullmatch(r'[A-F0-9]{40}', args.apple_signing_identity)
+        or not local_p4.DIGEST.fullmatch(args.apple_scope_sha256)
+        or not local_p4.DIGEST.fullmatch(args.apple_overlay_sha256)):
+        raise InstallError('signed iOS requires uppercase certificate SHA-1 and lowercase SHA-256 digests')
+    local_p4.require_host(args.host)
+    if not os.geteuid() or os.getuid() != os.geteuid():
+        raise InstallError('signed iOS requires an unprivileged native build account')
+    return True
+
+
+def _signed_ios_volume(path: Path) -> tuple[int, int]:
+    mount = apple_fs._mount(path)
+    volume = Path(os.fsdecode(mount.mounted_at))
+    if (mount.type_name != b'apfs' or not mount.flags & apple_fs.MNT_LOCAL
+        or mount.flags & (apple_fs.MNT_RDONLY | apple_fs.MNT_ROOTFS | apple_fs.MNT_IGNORE_OWNERSHIP)
+        or mount.extended_flags & apple_fs.MNT_EXT_ROOT_DATA_VOL
+        or volume.parent != Path('/Volumes') or not path.is_relative_to(volume)
+        or apple_fs._mount_id(mount) == (0, 0)):
+        raise InstallError(f'{path}: signed iOS requires a writable ownership-enforcing external APFS volume')
+    return apple_fs._mount_id(mount)
+
+
+def _signed_ios_paths(args) -> None:
+    output, state, mount = args.managed_root, args.apple_state, args.apple_mount
+    if any(not path.is_absolute() or path.resolve() != path or any(c in str(path) for c in '\t\r\n')
+           for path in (output, state, mount)):
+        raise InstallError('signed iOS requires canonical absolute output, state and mount paths')
+    if any(a.is_relative_to(b) or b.is_relative_to(a)
+           for a, b in ((output, state), (state, mount), (mount, output))):
+        raise InstallError('signed iOS output, state and mount paths must be disjoint')
+    for directory in (output, state):
+        info = _real_directory(directory)
+        if info.st_uid != os.geteuid() or stat.S_IMODE(info.st_mode) != 0o700 or _mac_acl([directory]):
+            raise InstallError(f'{directory}: expected a private mode 0700 directory owned by the build account')
+    parent = mount.parent
+    if os.path.lexists(mount):
+        _real_directory(mount)
+        if any(mount.iterdir()) or mount.stat().st_dev != parent.stat().st_dev:
+            raise InstallError('signed iOS requires an absent or empty, unmounted mountpoint')
+        parent = mount
+    for directory in (output, state, parent):
+        _protect_parent(directory, verify_windows_acl=False)
+    if len({_signed_ios_volume(directory) for directory in (output, state, parent)}) != 1:
+        raise InstallError('signed iOS output, state and mount must share an external APFS volume')
+
+
+def _signed_ios_inputs(args, selection: dict) -> tuple[bytes, bytes, bytes, dict]:
+    data = local_p4.read_independent_scope(args.local_scope, transfer=args.bundle,
+                                           managed_root=args.managed_root, installer_uid=os.geteuid())
+    if local_p4.sha256(data) != args.apple_scope_sha256:
+        raise InstallError('signed iOS scope differs from the independent SHA-256 pin')
+    scope = local_p4.parse_scope(data)
+    if scope['scope'] != local_p4.IOS_SCOPE:
+        raise InstallError('signed iOS requires the hardened native ios-arm64 local scope')
+    signer = _read(args.signer_trust, 64 * 1024)
+    release = _read(args.release_trust, 32 * 1024)
+    local_p4.validate_scope_binding(scope, selection, signer, release)
+    return data, signer, release, scope
+
+
+def _signed_ios_overlay(args, stage: Path, selection: dict, installed: dict, sdk_index: str) -> bytes:
+    import signed_ios_overlay
+
+    audit = signed_ios_overlay.apply(stage, args.apple_overlay, args.apple_overlay_sha256, selection)
+    tokens = set(signed_ios_overlay.IDENTITY_FILES)
+    if not tokens <= audit['files'].keys():
+        raise InstallError('signed iOS overlay is missing a required identity binding')
+    for name, change in audit['files'].items():
+        original = installed[name]
+        path = stage / name
+        if (original.kind != 'F' or original.sha256 != change['old_sha256']
+            or not stat.S_ISREG(path.lstat().st_mode)):
+            raise InstallError(f'signed iOS overlay base differs at {name}')
+        data = path.read_bytes()
+        if local_p4.sha256(data) != change['new_sha256']:
+            raise InstallError(f'signed iOS overlay result differs at {name}')
+        if name in tokens:
+            token = signed_ios_overlay.IDENTITY_TOKEN
+            if data.count(token) != 1:
+                raise InstallError(f'expected exactly one signed iOS identity binding at {name}')
+            data = data.replace(token, args.apple_signing_identity.encode('ascii'))
+            path.write_bytes(data)
+        installed[name] = member_tools.Member('F', len(data), local_p4.sha256(data), original.executable)
+    return catalog_tools.canonical_json({
+        'schema_version': 1, 'layout': SIGNED_IOS_LAYOUT, 'toolchain_id': selection['toolchain_id'],
+        'scope': local_p4.IOS_SCOPE, 'scope_sha256': args.apple_scope_sha256,
+        'selection_sha256': local_p4.sha256(catalog_tools.canonical_json(selection)),
+        'catalog_sha256': selection['catalog_sha256'], 'sdk_members_sha256': sdk_index,
+        'overlay_sha256': args.apple_overlay_sha256, 'overlay': audit, 'state': str(args.apple_state),
+        'signing_identity': args.apple_signing_identity, 'build_uid': os.geteuid(),
+    })
+
+
+def _publish_signed_ios(args, stage: Path, selection: dict, expected: dict) -> Path:
+    import signed_ios_launcher
+
+    # Derive the inventory from verified inputs. A second scan must never bless an extra or changed file.
+    data = ''.join(f'{"X" if member.executable else member.kind}\t{member.size}\t{member.sha256}\t{name}\n'
+                   for name, member in sorted(expected.items())).encode()
+    _write(stage, MANIFEST, data)
+    directories = []
+    try:
+        device = stage.lstat().st_dev
+        for name, path, directory in _fixed_paths(stage, mutable=()):
+            info = path.lstat()
+            if info.st_dev != device or info.st_uid != os.geteuid():
+                raise InstallError(f'foreign signed iOS stage member at {path}')
+            if directory:
+                directories.append(path)
+                path.chmod(0o555)
+            elif stat.S_ISREG(info.st_mode) and info.st_nlink == 1:
+                path.chmod(0o555 if info.st_mode & 0o111 else 0o444)
+            elif not stat.S_ISLNK(info.st_mode):
+                raise InstallError(f'unsafe signed iOS stage member at {path}')
+        if (_read(stage / MANIFEST, len(data)) != data
+            or _manifest(stage, set(expected), mutable=()) != data):
+            raise InstallError('signed iOS installation differs from the authenticated member inventory')
+        _signed_ios_paths(args)
+        return signed_ios_launcher.publish(stage, identity=args.apple_signing_identity, mount=args.apple_mount,
+                                           toolchain_id=selection['toolchain_id'], output=args.managed_root)
+    finally:
+        # The publisher restores the staged tree after packaging. Make it removable by this account.
+        for path in directories:
+            path.chmod(0o700)
+
+
 def install(args) -> Path:
-    apple = getattr(args, 'apple_build_uid', None) is not None
+    signed = _signed_ios_mode(args)
+    apple = signed or getattr(args, 'apple_build_uid', None) is not None
     volumes = None
-    if apple:
+    if signed:
+        _signed_ios_paths(args)
+        root = args.managed_root
+        selection = _selection(args.selection)
+    elif apple:
         local_p4.require_host(args.host)
         if os.geteuid() != 0:
             raise InstallError('the Apple installation requires a root installer to enroll the build account')
@@ -1155,7 +1315,8 @@ def install(args) -> Path:
     else:
         root = _long_path(args.managed_root)
         selection = _selection(args.selection)
-    local_inputs = _local_inputs(args, selection, volumes=volumes)
+    local_inputs = (_signed_ios_inputs(args, selection) if signed else
+                    _local_inputs(args, selection, volumes=volumes))
     if not apple:
         if not args.fixture and args.cache_writer is None:
             raise InstallError('provide a distinct cache-writer group ID (POSIX) or SID (Windows)')
@@ -1167,7 +1328,7 @@ def install(args) -> Path:
         raise InstallError('stop all readers of the installation before requesting atomic repair')
     if not apple:
         _protect_parent(root, verify_windows_acl=not args.fixture)
-    identity = root / selection['toolchain_id'][7:]
+    identity = root if signed else root / selection['toolchain_id'][7:]
     if volumes is not None:
         try:
             identity.mkdir()
@@ -1178,7 +1339,10 @@ def install(args) -> Path:
         identity.mkdir(exist_ok=True)
     _protect_parent(identity, verify_windows_acl=not args.fixture)
     destination = identity / args.host
-    if apple:
+    if signed:
+        authority = {'schema_version': 1, 'layout': SIGNED_IOS_LAYOUT, 'build_uid': os.geteuid()}
+        gradle_state = None
+    elif apple:
         authority = _apple_runtime_access(args, identity)
         gradle_state = None
     else:
@@ -1188,7 +1352,8 @@ def install(args) -> Path:
     mutable = APPLE_MUTABLE if apple else MUTABLE
     store = Store(args.bundle, args.base_url, selection, offline=args.offline, loopback=args.fixture,
                   untrusted_transfer=apple)
-    lock_file = identity / f'.{args.host}.install.lock'
+    label = 'signed-ios' if signed else args.host
+    lock_file = identity / f'.{label}.install.lock'
     try:
         fd = os.open(lock_file, os.O_CREAT | os.O_EXCL | os.O_RDWR, 0o600)
     except FileExistsError:
@@ -1209,14 +1374,16 @@ def install(args) -> Path:
     with _destination_lock(lock_file):
         if volumes is not None and os.path.lexists(destination):
             volumes.require_path(destination, directory=True)
-        for abandoned in identity.glob(f'.{args.host}.stage-*'):
+        if signed and any(os.path.lexists(root / name) for name in ('signed-ios.dmg', 'signed-ios-receipt.json')):
+            raise InstallError('signed iOS output already exists, use a fresh deployment directory')
+        for abandoned in (() if signed else identity.glob(f'.{args.host}.stage-*')):
             _real_directory(abandoned)
             if volumes is not None:
                 volumes.require_path(abandoned, directory=True)
                 _protect_parent(abandoned, verify_windows_acl=False)
                 _check_apple_cleanup_tree(abandoned, volumes)
             shutil.rmtree(abandoned)
-        with tempfile.TemporaryDirectory(prefix=f'.{args.host}.stage-', dir=identity) as temp:
+        with tempfile.TemporaryDirectory(prefix=f'.{label}.stage-', dir=identity) as temp:
             private = Path(temp)
             if volumes is not None:
                 volumes.require_path(private, directory=True)
@@ -1292,13 +1459,19 @@ def install(args) -> Path:
                     kind = 'F'
                 if (kind, int(size), digest) != (expected_kind, expected.size, expected.sha256):
                     raise InstallError(f'extracted bytes changed at {name}')
+            expected = installed if signed else None
+            if signed:
+                record = _signed_ios_overlay(args, stage, selection, installed, sdk_index[0])
+                _write(stage, SIGNED_IOS_RECORD, record, expected=expected)
             _install_overlay(stage, selection, args.host, catalog_bytes, signature, signer, delegation, lock, indices,
-                             apple=apple)
+                             apple=apple, signed_state=args.apple_state if signed else None, expected=expected)
             _configure_gradle_state(stage, gradle_state)
-            _write(stage, CACHE_AUTHORITY, authority_bytes)
+            _write(stage, CACHE_AUTHORITY, authority_bytes, expected=expected)
             if local_inputs is not None:
-                _write(stage, local_p4.SCOPE_PATH, scope_bytes)
-                _write(stage, local_p4.RECORD_PATH, local_record)
+                _write(stage, local_p4.SCOPE_PATH, scope_bytes, expected=expected)
+                _write(stage, local_p4.RECORD_PATH, local_record, expected=expected)
+            if signed:
+                return _publish_signed_ios(args, stage, selection, installed)
             names = set(installed) | set(_inventory(stage, mutable=mutable, volumes=volumes))
             data = _manifest(stage, names, mutable=mutable, volumes=volumes)
             _write(stage, MANIFEST, data)
@@ -1362,7 +1535,15 @@ def main():
     parser.add_argument('--host', choices=sdk_lock.HOSTS, required=True)
     parser.add_argument('--cache-writer', help='existing POSIX group ID or Windows SID')
     parser.add_argument('--cache-writer-uid', type=int, help='existing distinct POSIX cache-writer account')
-    parser.add_argument('--apple-build-uid', type=int, help='existing non-root build account for the Apple local scope')
+    apple = parser.add_mutually_exclusive_group()
+    apple.add_argument('--apple-build-uid', type=int, help='existing non-root build account for the Apple local scope')
+    apple.add_argument('--apple-signed-ios', action='store_true', help='sign and mount an offline iOS deployment')
+    parser.add_argument('--apple-signing-identity', help='Developer ID Application certificate SHA-1')
+    parser.add_argument('--apple-overlay', type=Path, help='reviewed CLI and Flutter source overlay')
+    parser.add_argument('--apple-overlay-sha256', help='independent SHA-256 of the reviewed overlay')
+    parser.add_argument('--apple-scope-sha256', help='independent SHA-256 of the authorized local scope')
+    parser.add_argument('--apple-state', type=Path, help='private runtime state directory outside the mount')
+    parser.add_argument('--apple-mount', type=Path, help='absolute mountpoint for the read-only signed image')
     parser.add_argument('--gradle-state-root', type=Path, help='protected root for the caller-owned per-identity Gradle state')
     parser.add_argument('--gradle-user', help='trusted Gradle caller UID (POSIX) or SID (Windows)')
     parser.add_argument('--offline', action='store_true')
