@@ -1904,7 +1904,8 @@ class Lifecycle:
         external = getattr(self.apple, 'external_signing', None)
         try:
             patch_args = ('patch', self.platform, '--release-version', VERSION, '--track', 'stable', '--variant',
-                          variant, '--publication-work-dir', str(work), '--dart-define=P4_CONTENT=' + content)
+                          variant, '--publication-work-dir', str(work), '--allow-build-flag-diffs',
+                          '--dart-define=P4_CONTENT=' + content)
             if self.apple:
                 key = secrets.token_bytes(32)
                 key_id = self.apple.artifact_key_ids[variant]
