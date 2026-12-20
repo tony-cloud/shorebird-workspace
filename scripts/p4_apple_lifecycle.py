@@ -493,6 +493,22 @@ class KeyListener(ThreadingHTTPServer):
         require(not self.thread.is_alive(), 'Publisher TLS listener did not stop')
 
 
+LAUNCH_FAILURES = {
+    'engine-init': (b'failed to initialize flutter engine', b'failed to load aot data from'),
+    'engine-run': (b'failed to run an initialized engine', b'could not launch engine with configuration'),
+    'interpreter-refusal': (b'could not begin bundled interpreter selection',
+                            b'could not map bundled interpreter replacement base',
+                            b'shorebird interpreter installation rejected', b'shorebird integrity check failed',
+                            b'incomplete bundled replacement base configuration', b'bundled replacement base hash mismatch',
+                            b'selected interpreter update does not match the bundled profile'),
+    'isolate-startup': (b'could not create root isolate', b'could not prepare isolate',
+                        b'could not run the run main dart entrypoint', b'could not invoke the main entrypoint'),
+    'dart-exception': (b'unhandled exception:',),
+    'flutter-channel': (b'failed to send message to flutter engine on channel',
+                        b'no implementation found for method', b'unable to establish connection on channel'),
+}
+
+
 class DaliMaster:
     def __init__(self, run):
         self.run = run
@@ -875,23 +891,52 @@ class DaliMaster:
 
     def read_observation(self, started, wait):
         nonce, pid = started
+        last_log = b''
+        empty_nonce_failure = False
+        timeout = 'DaliMaster observation timed out'
+
+        def diagnose(reason):
+            if not getattr(self.run.args, 'build_diagnostics', False):
+                return
+            # Reuse the bounded observation sample. A guest read would issue another remote command.
+            text = last_log.lower()
+            categories = [label for label, markers in LAUNCH_FAILURES.items()
+                          if any(marker in text for marker in markers)]
+            if empty_nonce_failure:
+                categories.append('p4-empty-nonce')
+            try:
+                self.run.event('macos-launch-failure', categories=[reason, *categories])
+            except OSError:
+                pass  # Preserve the launch failure if the event log cannot be written.
 
         def observed():
+            nonlocal last_log, empty_nonce_failure
             raw = self.read_launch_log()
             require(len(raw) <= 4 * 1024 * 1024, 'App observation log exceeds its capture limit')
+            last_log = raw
             for row in reversed(raw.splitlines()):
                 if b'P4_DALIMASTER {' not in row:
                     continue
                 event = json.loads(row.split(b'P4_DALIMASTER ', 1)[1])
+                if event.get('nonce') == '' and event.get('failed') is True:
+                    empty_nonce_failure = True
                 if event.get('nonce') == nonce:
                     require('failed' not in event, 'DaliMaster observation or native FFI probe failed')
                     return event, raw.decode('utf-8', 'replace')
-            require(self.owns_process(pid),
-                    'Signed DaliMaster process exited before its observation')
+            if not self.owns_process(pid):
+                diagnose('early-exit')
+                raise AppleError('Signed DaliMaster process exited before its observation')
             return None
 
-        result = wait(observed, self.run.args.observation_timeout, 'DaliMaster observation timed out')
-        require(self.owns_process(pid), 'Signed DaliMaster exited after emitting its observation')
+        try:
+            result = wait(observed, self.run.args.observation_timeout, timeout)
+        except Exception as error:
+            if error.args == (timeout,):
+                diagnose('timeout')
+            raise
+        if not self.owns_process(pid):
+            diagnose('early-exit')
+            raise AppleError('Signed DaliMaster exited after emitting its observation')
         inode = self.owner()
         require(inode is not None and self.container_inode in (None, inode),
                 'Signed fixture did not establish ownership of its isolated container')

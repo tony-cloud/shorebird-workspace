@@ -197,6 +197,71 @@ class FixturePodfileTests(unittest.TestCase):
             self.assertEqual(marker.read_text(), 'foreign')
 
 
+class LaunchDiagnosticsTests(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.run_state = SimpleNamespace(
+            args=SimpleNamespace(build_diagnostics=True, observation_timeout=1), event=Mock(), stop=Mock(),
+        )
+        self.app = apple.DaliMaster(self.run_state)
+        self.app.launch_log = Path(directory.name) / 'launch.log'
+        self.app.process = Mock(pid=123)
+        self.app.process.poll.return_value = None
+        self.started = ('secret-nonce', 123)
+
+    @staticmethod
+    def wait_once(check, seconds, reason):
+        result = check()
+        if not result:
+            raise harness.LifecycleError(reason)
+        return result
+
+    def test_early_exit_emits_only_fixed_categories_and_stop_removes_log(self):
+        log = self.app.launch_log
+        log.write_bytes(
+            b'Failed to initialize Flutter engine: error 7\nFailed to run an initialized engine: error 8\n'
+            b'Shorebird interpreter installation rejected: /private/sentinel\nCould not create root isolate.\n'
+            b'Unhandled Exception: Bearer secret-token\nFailed to send message to Flutter engine on channel secret\n'
+            b'P4_DALIMASTER {"nonce":"","failed":true}\n'
+        )
+        self.app.process.poll.return_value = 1
+        with self.assertRaisesRegex(apple.AppleError, 'exited before'):
+            self.app.read_observation(self.started, self.wait_once)
+        self.run_state.event.assert_called_once_with('macos-launch-failure', categories=[
+            'early-exit', 'engine-init', 'engine-run', 'interpreter-refusal', 'isolate-startup',
+            'dart-exception', 'flutter-channel', 'p4-empty-nonce',
+        ])
+        self.app.stop_app()
+        self.assertFalse(log.exists())
+
+    def test_timeout_does_not_accept_or_disclose_unrelated_observations(self):
+        self.app.launch_log.write_bytes(
+            b'P4_DALIMASTER {"nonce":"sentinel","failed":true}\n'
+            b'P4_DALIMASTER {"nonce":"","failed":false}\n'
+        )
+        with self.assertRaisesRegex(harness.LifecycleError, 'timed out'):
+            self.app.read_observation(self.started, self.wait_once)
+        self.run_state.event.assert_called_once_with('macos-launch-failure', categories=['timeout'])
+
+    def test_empty_nonce_does_not_prove_channel_failure_or_satisfy_observation(self):
+        self.app.launch_log.write_bytes(b'P4_DALIMASTER {"nonce":"","failed":true}\n')
+        with self.assertRaisesRegex(harness.LifecycleError, 'timed out'):
+            self.app.read_observation(self.started, self.wait_once)
+        self.run_state.event.assert_called_once_with('macos-launch-failure', categories=['timeout', 'p4-empty-nonce'])
+
+    def test_disabled_diagnostics_and_matching_probe_failure_emit_nothing(self):
+        self.app.launch_log.write_bytes(b'Unhandled Exception: sentinel\n')
+        self.run_state.args.build_diagnostics = False
+        with self.assertRaisesRegex(harness.LifecycleError, 'timed out'):
+            self.app.read_observation(self.started, self.wait_once)
+        self.run_state.args.build_diagnostics = True
+        self.app.launch_log.write_bytes(b'P4_DALIMASTER {"nonce":"secret-nonce","failed":true}\n')
+        with self.assertRaisesRegex(apple.AppleError, 'probe failed'):
+            self.app.read_observation(self.started, self.wait_once)
+        self.run_state.event.assert_not_called()
+
+
 class AppleLifecycleTests(unittest.TestCase):
     def setUp(self):
         self.now = datetime(2026, 12, 4)
