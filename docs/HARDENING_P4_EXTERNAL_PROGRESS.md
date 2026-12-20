@@ -18,6 +18,10 @@ Protected installation of `65e4c010` passed. The stock CLI staged the AAB and AP
 
 SQLite retry harness `6b901a03` applies only the two script changes from `f98e4c4` to `65e4c010`. The signed tools are unchanged. See `build/p4-android-runtime-fa504dd/retry-provenance.txt`.
 
+The retry staged signed release `1.0.0+1` and finalized generation 1 after independent approval. The installed BASE app crashed in `DispatchPlatformMessage`. Two fresh diagnostic launches each passed all four integrity checks and reported a zero JNI holder. The signed `libapp.so` exports only underscored snapshot symbols.
+
+Flutter `19ec7daecab` uses `SymbolMapping` with origin checks. The standalone macOS fixture passed. Android ARM64 validation covered compilation only. Flutter `40652bbc339` handles a zero JNI holder and cleans up registration. All 19 Robolectric tests passed. CLI `c43ae985` pins this revision. A fresh production build and device retry are pending.
+
 The primary checkout also avoids Python’s `-P` flag, which requires Python 3.11 or later. All 29 lifecycle tests passed on Python 3.13.7. Python 3.10 remains untested.
 
 ## Verified builds from `fa504dd`
