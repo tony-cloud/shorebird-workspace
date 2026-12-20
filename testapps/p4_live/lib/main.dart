@@ -1,5 +1,6 @@
 import 'dart:convert';
-import 'dart:ffi';
+import 'dart:ffi' hide Size;
+import 'dart:ffi' as ffi show Size;
 import 'dart:io';
 import 'dart:isolate';
 
@@ -106,14 +107,14 @@ bool _completeEnrollment(String receipt) {
       : DynamicLibrary.process();
   final buffer = allocator
       .lookupFunction<
-        Pointer<Uint8> Function(Size),
+        Pointer<Uint8> Function(ffi.Size),
         Pointer<Uint8> Function(int)
       >('malloc')(bytes.length);
   if (buffer == nullptr) return false;
   try {
     buffer.asTypedList(bytes.length).setAll(0, bytes);
     return _updater().lookupFunction<
-      Bool Function(Pointer<Uint8>, Size),
+      Bool Function(Pointer<Uint8>, ffi.Size),
       bool Function(Pointer<Uint8>, int)
     >('shorebird_complete_installation_enrollment_v3')(buffer, bytes.length);
   } finally {

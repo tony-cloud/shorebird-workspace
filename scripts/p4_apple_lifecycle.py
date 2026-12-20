@@ -174,6 +174,28 @@ def replace_once(text, old, new):
     return text.replace(old, new, 1)
 
 
+def exclude_fixture_web_ble(project):
+    """The macOS fixture uses the pinned Pigeon backend for Bluetooth."""
+    path = project / 'packages/universal_ble/lib/src/universal_ble.dart'
+    require(path.is_file() and path.resolve() == project.resolve() / path.relative_to(project),
+            'Expected the pinned universal_ble source inside the fixture')
+    # The signed compiler rejects the external JS _NativeBluetooth|getAvailability
+    # even though the browser branch is unreachable on macOS.
+    source = replace_once(path.read_bytes().decode('utf-8'),
+                          "import 'package:universal_ble/src/universal_ble_web/universal_ble_web.dart';\n", '')
+    source = replace_once(source, '    if (kIsWeb) return UniversalBleWeb.instance;\n', '')
+    native_selector = (
+        '  static UniversalBlePlatform _defaultPlatform() {\n'
+        '    if (defaultTargetPlatform == TargetPlatform.linux) {\n'
+        '      return UniversalBleLinux.instance;\n'
+        '    }\n'
+        '    return UniversalBlePigeonChannel.instance;\n'
+        '  }\n'
+    )
+    require(source.count(native_selector) == 1, 'Pinned universal_ble native backend selection changed')
+    path.write_bytes(source.encode('utf-8'))
+
+
 def bind_fixture_podhelper(source):
     require_prefix = "require File.expand_path(File.join('packages', 'flutter_tools', 'bin', 'podhelper'), "
     original = require_prefix + 'flutter_root)\n'
@@ -609,6 +631,7 @@ class DaliMaster:
         self._archive_source(self.source, project)
         for relative, _revision in self.gitlinks:
             self._archive_source(self.source / relative, project / relative)
+        exclude_fixture_web_ble(project)
         # Preserve the app entry point and wrap the existing root after normal
         # startup. Both published variants use the exact same Dart source tree.
         app_main = project / 'lib/app_main.dart'

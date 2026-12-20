@@ -19,6 +19,50 @@ import p4_dalimaster_guest as guest
 import p4_lifecycle as harness
 
 
+class FixtureBleTests(unittest.TestCase):
+    web_import = "import 'package:universal_ble/src/universal_ble_web/universal_ble_web.dart';\n"
+    web_branch = '    if (kIsWeb) return UniversalBleWeb.instance;\n'
+    header = "import 'dart:async';\nclass UniversalBle {\n  static UniversalBlePlatform _defaultPlatform() {\n"
+    native = (
+        '    if (defaultTargetPlatform == TargetPlatform.linux) {\n'
+        '      return UniversalBleLinux.instance;\n'
+        '    }\n'
+        '    return UniversalBlePigeonChannel.instance;\n'
+        '  }\n}\n'
+    )
+    source = web_import + header + web_branch + native
+
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.project = Path(directory.name)
+        self.path = self.project / 'packages/universal_ble/lib/src/universal_ble.dart'
+        self.path.parent.mkdir(parents=True)
+
+    def test_preserves_native_selection(self):
+        self.path.write_text(self.source)
+        apple.exclude_fixture_web_ble(self.project)
+        self.assertEqual(self.path.read_text(), self.header + self.native)
+
+    def test_rejects_drift_before_writing(self):
+        for anchor in (self.web_import, self.web_branch, 'UniversalBlePigeonChannel.instance'):
+            for replacement in ('', anchor * 2):
+                source = self.source.replace(anchor, replacement)
+                with self.subTest(anchor=anchor, replacement=replacement):
+                    self.path.write_text(source)
+                    with self.assertRaises(apple.AppleError):
+                        apple.exclude_fixture_web_ble(self.project)
+                    self.assertEqual(self.path.read_text(), source)
+
+    def test_rejects_redirected_source(self):
+        original = self.project / 'original.dart'
+        original.write_text(self.source)
+        self.path.symlink_to(original)
+        with self.assertRaises(apple.AppleError):
+            apple.exclude_fixture_web_ble(self.project)
+        self.assertEqual(original.read_text(), self.source)
+
+
 class FixtureXcodeTests(unittest.TestCase):
     upload_id = '4935459555978542117E0892'
     title = 'FlutterFire: "flutterfire upload-crashlytics-symbols"'
