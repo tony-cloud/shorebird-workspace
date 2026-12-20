@@ -231,6 +231,104 @@ class LifecycleTests(unittest.TestCase):
         run.cli_env = {**run.env, 'SHOREBIRD_TOKEN': 'sb_api_sentinel', 'PYTHONDONTWRITEBYTECODE': '1'}
         return run
 
+    def test_android_update_failure_records_only_static_categories(self):
+        with tempfile.TemporaryDirectory() as root:
+            run = self.diagnostic_run(root, '--build-diagnostics')
+            run.proxy = SimpleNamespace(current=live.DeviceTraffic(
+                attempts=['authority'], operations=[('authority', 200)]))
+            host = object.__new__(live.Android)
+            host.run, host.data_marker = run, None
+            event = {'nonce': 'private-nonce', 'content': 'base', 'running': 0, 'next': 0,
+                     'result': -1, 'provider': None, 'selection': None, 'data_marker': 'a' * 32}
+            host.command = Mock(return_value=(
+                b'Authorization: Bearer private-token\nhttps://private.invalid/private-path\n'
+                b'Updater initialization refused (private-code)\n'
+                b'I flutter : P4_UPDATE update-scope\n'
+                b'I flutter : P4_UPDATE private-token\n'
+                b'P4_LIVE ' + json.dumps(event).encode()))
+            report = run.work / 'android-diagnostics.json'
+            with self.assertRaisesRegex(live.LifecycleError, 'missing check'), run.stage('installed'):
+                observed = host.report(('private-nonce', '12345'), 'installed')
+                self.assertEqual(observed['result'], -1)
+                self.assertFalse(report.exists())
+                raise live.LifecycleError('missing check')
+            host.command.assert_called_once_with('read-app-observation', 'logcat', '-d', '--pid', '12345',
+                                                 capture=True, check=False)
+            self.assertEqual(report.stat().st_mode & 0o777, 0o600)
+            self.assertEqual(json.loads(report.read_bytes()), {
+                'categories': ['authority-ok-no-check', 'update-failed', 'update-scope', 'updater-initialization-refused']})
+            for text in (run.log.read_text(), json.dumps(run.receipt)):
+                for value in ('private-token', 'private.invalid', 'private-code', 'authority-ok-no-check'):
+                    self.assertNotIn(value, text)
+
+    def test_android_update_diagnostics_reject_untrusted_labels(self):
+        self.assertEqual(live.android_findings(
+            b'P4_UPDATE update-trust-unverified https://private.invalid/path\n'
+            b'P4_UPDATE update-lock-unsupported: /private/lock\n'
+            b'P4_UPDATE update-scope\xff\nP4_UPDATE /private/path\n'
+            b'P4_UPDATE update-journal-clock: private-token\nP4_UPDATE update-unknown-extra'), set())
+        for label in live.ANDROID_UPDATE_FAILURES:
+            self.assertEqual(live.android_findings(b'I flutter : P4_UPDATE ' + label.encode()), {label})
+
+    def test_android_update_diagnostics_require_opt_in(self):
+        for flags, expected in (([], 'false'), (['--build-diagnostics'], 'true')):
+            with tempfile.TemporaryDirectory() as root:
+                run = self.diagnostic_run(root, *flags)
+                run.tls = {'update-ca.pem': Path(__file__)}
+                run.origin = 'https://private.invalid'
+                run.account_session = 'private-token'
+                config = run.work / 'account_config.dart'
+                run.write_account_config(config)
+                self.assertIn(f'const androidUpdateDiagnostics = {expected};', config.read_text())
+
+    def test_android_diagnostics_ignore_unmatched_text_and_limit_tail(self):
+        self.assertEqual(live.android_findings(
+            b'Installed authority expired' + b'x' * live.BUILD_TAIL_BYTES +
+            b'\nAuthorization: Bearer sentinel\nPatch check response: private\n'
+            b'private.dart:34:2: Error: Undefined name'), set())
+        self.assertEqual(live.android_findings(
+            b'Missing installed authority: sentinel\nError checking for update: secret\n'
+            b'Error completing installation enrollment: credential\ndlopen failed: /private/lib.so\n' * 100),
+            {'authority-error', 'check-error', 'provisioning-error', 'loader-error'})
+
+    def test_android_missing_pid_preserves_failure_and_never_reads_unscoped_logs(self):
+        for failure in (b'', live.LifecycleError('app-process-id exited 1')):
+            for enabled in (True, False):
+                with self.subTest(failure=failure, enabled=enabled), tempfile.TemporaryDirectory() as root:
+                    run = self.diagnostic_run(root)
+                    run.args.build_diagnostics = enabled
+                    host = object.__new__(live.Android)
+                    host.run = run
+                    host.command = Mock(side_effect=[b'', b'Status: ok', failure])
+                    message = str(failure) if failure else 'did not stay up'
+                    with self.assertRaisesRegex(live.LifecycleError, message), run.stage('installed'):
+                        host.start('update')
+                    self.assertEqual(host.command.call_count, 3)
+                    report = run.work / 'android-diagnostics.json'
+                    self.assertEqual(report.exists(), enabled)
+                    if enabled:
+                        self.assertEqual(json.loads(report.read_bytes()), {'categories': ['app-pid-unavailable']})
+
+    def test_android_expected_refusal_does_not_pollute_later_failure(self):
+        with tempfile.TemporaryDirectory() as root:
+            run = self.diagnostic_run(root, '--build-diagnostics')
+            run.proxy = SimpleNamespace(current=live.DeviceTraffic(
+                attempts=['authority', 'check', 'challenge'],
+                operations=[('authority', 200), ('check', 403), ('challenge', 401)]))
+            host = object.__new__(live.Android)
+            host.run = run
+            host.command = Mock(return_value=b'Error checking for update: secret\n'
+                                             b'P4_LIVE {"nonce":"other","failed":true}\n'
+                                             b'P4_LIVE {"nonce":"current","failed":true}')
+            report = run.work / 'android-diagnostics.json'
+            with run.stage('expected-refusal'):
+                run.android_failures.add('update-failed')
+            self.assertFalse(report.exists())
+            with self.assertRaisesRegex(live.LifecycleError, 'public API failed'), run.stage('installed'):
+                host.report(('current', '12345'), 'installed')
+            self.assertEqual(json.loads(report.read_bytes()), {
+                'categories': ['check-error', 'check-http-error', 'fixture-api-failed', 'provisioning-http-error']})
+
     def test_failed_cli_build_classifies_both_tails_without_recording_output(self):
         with tempfile.TemporaryDirectory() as root:
             run = self.diagnostic_run(root, '--build-diagnostics')

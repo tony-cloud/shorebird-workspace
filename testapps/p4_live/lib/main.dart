@@ -15,6 +15,7 @@ const _content = String.fromEnvironment('P4_CONTENT', defaultValue: 'base');
 final class _UpdateResult extends Struct {
   @Int32()
   external int status;
+  external Pointer<Uint8> message;
 }
 
 DynamicLibrary _updater() => Platform.isAndroid
@@ -65,6 +66,52 @@ String? _readCString(Pointer<Uint8> result) {
   return null;
 }
 
+// Only fixed categories may leave the isolate. Native errors can contain paths
+// or credentials, and the message belongs to the result until it is freed.
+String _updateFailure(Pointer<Uint8> message) {
+  if (message == nullptr) return 'update-unknown';
+  for (var length = 0; length < 256; length++) {
+    final byte = message[length];
+    if (byte > 127) return 'update-unknown';
+    if (byte != 0) continue;
+    final error = String.fromCharCodes(message.asTypedList(length));
+    return switch (error) {
+      'Network request failed; the server could not be reached.' ||
+      'Invalid control response length' ||
+      'Control response exceeds its limit' => 'update-transport',
+      'invalid_update_service_ca' ||
+      'update_service_ca_expired' => 'update-service-ca',
+      'malformed' => 'update-malformed',
+      'trust_unverified' => 'update-trust-unverified',
+      'trust_expired' || 'Installed authority expired' => 'update-expired',
+      'trust_malformed' || 'trust_development' => 'update-trust-invalid',
+      'signer_role' ||
+      'signer_revoked' ||
+      'signer_outside_window' => 'update-signer',
+      'scope_mismatch' || 'Missing installed scope' => 'update-scope',
+      'authority_conflict' => 'update-authority-conflict',
+      'authority_rollback' => 'update-authority-rollback',
+      'Missing installed authority' ||
+      'Missing installed update authority' => 'update-authority-missing',
+      'lock() not supported' => 'update-lock-unsupported',
+      'Authority clock rollback' ||
+      'Clock advanced during authority persistence' => 'update-journal-clock',
+      'Authority persistence fork' ||
+      'Malformed authority journal' ||
+      'Missing authority record' ||
+      'Malformed authority head' ||
+      'Authority persistence requires verified recovery' ||
+      'Missing or invalid authority journal' ||
+      'Online authority verification required' ||
+      'Authority journal path' ||
+      'Could not serialize bounded authority journal' ||
+      'Authority journal size limit' => 'update-journal',
+      _ => 'update-unknown',
+    };
+  }
+  return 'update-unknown';
+}
+
 int _performUpdate() {
   final dylib = _updater();
   final result = dylib
@@ -73,7 +120,12 @@ int _performUpdate() {
         Pointer<_UpdateResult> Function(Pointer<Char>)
       >('shorebird_update_with_result')(nullptr);
   try {
-    return result == nullptr ? -1 : result.ref.status;
+    if (result == nullptr) return -1;
+    final status = result.ref.status;
+    if (androidUpdateDiagnostics && Platform.isAndroid && status == -1) {
+      debugPrint('P4_UPDATE ${_updateFailure(result.ref.message)}');
+    }
+    return status;
   } finally {
     dylib.lookupFunction<
       Void Function(Pointer<_UpdateResult>),

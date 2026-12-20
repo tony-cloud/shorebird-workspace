@@ -744,6 +744,37 @@ def source_settings(app_id, origin, ca_der, license_type=None, *, interpreter_po
     return settings
 
 
+ANDROID_FAILURES = {
+    'updater-initialization-refused': (b'Updater initialization refused (',),
+    'authority-error': (b'Missing installed authority', b'Missing installed update authority',
+                        b'Installed authority expired', b'Missing or invalid authority journal'),
+    'check-error': (b'Error checking for update:',),
+    'provisioning-error': (b'Error beginning installation enrollment:', b'Error completing installation enrollment:',
+                           b'Provisioning response requires no-store', b'Binding receipt key mismatch',
+                           b'Binding receipt authority changed'),
+    'loader-error': (b'Native loader refused authenticated source', b'Native loader proved image invalid',
+                     b'Could not duplicate native boot source', b'java.lang.UnsatisfiedLinkError', b'dlopen failed:'),
+}
+
+
+ANDROID_UPDATE_FAILURES = frozenset({
+    'update-transport', 'update-service-ca', 'update-malformed', 'update-trust-unverified',
+    'update-expired', 'update-trust-invalid', 'update-signer', 'update-scope',
+    'update-authority-conflict', 'update-authority-rollback', 'update-authority-missing',
+    'update-journal-clock', 'update-journal', 'update-lock-unsupported', 'update-unknown',
+})
+
+
+def android_findings(buf):
+    tail = buf[-BUILD_TAIL_BYTES:]
+    findings = {label for label, markers in ANDROID_FAILURES.items() if any(marker in tail for marker in markers)}
+    for row in tail.splitlines():
+        _, marker, code = row.partition(b'P4_UPDATE ')
+        if marker:
+            findings.update(label for label in ANDROID_UPDATE_FAILURES if code == label.encode('ascii'))
+    return findings
+
+
 class Android:
     def __init__(self, run):
         self.run = run
@@ -855,14 +886,20 @@ class Android:
         require(b'Success' in result.splitlines(), 'Android package installation failed')
 
     def start(self, action):
+        self.run.android_failures.clear()
         self.command('cold-stop-app', 'shell', 'am', 'force-stop', PACKAGE)
         nonce = uuid.uuid4().hex
         out = self.command('cold-start-app', 'shell', 'am', 'start', '-W',
                            '-n', f'{PACKAGE}/.MainActivity', '--es', 'p4_nonce', nonce,
                            '--es', 'p4_action', action, capture=True, timeout=60)
         require(b'Status: ok' in out, 'Android activity did not launch')
-        pid = self.command('app-process-id', 'shell', 'pidof', '-s', PACKAGE, capture=True).strip()
-        require(pid.isdigit(), 'Android fixture process did not stay up')
+        try:
+            pid = self.command('app-process-id', 'shell', 'pidof', '-s', PACKAGE, capture=True).strip()
+            require(pid.isdigit(), 'Android fixture process did not stay up')
+        except LifecycleError:
+            if self.run.args.build_diagnostics:
+                self.run.android_failures.add('app-pid-unavailable')
+            raise
         return nonce, pid.decode('ascii')
 
     def report(self, process, phase, *, ui=False):
@@ -871,10 +908,19 @@ class Android:
         def marker():
             buf = self.command('read-app-observation', 'logcat', '-d', '--pid', pid,
                                capture=True, check=False)
+            if self.run.args.build_diagnostics:
+                self.run.android_failures.update(android_findings(buf))
             for row in reversed(buf.splitlines()):
                 if b'P4_LIVE {' in row:
                     event = json.loads(row.split(b'P4_LIVE ', 1)[1])
                     if event.get('nonce') == nonce:
+                        if self.run.args.build_diagnostics:
+                            if 'failed' in event:
+                                self.run.android_failures.add('fixture-api-failed')
+                            elif event.get('result') is False:
+                                self.run.android_failures.add('enrollment-failed')
+                            elif event.get('result') in (-1, 2, 3):
+                                self.run.android_failures.add('update-failed')
                         require('failed' not in event, 'Flutter fixture public API failed')
                         event['integrity'] = parse_integrity(buf.decode('utf-8', 'replace'))
                         return event
@@ -1054,13 +1100,17 @@ def observe_build(child, timeout, work, operation):
         if child.returncode != 0:
             report = {'operation': operation, 'exit_code': child.returncode,
                       **{name: build_findings(tail) for name, tail in tails.items()}}
-            try:
-                fd = os.open(work / 'build-diagnostics.json', os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-                with os.fdopen(fd, 'wb') as output:
-                    output.write(wire.canonical_json(report) + b'\n')
-            except OSError:
-                # Diagnostics must not replace the original failure or overwrite an existing file.
-                pass
+            write_diagnostics(work / 'build-diagnostics.json', report)
+
+
+def write_diagnostics(path, report):
+    try:
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, 'wb') as output:
+            output.write(wire.canonical_json(report) + b'\n')
+    except OSError:
+        # Diagnostics must not replace the original failure or overwrite an existing file.
+        pass
 
 
 class Lifecycle:
@@ -1109,6 +1159,7 @@ class Lifecycle:
         self.processes = []
         self.private_inputs = []
         self.proxy = self.proxy_thread = self.android = self.server = None
+        self.android_failures = set()
         self.apple = self.host = None
         self.apple_cache = None
         self.platform = apple.PLATFORM if args.runtime == 'interpreter' else 'android'
@@ -1177,6 +1228,7 @@ class Lifecycle:
     @contextmanager
     def stage(self, name, evidence=None):
         self.phase = name
+        self.android_failures.clear()
         if evidence is None:
             evidence = 'installed-macos-dalimaster' if self.apple else 'installed-android'
         row = {'name': name, 'evidence_class': evidence, 'status': 'running'}
@@ -1186,11 +1238,26 @@ class Lifecycle:
             yield row
         except BaseException:
             row['status'] = 'failed'
+            if self.args.build_diagnostics and self.android_failures:
+                self.write_android_diagnostics()
             raise
         else:
             row['status'] = 'passed'
         finally:
             self.event('stage-finish', phase=name, status=row['status'])
+
+    def write_android_diagnostics(self):
+        categories = self.android_failures.copy()
+        if self.proxy:
+            traffic = self.proxy.current
+            # A successful HTTP response alone cannot prove a verification failure.
+            if 200 in traffic.statuses('authority') and 'check' not in traffic.attempts:
+                categories.add('authority-ok-no-check')
+            for operation, category in (('authority', 'authority-http-error'), ('check', 'check-http-error'),
+                                        ('challenge', 'provisioning-http-error'), ('redeem', 'provisioning-http-error')):
+                if any(status >= 400 for status in traffic.statuses(operation)):
+                    categories.add(category)
+        write_diagnostics(self.work / 'android-diagnostics.json', {'categories': sorted(categories)})
 
     def preflight_issuer_python(self):
         # Python 3.10 lacks -P. Exclude the working directory added by -c.
@@ -1601,6 +1668,7 @@ class Lifecycle:
     def write_account_config(self, path):
         self.private_inputs.append(path)
         write_private(path, (
+            f'const androidUpdateDiagnostics = {json.dumps(self.platform == "android" and self.args.build_diagnostics)};\n'
             f'const accountCa = {json.dumps(b64(self.tls["update-ca.pem"].read_bytes()))};\n'
             f'const accountUrl = {json.dumps(self.origin + BIND)};\n'
             f'const accountSession = {json.dumps(self.account_session)};\n'
@@ -2513,7 +2581,8 @@ def parser():
     result.add_argument('--build-timeout', type=int, default=1800)
     result.add_argument('--build-diagnostics', action='store_true',
                         help='write private failure categories and compiler locations to WORK_DIR/build-diagnostics.json '
-                             'when a stock CLI release or patch build fails')
+                             'when a stock CLI release or patch build fails, and installed Android failure '
+                             'categories to WORK_DIR/android-diagnostics.json')
     result.add_argument('--observation-timeout', type=int, default=60)
     result.add_argument('--offline-window', type=int, default=75)
     return result
