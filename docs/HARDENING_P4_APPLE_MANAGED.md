@@ -296,7 +296,7 @@ The installer verifies private copies of the transfer archives and publishes the
 
 For the interpreter lifecycle, use the same protected selection, signer policy and local scope. The lifecycle authenticates the disposable signing store's release root and trust bundle against those protected inputs before using either. The build account keeps its private signing store under the existing caller-owned policy.
 
-Run Flutter and Shorebird as the enrolled build account. Its writable directory is `flutter/bin/cache/shorebird/state`, owned by that UID with mode `0700`. The installer inventory includes the protected payload and cache authority and skips the contents of the state directory. The commands below verify the installed payload and resolve the canonical tool files offline.
+Run Flutter and Shorebird as the enrolled build account. Its writable directory is `flutter/bin/cache/shorebird/state`, owned by that UID with mode `0700`. The installer inventory skips the contents of `state` and includes the protected payload, cache authority and root-owned `flutter/bin/cache/shorebird/layout` file (mode `0644`). The launcher uses that file’s inventory entry to recognize the protected parent directory. The commands below verify the installed payload and resolve the canonical tool files offline.
 
 ```sh
 "$install/flutter/bin/flutter" --no-version-check precache --macos --offline

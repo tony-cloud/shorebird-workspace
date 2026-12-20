@@ -390,6 +390,52 @@ class LocalP4ScopeTest(unittest.TestCase):
                 self.assertEqual(ninja.call_count, len(snapshots))
                 self.assertEqual(package.call_count, len(snapshots) - 1)
 
+    def install_overlay(self, root, *, apple):
+        selection = dict(self.selection, flutter_version_metadata={
+            'frameworkVersion': '1.0.0', 'frameworkCommitDate': '2026-01-01',
+        })
+        lock = sdk.from_verified_local_catalog(self.catalog, selection['catalog_sha256'],
+                                               selection['dart_sdk_revision'], self.scope_path.read_bytes())
+        installer._install_overlay(root, selection, local.HOST, ac.canonical_json(self.catalog),
+                                   b'signature', b'signer policy', b'release trust', lock, [], apple=apple)
+
+    @unittest.skipUnless(os.name == 'posix', 'Apple overlay requires POSIX modes')
+    def test_apple_overlay_protects_state_parent_in_launcher_inventory(self):
+        root = self.root / 'install'
+        self.install_overlay(root, apple=True)
+        state = root / installer.APPLE_STATE
+        marker = state.parent / 'layout'
+        data = (installer.APPLE_LAYOUT + '\n').encode()
+        self.assertEqual(marker.read_bytes(), data)
+        self.assertEqual(marker.stat().st_mode & 0o7777, 0o644)
+        self.assertEqual(marker.stat().st_uid, os.geteuid())
+        names = set(installer._inventory(root, mutable=installer.APPLE_MUTABLE))
+        expected = installer._manifest(root, names, mutable=installer.APPLE_MUTABLE)
+        installer._write(root, installer.MANIFEST, expected)
+        self.assertIn(f'F\t{len(data)}\t{local.sha256(data)}\tflutter/bin/cache/shorebird/layout',
+                      expected.decode().splitlines())
+        installer._write(state, 'nested/state.json', b'build-user data')
+        self.assertEqual(installer._manifest(root, names, mutable=installer.APPLE_MUTABLE), expected)
+        marker.write_bytes(b'changed')
+        self.assertNotEqual(installer._manifest(root, names, mutable=installer.APPLE_MUTABLE), expected)
+        marker.write_bytes(data)
+        installer._write(state.parent, 'extra', b'unlisted')
+        with self.assertRaisesRegex(installer.InstallError, 'member inventory differs'):
+            installer._manifest(root, names, mutable=installer.APPLE_MUTABLE)
+
+    @unittest.skipUnless(os.name == 'posix', 'Cache mapping requires symlinks')
+    def test_apple_overlay_rejects_cache_collisions_and_android_omits_marker(self):
+        root = self.root / 'collision'
+        cache = (root / installer.APPLE_STATE).parent
+        cache.parent.mkdir(parents=True)
+        cache.symlink_to(self.root, target_is_directory=True)
+        with self.assertRaises(FileExistsError):
+            self.install_overlay(root, apple=True)
+        self.assertFalse((self.root / 'layout').exists())
+        android = self.root / 'android'
+        self.install_overlay(android, apple=False)
+        self.assertFalse((android / installer.APPLE_STATE).with_name('layout').exists())
+
     @unittest.skipUnless(sys.platform == 'darwin', 'Darwin volume and ACL checks')
     def test_apple_inventory_prunes_only_state_and_rejects_modes_owner_and_acl_drift(self):
         root = self.root.resolve() / 'install'

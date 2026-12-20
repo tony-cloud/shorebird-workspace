@@ -538,7 +538,10 @@ def _install_overlay(stage, selection, host, catalog_bytes, signature, signer, d
             _write(stage, path.relative_to(stage).as_posix(), index)
     _write(stage, '.shorebird-install/selection.json', catalog_tools.canonical_json(selection))
     if apple:
-        (stage / APPLE_STATE).mkdir(parents=True, mode=0o700)
+        # The launcher derives protected directories from manifest file rows.
+        (stage / APPLE_STATE).parent.mkdir()
+        _write(stage, 'flutter/bin/cache/shorebird/layout', (APPLE_LAYOUT + '\n').encode())
+        (stage / APPLE_STATE).mkdir(mode=0o700)
         return
     for relative in MUTABLE:
         (stage / relative).mkdir(parents=True)
