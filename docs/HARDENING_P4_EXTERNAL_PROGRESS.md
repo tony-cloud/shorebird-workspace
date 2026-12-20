@@ -8,7 +8,7 @@ Keep all new work, including caches, logs and temporary files, on TonyCL6APFS-ba
 
 Run `sqlive9` completed signing, approval and finalization, then timed out before the owner marker appeared. An isolated guest probe matched the signed app’s UUID and confirmed that `ListBase._compareAny` was unavailable in `dart:collection`. The guest recorded the rejection in `/opt/p4/work/probe9-e207f4/rejection.txt`.
 
-Dart `81a15c98bff` includes direct SDK mixin dependencies. All 13 structural tests and the ordinary annotator check passed. The matching `SBInlineReleaseARM64` PRODUCT full replacement passed with the default `ListMixin.sort` and patch-only `MapMixin.values`. The guest retry is pending.
+Dart `81a15c98bff` includes direct SDK mixin dependencies. All 13 structural tests and the ordinary annotator check passed. The matching `SBInlineReleaseARM64` PRODUCT full replacement passed with the default `ListMixin.sort` and patch-only `MapMixin.values`. Preflight rejected `67aeb01` because Flutter DEPS changed the bootstrap `dart_revision` instead of `dart_sdk_revision`. Flutter `d9e4cccc3d` restores the bootstrap pin and selects the corrected SDK. CLI `189eebe3` pins this Flutter revision. The guest retry is pending.
 
 Run `sqlive8` staged the release with `/Library/P4FA`. After the signing claim, `codesign` failed and no signed app was delivered. The planned follow-up build specified `f98e4c4`, freeze `b660588d35fb838833c955de4f9df096b9f8a03a`.
 
