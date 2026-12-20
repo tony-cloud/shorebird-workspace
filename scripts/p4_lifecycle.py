@@ -48,6 +48,18 @@ TLS_MANIFEST = '2ba26538b3675cca7fa83b71b8cd0b482e96732b94b3865119f894d5648c89d0
 PACKAGE = 'dev.open_shorebird.p4_live'
 ARCH = 'aarch64'
 VERSION = '1.0.0+1'
+ANDROID_PUBSPEC = f'''name: p4_live
+publish_to: none
+version: {VERSION}
+environment:
+  sdk: '>=3.6.0 <4.0.0'
+dependencies:
+  flutter:
+    sdk: flutter
+flutter:
+  assets:
+    - shorebird.yaml
+'''
 CONTROL_MAX = 4 * 1024 * 1024
 TRANSFER_MAX = 2 * 1024 * 1024 * 1024
 CA_YAML = 'update_service_ca_der'
@@ -1472,15 +1484,7 @@ class Lifecycle:
         shutil.copy2(FIXTURE / 'android/MainActivity.kt',
                      self.project / 'android/app/src/main/kotlin/dev/open_shorebird/p4_live/MainActivity.kt')
         self.write_account_config(self.project / 'lib/account_config.dart')
-        write_private(self.project / 'pubspec.yaml', b'''name: p4_live
-publish_to: none
-version: 1.0.0+1
-environment:
-  sdk: '>=3.6.0 <4.0.0'
-dependencies:
-  flutter:
-    sdk: flutter
-''')
+        write_private(self.project / 'pubspec.yaml', ANDROID_PUBSPEC.encode())
         manifest = self.project / 'android/app/src/main/AndroidManifest.xml'
         xml = manifest.read_text()
         marker = '    <application'

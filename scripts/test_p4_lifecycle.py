@@ -18,6 +18,10 @@ import selection_v3 as wire
 
 
 class LifecycleTests(unittest.TestCase):
+    def test_android_pubspec_bundles_shorebird_configuration(self):
+        self.assertIn('\nflutter:\n  assets:\n    - shorebird.yaml\n', live.ANDROID_PUBSPEC)
+        self.assertEqual(live.ANDROID_PUBSPEC.count('shorebird.yaml'), 1)
+
     def test_android_children_use_private_home_and_temp_before_sdk_startup(self):
         with tempfile.TemporaryDirectory(prefix="p4 user's work ") as root:
             work = live.fresh_dir(Path(root))
