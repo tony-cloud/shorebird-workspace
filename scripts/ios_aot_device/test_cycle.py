@@ -241,7 +241,7 @@ class ObservationTests(unittest.TestCase):
         self.verify(0)
 
     def test_distinct_patches_require_independent_source_effects(self):
-        for number, pair in ((2, (2, 3)), (3, (1, 4))):
+        for number, pair in ((2, (2, 3)), (3, (1, 4)), (4, (4, 3))):
             self.update(number)
             with self.assertRaisesRegex(p4.LifecycleError, 'Dart'):
                 self.verify(number)
@@ -269,6 +269,75 @@ class ObservationTests(unittest.TestCase):
         self.result['selection']['next_reason'] = 'selected_base'
         with self.assertRaisesRegex(p4.LifecycleError, 'Modified transport'):
             self.verify(0, tamper=True)
+
+    def recovery_fixture(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        run = cycle.Cycle.__new__(cycle.Cycle)
+        run.work = Path(temp.name)
+        (run.work / 'transitions').mkdir()
+        self.update(4, unavailable=True)
+        path = run.work / 'transitions/tamper_boot.json'
+        cycle.write(path, self.result)
+        self.state['launches']['tamper_boot'] = dict(
+            run=self.result['run'], result_sha256=cycle.digest(path), grant_sha256='grant')
+        self.state.update(assignments={'tamper': 'grant'}, current_grant=self.grant,
+                          completed=[phase for phase in cycle.PHASES if phase != 'recovery'])
+        run.state, run.current_grant = self.state, self.grant
+        run.restore, run.rollback, run.summarize = Mock(), Mock(), Mock()
+        return run, path
+
+    def test_recovery_rejects_changed_receipt_quarantine_and_reassignment_before_launch(self):
+        run, path = self.recovery_fixture()
+        run.launch = Mock()
+        self.result['selection']['next_reason'] = 'quarantined'
+        cycle.write(path, self.result)
+        with self.assertRaisesRegex(p4.LifecycleError, 'Observation changed'):
+            run.recovery()
+        self.state['launches']['tamper_boot']['result_sha256'] = cycle.digest(path)
+        with self.assertRaisesRegex(p4.LifecycleError, 'quarantined'):
+            run.recovery()
+        self.result['selection']['next_reason'] = 'content_unavailable'
+        cycle.write(path, self.result)
+        self.state['launches']['tamper_boot']['result_sha256'] = cycle.digest(path)
+        run.current_grant = self.grant[0], 'replaced'
+        with self.assertRaisesRegex(p4.LifecycleError, 'original tamper grant'):
+            run.recovery()
+        run.launch.assert_not_called()
+        run.rollback.assert_not_called()
+
+    def test_recovery_resumes_after_removal_and_refreshes_old_summary(self):
+        run, _ = self.recovery_fixture()
+        events = []
+
+        def launch(label, action, boot, target=None):
+            if label in run.state['launches']:
+                return
+            if label == 'recovery_base' and 'interrupted' not in events:
+                events.append('interrupted')
+                raise InterruptedError
+            events.append((label, action, boot, target))
+            if label == 'recovery_remove':
+                run.current_grant = {}, 'base'
+            run.state['current_grant'] = run.current_grant
+            run.state['launches'][label] = dict(grant_sha256=run.current_grant[1])
+            run.save()
+
+        run.launch = launch
+        run.rollback.side_effect = lambda number: events.append(('rollback', number))
+        with self.assertRaises(InterruptedError):
+            run.run('summary')
+        run.state = p4.json_file(run.work / 'cycle.json')
+        run.current_grant = tuple(run.state['current_grant'])
+        self.assertNotIn('summary', run.state['completed'])
+        run.run('summary')
+        run.run('summary')
+        self.assertEqual(events, [
+            ('recovery_download', 'check', 0, 4), ('recovery_boot', 'probe', 4, None),
+            ('rollback', 4), ('recovery_remove', 'check', 4, 0), 'interrupted',
+            ('rollback', 4), ('recovery_base', 'probe', 0, None)])
+        self.assertEqual(run.state['completed'], list(cycle.PHASES))
+        run.summarize.assert_called_once_with()
 
     def test_invalid_frames_never_become_samples(self):
         self.result.update(action='sample', frames=dict(resumed=False))

@@ -35,8 +35,8 @@ else:
     import direct, lan
 
 MEASURED = ('V0', 'P0', 'P1', 'P2')
-PHASES = ('release', 'install', *MEASURED, 'offline', 'prior', 'base', 'tamper', 'summary')
-OBSERVATIONS = {0: (1, 3), 1: (1, 3), 2: (2, 3), 3: (1, 4)}
+PHASES = ('release', 'install', *MEASURED, 'offline', 'prior', 'base', 'tamper', 'recovery', 'summary')
+OBSERVATIONS = {0: (1, 3), 1: (1, 3), 2: (2, 3), 3: (1, 4), 4: (4, 3)}
 VARIANTS = {1: 'unchanged', 2: 'kernel-tag', 3: 'chip-weight', 4: 'tamper-test'}
 KERNEL = 'return 1; // KERNEL_TAG'
 WEIGHT = 'int get weight => 3;'
@@ -622,8 +622,36 @@ class Cycle(p4.Lifecycle):
         self.start_proxy()
         self.start_server()
 
+    def recovery(self):
+        launches = self.state['launches']
+        path = self.work / 'transitions/tamper_boot.json'
+        record = launches['tamper_boot']
+        with path.open('rb') as stream:
+            data = stream.read(p4.CONTROL_MAX + 1)
+        require(len(data) <= p4.CONTROL_MAX and wire.H(data) == record['result_sha256'],
+                'Observation changed for tamper_boot')
+        receipt = json.loads(data)
+        status = receipt['selection']
+        require(status['next_reason'] == 'content_unavailable',
+                'Recovery requires content_unavailable. A quarantined patch cannot be retried.')
+        assigned = self.state['assignments']['tamper']
+        require(receipt['run'] == record['run'] and receipt['action'] == 'probe'
+                and receipt['running'] == receipt['next'] == 0 and status['patch_number'] == '4'
+                and assigned == record['grant_sha256'] == status['grant_sha256'],
+                'Expected a cold base boot with the original tamper grant')
+        # A completed removal has already replaced the durable grant with BASE.
+        if 'recovery_remove' not in launches:
+            require(self.current_grant[1] == assigned, 'Recovery requires the original tamper grant')
+        self.launch('recovery_download', 'check', 0, 4)
+        self.launch('recovery_boot', 'probe', 4)
+        require(launches['recovery_download']['grant_sha256'] == launches['recovery_boot']['grant_sha256']
+                == assigned, 'Recovery changed the original tamper grant')
+        self.rollback(4)
+        self.launch('recovery_remove', 'check', 4, 0)
+        self.launch('recovery_base', 'probe', 0)
+
     def phase_run(self, phase):
-        if phase in ('release', 'install', 'offline'):
+        if phase in ('release', 'install', 'offline', 'recovery'):
             getattr(self, phase)()
         elif phase in MEASURED:
             number = MEASURED.index(phase)
@@ -662,6 +690,10 @@ class Cycle(p4.Lifecycle):
         for phase in PHASES[:PHASES.index(through) + 1]:
             if phase in self.state['completed']:
                 continue
+            if phase == 'recovery' and 'summary' in self.state['completed']:
+                # Older runs summarized the twelve samples immediately after tamper.
+                self.state['completed'].remove('summary')
+                self.save()
             self.phase = phase
             self.phase_run(phase)
             self.state['completed'].append(phase)
