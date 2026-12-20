@@ -72,33 +72,39 @@ class SignedOverlayTest(unittest.TestCase):
             self.sources[name] = original
             (self.stage / name).write_bytes(original)
             preimages[name] = sha256(original).hexdigest()
-        self.sources[overlay.R2_TARGET] = target = b'unchanged prefix\n' + overlay._R2_OLD_BLOCK
-        result = b'unchanged prefix\n' + overlay._R2_FIXED_BLOCK
-        (self.stage / overlay.R2_TARGET).parent.mkdir(parents=True, exist_ok=True)
-        (self.stage / overlay.R2_TARGET).write_bytes(target)
+        changes = {}
+        for name, (_, _, old, fixed) in overlay._r2_changes().items():
+            self.sources[name] = original = b'unchanged prefix\n' + old
+            current[name] = result = b'unchanged prefix\n' + fixed
+            (self.stage / name).parent.mkdir(parents=True, exist_ok=True)
+            (self.stage / name).write_bytes(original)
+            changes[name] = (sha256(original).hexdigest(), sha256(result).hexdigest(), old, fixed)
         self.pack()
         with self.assertRaisesRegex(overlay.OverlayError, 'codesign requirement'):
             self.apply()
         with patch.object(overlay, '_R2_ARCHIVE', self.pin):
             with self.assertRaisesRegex(overlay.OverlayError, 'unrecognized frozen'):
                 self.apply()
-            with patch.object(overlay, '_R2_PREIMAGES', preimages):
-                with self.assertRaisesRegex(overlay.OverlayError, 'R2 iOS source'):
-                    self.apply()
-                with patch.object(overlay, '_R2_TARGET_BEFORE', sha256(target).hexdigest()):
-                    with self.assertRaisesRegex(overlay.OverlayError, 'R2 iOS result'):
-                        self.apply()
-                    with patch.object(overlay, '_R2_TARGET_AFTER', sha256(result).hexdigest()):
-                        record = self.apply()
-                        expected = overlay.audit(self.archive, self.pin, self.selection, self.catalog, self.identity)
-                        self.assertEqual(record, expected)
+            with patch.object(overlay, '_R2_PREIMAGES', preimages), patch.object(
+                overlay, '_r2_changes', return_value=changes
+            ):
+                for name, (before, after, old, fixed) in list(changes.items()):
+                    for mismatch, error in ((('0' * 64, after, old, fixed), 'R2 iOS source'),
+                                            ((before, '0' * 64, old, fixed), 'R2 iOS result')):
+                        with self.subTest(name=name, error=error), patch.dict(changes, {name: mismatch}):
+                            with self.assertRaisesRegex(overlay.OverlayError, error):
+                                self.apply()
+                record = self.apply()
+                expected = overlay.audit(self.archive, self.pin, self.selection, self.catalog, self.identity)
+                self.assertEqual(record, expected)
         self.assertEqual(record['schema_version'], 3)
         self.assertEqual(record['kind'], 'r2-ios-compatibility')
-        self.assertEqual(record['files'].keys(), {*overlay.IDENTITY_FILES, overlay.R2_TARGET})
-        self.assertEqual((self.stage / overlay.R2_TARGET).read_bytes(), result)
-        self.assertEqual(record['files'][overlay.R2_TARGET], {
-            'old_sha256': sha256(target).hexdigest(), 'new_sha256': sha256(result).hexdigest(),
-        })
+        self.assertEqual(record['files'].keys(), {*overlay.IDENTITY_FILES, overlay.R2_TARGET, overlay.R2_PROVIDER})
+        for name in changes:
+            self.assertEqual((self.stage / name).read_bytes(), current[name])
+            self.assertEqual(record['files'][name], {
+                'old_sha256': sha256(self.sources[name]).hexdigest(), 'new_sha256': sha256(current[name]).hexdigest(),
+            })
         for name in overlay.IDENTITY_FILES:
             expected = current[name].replace(overlay.IDENTITY_TOKEN, self.identity.encode())
             self.assertEqual((self.stage / name).read_bytes(), expected)
@@ -106,16 +112,17 @@ class SignedOverlayTest(unittest.TestCase):
                 'old_sha256': preimages[name], 'new_sha256': sha256(expected).hexdigest(),
             })
 
-    def test_current_archive_never_modifies_flutter_target(self):
-        name = overlay.R2_TARGET
-        self.sources[name] = overlay._R2_OLD_BLOCK
-        path = self.stage / name
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(self.sources[name])
+    def test_current_archive_never_modifies_flutter_targets(self):
+        for name, (_, _, old, _) in overlay._r2_changes().items():
+            self.sources[name] = old
+            path = self.stage / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(old)
         self.pack()
         record = self.apply()
-        self.assertNotIn(name, record['files'])
-        self.assertEqual(path.read_bytes(), self.sources[name])
+        for name in (overlay.R2_TARGET, overlay.R2_PROVIDER):
+            self.assertNotIn(name, record['files'])
+            self.assertEqual((self.stage / name).read_bytes(), self.sources[name])
 
     def test_rejects_unrecognized_or_ambiguous_requirement_arguments(self):
         name = overlay.IDENTITY_FILES[-1]

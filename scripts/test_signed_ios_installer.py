@@ -164,6 +164,31 @@ class SignedIosInstallerTest(unittest.TestCase):
             'signing_identity': self.args.apple_signing_identity,
         }))
 
+    def test_r2_reconciles_both_flutter_corrections_with_installed_inventory(self):
+        files = {}
+        for name in binding.IDENTITY_FILES:
+            files[name] = b'/usr/bin/codesign ' + binding._ARGV[Path(name).suffix][0] + b'\n' + binding.IDENTITY_TOKEN
+        preimages = {name: local.sha256(data) for name, data in files.items()}
+        changes = {}
+        for name, (_, _, old, fixed) in binding._r2_changes().items():
+            files[name] = old
+            changes[name] = (local.sha256(old), local.sha256(fixed), old, fixed)
+        archive, verified, expected = self.bootstrap(files)
+        pin = self.args.apple_bootstrap_sources_sha256
+        with (mock.patch.multiple(binding, _R2_ARCHIVE=pin, _R2_PREIMAGES=preimages),
+              mock.patch.object(binding, '_r2_changes', return_value=changes)):
+            raw = installer._signed_ios_overlay(self.args, self.stage, self.selection, expected, 'a' * 64,
+                                                archive, verified)
+            audit = binding.audit(archive, pin, self.selection, verified, self.args.apple_signing_identity)
+        record = catalog.strict_loads(raw)
+        self.assertEqual(record['overlay'], audit)
+        self.assertEqual(record['overlay_sha256'], local.sha256(catalog.canonical_json(audit)))
+        self.assertEqual(audit['files'].keys(), {*binding.IDENTITY_FILES, binding.R2_TARGET, binding.R2_PROVIDER})
+        for name, (before, after, _, fixed) in changes.items():
+            self.assertEqual(audit['files'][name], {'old_sha256': before, 'new_sha256': after})
+            self.assertEqual(expected[name], members.Member('F', len(fixed), after))
+            self.assertEqual((self.stage / name).read_bytes(), fixed)
+
     def test_rejects_changed_policy_placeholder_or_authenticated_member(self):
         identity = binding.IDENTITY_FILES[0]
         for changes in ({binding.RELEASER: b'changed policy'}, {identity: b'no token'},

@@ -68,7 +68,6 @@ class IdentityAuditTests(unittest.TestCase):
             self.verify()
 
     def test_r2_binding_requires_approved_target_and_rejects_identity_only_downgrade(self):
-        target = self.overlay.R2_TARGET
         with zipfile.ZipFile(self.archive) as archive:
             sources = {name: archive.read(name) for name in archive.namelist()}
         preimages = {}
@@ -76,27 +75,31 @@ class IdentityAuditTests(unittest.TestCase):
             legacy, inline = self.overlay._ARGV[Path(name).suffix]
             sources[name] = sources[name].replace(inline, legacy)
             preimages[name] = p4.wire.H(sources[name])
-        sources[target] = self.overlay._R2_OLD_BLOCK
+        changes = {}
+        for name, (_, _, old, fixed) in self.overlay._r2_changes().items():
+            sources[name] = old
+            changes[name] = (p4.wire.H(old), p4.wire.H(fixed), old, fixed)
         with zipfile.ZipFile(self.archive, 'w') as archive:
             for name, data in sources.items():
                 self.install(name, data)
                 archive.writestr(name, data)
         self.pin = p4.wire.H(self.archive.read_bytes())
         self.catalog['artifacts'][0].update(size=self.archive.stat().st_size, sha256=self.pin)
-        with patch.multiple(self.overlay, _R2_ARCHIVE=self.pin, _R2_PREIMAGES=preimages,
-                            _R2_TARGET_BEFORE=p4.wire.H(sources[target]),
-                            _R2_TARGET_AFTER=p4.wire.H(self.overlay._R2_FIXED_BLOCK)):
+        with (patch.multiple(self.overlay, _R2_ARCHIVE=self.pin, _R2_PREIMAGES=preimages),
+              patch.object(self.overlay, '_r2_changes', return_value=changes)):
             self.audit = self.overlay.apply(self.root, self.archive, self.pin, self.selected,
                                             self.catalog, self.identity)
             self.assertEqual(self.verify(), self.pin)
             with patch.dict(self.audit, schema_version=2, kind='identity-only'), self.assertRaises(p4.LifecycleError):
                 self.verify()
-            with patch.dict(self.audit['files']), self.assertRaises(p4.LifecycleError):
-                del self.audit['files'][target]
-                self.verify()
-            self.install(target, b'altered')
-            with self.assertRaisesRegex(p4.LifecycleError, 'Installed signed iOS source'):
-                self.verify()
+            for target in (self.overlay.R2_TARGET, self.overlay.R2_PROVIDER):
+                with patch.dict(self.audit['files']), self.assertRaises(p4.LifecycleError):
+                    del self.audit['files'][target]
+                    self.verify()
+                self.install(target, b'altered')
+                with self.assertRaisesRegex(p4.LifecycleError, 'Installed signed iOS source'):
+                    self.verify()
+                self.install(target, changes[target][3])
         with self.assertRaises(p4.LifecycleError):
             self.verify()
 

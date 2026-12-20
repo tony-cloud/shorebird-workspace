@@ -14,7 +14,7 @@ bytes linked. This measures code reuse for that change. The check did not
 exercise production admission, protocol 3 publication, delivery or device
 activation, or measure startup and frame times.
 
-### First R2 deployment on the Mac
+### R2 validation on the Mac
 
 The R2 producer passed with Xcode 27's Apple linker and iOS link-time
 optimization disabled. The build used base `a0753868` and frozen workspace
@@ -29,20 +29,21 @@ updater `2746abc8` and Go server `2f259971`.
 | Developer ID signed CLI | `30861bfd786544df99bd6e83eab6ad16eaf13ad8c65b2973e82055370a9cdafa` |
 | Deployment record | `c36d2e6dcc4e71af8f9de6083a47c254ab080f0d19c8b20993d590e2bc00e154` |
 
-The Mac signed the CLI offline. The mounted installation passed verification
-before and after the tamper checks. The verifier rejected all 18 damaged
-variants and a writable copy. Both the signed CLI and Flutter returned their
-versions. Offline iOS precaching and resolution of the linker and patch tool
-also passed.
+Both the initial installation and the six-file retry passed live verification
+before and after the verifier rejected 18 damaged variants and a writable
+copy. The first deployment used offline Developer ID signing. The CLI and
+Flutter returned their versions. Offline iOS precaching passed, and Flutter
+resolved the linker and patch tool.
 
-App signing then failed. Apple's `rsync` ignored `--chmod` when copying
-the iOS framework from the read-only SDK. The copy retained modes `0555`
-and `0444`, so the signer could not write to it.
+App signing failed on the first deployment. Apple's `rsync` ignored `--chmod`
+and retained modes `0555` and `0444` on the copied framework. With the
+six-file binding, Xcode archived the app and exported the IPA. Production
+verification then failed because the provider check passed the certificate
+prefix separately to `codesign` and omitted the XML flag for entitlements.
 
-The run used test trust material outside the deployed service. The hashes
-and results above cover only the first deployment. The corrected installation
-needs its own signed CLI, deployment record and verification results. Protocol
-3 activation and iPad performance measurements remain pending.
+These runs used test trust material outside the deployed service. The
+seven-file installation below needs fresh verification. Publication, iPad
+activation and performance measurements remain pending.
 
 ## Release inputs
 
@@ -97,15 +98,18 @@ bootstrap scripts, the CLI and Flutter Dart mount checks and the CocoaPods
 helper. The standard `identity-only` binding uses schema version 2 and records
 the original and resulting hashes of those five files.
 
-Only the exact R2 bootstrap archive above uses the corrected
-`r2-ios-compatibility` binding (schema version 3). The installer checks all
-five original source hashes and prefixes each `codesign -R` requirement with
-`=`. This passes the same policy inline because macOS treated the unprefixed
-policy as a filename and rejected it. The binding also pins the original and
-resulting hashes of a sixth file,
-`flutter/packages/flutter_tools/lib/src/build_system/targets/ios.dart`.
-The change gives the owner write permission on the build's copy of
-`Flutter.framework` before thinning and signing. The SDK stays read-only.
+Only the pinned R2 bootstrap archive uses the seven-file
+`r2-ios-compatibility` binding (schema version 3). The installer checks the
+five original sources and prefixes each `codesign -R` requirement with `=`
+so macOS reads the policy inline. It pins the original and resulting hashes
+for two additional Flutter files under `flutter/packages/flutter_tools/lib/src/`.
+
+- `build_system/targets/ios.dart` gives the owner write permission on the
+  build's copy of `Flutter.framework` before thinning and signing. The SDK
+  stays read-only.
+- `shorebird/shorebird_apple_provider_admission.dart` requests entitlements
+  with `--xml --entitlements -` and passes `--extract-certificates=$prefix`
+  as one argument to `codesign`.
 
 Supply no separate source archive. The SHA-256 of
 `.shorebird-install/signed-ios.json` identifies the deployment and binds the

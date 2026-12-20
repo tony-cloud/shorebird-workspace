@@ -200,17 +200,30 @@ _R2_FIXED_BLOCK = b"""    final Directory source = environment.fileSystem.direct
 """
 
 
-def _r2_ios_target(source: bytes) -> bytes:
-    if sha256(source).hexdigest() != _R2_TARGET_BEFORE or source.count(_R2_OLD_BLOCK) != 1:
-        raise OverlayError('unrecognized R2 iOS source')
-    result = source.replace(_R2_OLD_BLOCK, _R2_FIXED_BLOCK, 1)
-    if sha256(result).hexdigest() != _R2_TARGET_AFTER:
-        raise OverlayError('unexpected R2 iOS result')
-    return result
+R2_PROVIDER = 'flutter/packages/flutter_tools/lib/src/shorebird/shorebird_apple_provider_admission.dart'
+_R2_PROVIDER_BEFORE = 'd074177446b11a89266dd5628ad2fe6ced9c5f6da4048334dd9464e122c7946a'
+_R2_PROVIDER_AFTER = 'a8fa44a9d6894ecabdcf19c4b1271676941323f22e98b147445f716fdcd3a69a'
+_R2_OLD_CLAIMS = b"""    '--entitlements',
+    '-',
+    '--extract-certificates',
+    prefix,
+"""
+_R2_FIXED_CLAIMS = b"""    '--xml',
+    '--entitlements',
+    '-',
+    '--extract-certificates=$prefix',
+"""
+
+
+def _r2_changes():
+    return {
+        R2_TARGET: (_R2_TARGET_BEFORE, _R2_TARGET_AFTER, _R2_OLD_BLOCK, _R2_FIXED_BLOCK),
+        R2_PROVIDER: (_R2_PROVIDER_BEFORE, _R2_PROVIDER_AFTER, _R2_OLD_CLAIMS, _R2_FIXED_CLAIMS),
+    }
 
 
 def binding_files(source_digest: str) -> tuple[str, ...]:
-    return (*IDENTITY_FILES, R2_TARGET) if source_digest == _R2_ARCHIVE else IDENTITY_FILES
+    return (*IDENTITY_FILES, *_r2_changes()) if source_digest == _R2_ARCHIVE else IDENTITY_FILES
 
 
 def binding_schema(source_digest: str) -> tuple[int, str]:
@@ -240,8 +253,15 @@ def _binding(source_archive, expected_sha256, selection, catalog, identity):
         replacements[name] = bound
         files[name] = {'old_sha256': digest, 'new_sha256': sha256(bound).hexdigest()}
     if expected_sha256 == _R2_ARCHIVE:
-        replacements[R2_TARGET] = _r2_ios_target(sources[R2_TARGET])
-        files[R2_TARGET] = {'old_sha256': _R2_TARGET_BEFORE, 'new_sha256': _R2_TARGET_AFTER}
+        for name, (before, after, old, fixed) in _r2_changes().items():
+            source = sources[name]
+            if sha256(source).hexdigest() != before or source.count(old) != 1:
+                raise OverlayError(f'unrecognized R2 iOS source at {name}')
+            result = source.replace(old, fixed, 1)
+            if sha256(result).hexdigest() != after:
+                raise OverlayError(f'unexpected R2 iOS result at {name}')
+            replacements[name] = result
+            files[name] = {'old_sha256': before, 'new_sha256': after}
     version, kind = binding_schema(expected_sha256)
     return {
         'schema_version': version, 'kind': kind, 'bootstrap_sources_sha256': expected_sha256,
