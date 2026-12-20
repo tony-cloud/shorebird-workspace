@@ -4,9 +4,13 @@ P4 remains open until both platforms pass the live release, patch and updater li
 
 Keep all new work, including caches, logs and temporary files, on TonyCL6APFS-backed storage. Verify the backing images before using paths under `/Volumes/P4AppleProducer` or `/Volumes/P4Android`.
 
-## macOS signing
+## macOS signing and startup
 
-Run `sqlive8` staged the release with `/Library/P4FA`. After the signing claim, `codesign` failed and no signed app was delivered. The next Apple build from `f98e4c4`, freeze `b660588d35fb838833c955de4f9df096b9f8a03a`, is pending.
+Run `sqlive9` completed signing, approval and finalization, then timed out before the owner marker appeared. An isolated guest probe matched the signed app’s UUID and confirmed that `ListBase._compareAny` was unavailable in `dart:collection`. The guest recorded the rejection in `/opt/p4/work/probe9-e207f4/rejection.txt`.
+
+Dart `81a15c98bff` includes direct SDK mixin dependencies. All 13 structural tests and the ordinary annotator check passed. The matching `SBInlineReleaseARM64` PRODUCT full replacement passed with the default `ListMixin.sort` and patch-only `MapMixin.values`. The guest retry is pending.
+
+Run `sqlive8` staged the release with `/Library/P4FA`. After the signing claim, `codesign` failed and no signed app was delivered. The planned follow-up build specified `f98e4c4`, freeze `b660588d35fb838833c955de4f9df096b9f8a03a`.
 
 Revision `6477c3c` corrected argument handling (Flutter `f8e043a8`, CLI `5ca0d822`). The host passed 44 of 46 Python tests. The two Apple Data mount cases passed separately in the guest under UID 502.
 
