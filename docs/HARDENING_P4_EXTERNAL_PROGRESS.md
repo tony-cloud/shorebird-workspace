@@ -1,12 +1,28 @@
 # External P4 operator handoff
 
-The macOS app build hit a Dart compiler crash. Rerun the production profile using freeze `82ce69b` from workspace `978228c` at `build/p4-apple-source-978228c`. P4 remains open until both platforms pass the live release, patch and updater lifecycle. P5 and P6 depend on those results. This handoff follows the [December 4 pause](HARDENING_PAUSE_20261204_EXTERNAL_P4.md).
+The macOS production-profile build passed verification, guest installation and offline checks. The Android production build has started. P4 remains open until both platforms pass the live release, patch and updater lifecycle. P5 and P6 depend on those results. This handoff follows the [December 4 pause](HARDENING_PAUSE_20261204_EXTERNAL_P4.md).
 
 Keep all new work, including caches, logs and temporary files, on TonyCL6APFS-backed storage. Verify the backing images before using paths under `/Volumes/P4AppleProducer` or `/Volumes/P4Android`.
 
 ## Workspace and frozen inputs
 
-Workspace `978228c` [pins](REPOSITORIES.md) Dart `adc517ba05e`, Flutter `7929231d919`, Shorebird CLI `6c76b704` and server `ef0455c`. It includes the CLI precache fix (`94c8cdc`), native fixture fixes (`ba2bd87`), private diagnostics (`94242ad`) and the Dart compiler guard.
+[Workspace](REPOSITORIES.md) milestone `c04af1f` added the matrix validator after `096a702` updated the pins for a test-only updater change.
+
+The Android production build uses freeze `b0f4fce1ed8d9c7e59505c493327743f4c2ff283` from the packaging fix at `4b92bda` (Flutter `b739fe30c1d`, CLI `0ae1cb00`).
+
+The macOS rerun used the production profile with a local development signer and freeze `82ce69b` at `build/p4-apple-source-978228c`. It involved no production key custody or deployment. The build compiled the Dart guard and passed checks for the exact packaged binary, engine exports, all 11 payloads, fonts and signed catalog. Evidence is in `build/p4-merged-978228c`.
+
+- Transfer at `/Volumes/P4AppleProducer/producer/run-978228c/transfer`
+- Catalog SHA-256 `7966c3e0b5ec8e001980e95175c04689e6465f5cb9467c7c6997e577feb34b5c`
+- Toolchain ID `sha256:a35d36ed2134792049de673f2b42a3e34e8110f52d93b4b28d96062521c3debe`
+
+All 30 transfer files passed verification in the root-owned copy on the external VM clone. Offline installation of this toolchain succeeded at `/Library/P4978`. The command `flutter --no-version-check precache --macos --offline` and all three offline artifact resolvers passed. See `build/p4-install978` for logs.
+
+The host pins at `private/p4-host-public-978228c` passed validation. The normalized engine SHA-256 is `9021f746715151014b3f0d3d41665bd3ea219bb91d4aeac48bb74e4b59ce6d13`.
+
+Workspace `978228c` pinned Dart `adc517ba05e`, Flutter `7929231d919`, Shorebird CLI `6c76b704` and server `ef0455c`. It included the CLI precache fix (`94c8cdc`), native fixture fixes (`ba2bd87`), private diagnostics (`94242ad`) and the Dart compiler guard.
+
+## Previous managed installations
 
 Both transfers from `94c8cdc` were signed, verified and installed under separate managed IDs. Pair each with server `ef0455c` and keep the evidence separate.
 
@@ -19,7 +35,7 @@ Both transfers from `94c8cdc` were signed, verified and installed under separate
 
 Ruby, CocoaPods and build dependency checks passed in the guest clone. Run `sqlive5` reached a 42,699,133-byte baseline. The compiler crashed in `AllocationSinking::IsSafeUse` when a `StoreIndexed` receiver was not an array.
 
-Four VM unit tests passed with the guard in Dart `adc517ba05e`. An isolated diagnostic compiler built from the original SDK revision with only the guard diff compiled the same 167 MB `app.dill` into 911,342,422 bytes of assembly. See `build/fixed_snapshot/{diagnosis.log,guard.patch,check2.sh}`. The production rerun and live app lifecycle remain pending.
+Four VM unit tests passed with the guard in Dart `adc517ba05e`. An isolated diagnostic compiler built from the original SDK revision with only the guard diff compiled the same 167 MB `app.dill` into 911,342,422 bytes of assembly. See `build/fixed_snapshot/{diagnosis.log,guard.patch,check2.sh}`. The live app lifecycle remains pending.
 
 ## Earlier frozen inputs
 
@@ -73,6 +89,12 @@ The earlier freeze `663320a2` produced no transfer because macOS SDK 27 TAPI stu
 
 The matching `a31a354` server and launch instructions are in `/Volumes/P4Android/job-a31a354/runtime-inputs`. The lifecycle parser verified a clean `abb280a` build with SHA-256 `abc842b38a3d750dd5ccbb343c906c243dd129355f7b60ba37035e55ecea5219`. The protected installer exited 0 using a temporary user and group. Keep the authority directory outside the installation and transfer store.
 
+## Runtime tests
+
+All 12 Rust runtime tests passed, including the cases added in `bff5e3f`. With seeded enrollment, both native and interpreter tests counted zero provider operations for a wrong signer or a downgrade. The positive control stopped at download. These counts come from the test provider. Installed OS observations are still required.
+
 ## Live evidence
 
 Run the macOS ARM64 interpreter and Android ARM64 native-AOT fixtures against SQLite and PostgreSQL in separate work directories. Record redacted receipts for stock release and patch publication, cold launch, offline use, expiry, revocation, rejection and recovery under the [P4 exit conditions](HARDENING_P4_IMPLEMENTATION.md#commands-and-live-exit-conditions). Keep VM and emulator results separate from physical-device and store evidence in the [phase contract](HARDENING_IMPLEMENTATION_CONTRACT.md).
+
+Run `python3 scripts/p4_matrix.py` with `--pair RECEIPT EVENTS` four times in one invocation, once per platform and database combination. The validator checks receipts against installed observations. All 14 synthetic tests passed. The validator does not authenticate receipts, and the four live runs are still required.
