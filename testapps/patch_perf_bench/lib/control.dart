@@ -94,6 +94,39 @@ Future<T> openController<T>(
   }
 }
 
+// BENCH_CA carries one DER certificate. The embedded TLS reader expects PEM.
+List<int> _controllerPem(String ca) {
+  final der = base64Decode(ca);
+  const invalid = FormatException('Expected one DER benchmark certificate');
+  if (der.length < 3 || der.first != 0x30) throw invalid;
+  var offset = 2;
+  var length = der[1];
+  if (length >= 0x80) {
+    final count = length & 0x7f;
+    if (count == 0 ||
+        count > 4 ||
+        offset + count >= der.length ||
+        der[2] == 0) {
+      throw invalid;
+    }
+    length = 0;
+    for (var i = 0; i < count; i++) {
+      length = (length << 8) | der[offset++];
+    }
+    if (length < 128) throw invalid;
+  }
+  if (offset + length != der.length) throw invalid;
+
+  final encoded = base64Encode(der);
+  final pem = StringBuffer('-----BEGIN CERTIFICATE-----\n');
+  for (var i = 0; i < encoded.length; i += 64) {
+    final end = i + 64;
+    pem.writeln(encoded.substring(i, end < encoded.length ? end : null));
+  }
+  pem.writeln('-----END CERTIFICATE-----');
+  return ascii.encode(pem.toString());
+}
+
 class BenchControl {
   BenchControl(String origin, this._token, String ca)
     : _origin = _https(origin, origin: true) {
@@ -101,7 +134,7 @@ class BenchControl {
       throw const FormatException('Missing benchmark credentials');
     }
     final context = SecurityContext(withTrustedRoots: false)
-      ..setTrustedCertificatesBytes(base64Decode(ca));
+      ..setTrustedCertificatesBytes(_controllerPem(ca));
     _client = HttpClient(context: context)
       ..connectionTimeout = const Duration(seconds: 10)
       ..autoUncompress = false
@@ -158,7 +191,10 @@ class BenchControl {
         response.contentLength > 8192) {
       throw HttpException('Unexpected response (${response.statusCode})');
     }
-    return utf8.decoder.bind(response).join().timeout(const Duration(seconds: 30));
+    return utf8.decoder
+        .bind(response)
+        .join()
+        .timeout(const Duration(seconds: 30));
   }
 
   void close() => _client.close(force: true);

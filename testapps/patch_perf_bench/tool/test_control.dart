@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import '../lib/control.dart';
@@ -53,6 +54,109 @@ Future<void> testControllerConnection() async {
   }
 }
 
+Future<void> testPinnedController(Map<String, String> action) async {
+  final dir = await Directory.systemTemp.createTemp('bench-control-');
+  File file(String name) => File('${dir.path}/$name');
+  void openssl(String args) {
+    final result = Process.runSync(
+      'openssl',
+      args.split(' '),
+      workingDirectory: dir.path,
+    );
+    if (result.exitCode != 0) throw StateError(result.stderr.toString());
+  }
+
+  try {
+    file('test.cnf').writeAsStringSync('''
+[req]
+distinguished_name = dn
+[dn]
+[ca]
+basicConstraints = critical,CA:TRUE
+keyUsage = critical,keyCertSign
+[server]
+basicConstraints = critical,CA:FALSE
+extendedKeyUsage = serverAuth
+subjectAltName = IP:127.0.0.1
+''');
+    for (final name in ['trusted', 'other']) {
+      openssl(
+        'req -new -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=$name '
+        '-config test.cnf -extensions ca -keyout $name.key -out $name.pem',
+      );
+      openssl('x509 -in $name.pem -outform DER -out $name.der');
+    }
+    openssl(
+      'req -new -newkey rsa:2048 -nodes -subj /CN=localhost '
+      '-config test.cnf -keyout server.key -out server.csr',
+    );
+    openssl(
+      'x509 -req -in server.csr -CA trusted.pem -CAkey trusted.key '
+      '-set_serial 2 -days 1 -extfile test.cnf -extensions server -out server.pem',
+    );
+
+    final context = SecurityContext()
+      ..useCertificateChain(file('server.pem').path)
+      ..usePrivateKey(file('server.key').path);
+    final server = await HttpServer.bindSecure(
+      InternetAddress.loopbackIPv4,
+      0,
+      context,
+    );
+    final origin = 'https://127.0.0.1:${server.port}';
+    final token = 'a' * 32;
+    final trusted = file('trusted.der').readAsBytesSync();
+    final other = file('other.der').readAsBytesSync();
+    var requests = 0;
+    server.listen((request) async {
+      requests++;
+      await request.drain<void>();
+      final bytes = utf8.encode(jsonEncode(action));
+      request.response
+        ..contentLength = bytes.length
+        ..add(bytes);
+      await request.response.close();
+    });
+    try {
+      reject(
+        () => BenchControl(origin, token, base64Encode([...trusted, ...other])),
+      );
+      reject(
+        () => BenchControl(origin, token, base64Encode(trusted.sublist(1))),
+      );
+      reject(
+        () => BenchControl(
+          origin,
+          token,
+          base64Encode(trusted.sublist(0, trusted.length - 1)),
+        ),
+      );
+      final controller = BenchControl(origin, token, base64Encode(trusted));
+      try {
+        if ((await controller.action()).run != action['run']) {
+          throw StateError('Controller returned a different launch');
+        }
+      } finally {
+        controller.close();
+      }
+      final untrusted = BenchControl(origin, token, base64Encode(other));
+      try {
+        await untrusted.action();
+        throw StateError('Accepted server signed by an unrelated CA');
+      } on HandshakeException {
+        if (requests != 1)
+          throw StateError('Sent credentials before verifying CA');
+      } finally {
+        untrusted.close();
+      }
+    } finally {
+      await server.close(force: true);
+    }
+  } finally {
+    await dir.delete(recursive: true);
+  }
+}
+
 Future<void> main() async {
   await testControllerConnection();
   const action = {
@@ -60,6 +164,7 @@ Future<void> main() async {
     'label': 'P0_run1',
     'action': 'sample',
   };
+  await testPinnedController(action);
   const account = {
     'url': 'https://192.0.2.1:8443/account',
     'session': 'temporary',
