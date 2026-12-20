@@ -170,9 +170,10 @@ class SignedIosInstallerTest(unittest.TestCase):
             files[name] = b'/usr/bin/codesign ' + binding._ARGV[Path(name).suffix][0] + b'\n' + binding.IDENTITY_TOKEN
         preimages = {name: local.sha256(data) for name, data in files.items()}
         changes = {}
-        for name, (_, _, old, fixed) in binding._r2_changes().items():
-            files[name] = old
-            changes[name] = (local.sha256(old), local.sha256(fixed), old, fixed)
+        for name, (_, _, edits) in binding._r2_changes().items():
+            files[name] = b''.join(original for original, _ in edits)
+            fixed = b''.join(bound for _, bound in edits)
+            changes[name] = (local.sha256(files[name]), local.sha256(fixed), edits)
         archive, verified, expected = self.bootstrap(files)
         pin = self.args.apple_bootstrap_sources_sha256
         with (mock.patch.multiple(binding, _R2_ARCHIVE=pin, _R2_PREIMAGES=preimages),
@@ -184,7 +185,8 @@ class SignedIosInstallerTest(unittest.TestCase):
         self.assertEqual(record['overlay'], audit)
         self.assertEqual(record['overlay_sha256'], local.sha256(catalog.canonical_json(audit)))
         self.assertEqual(audit['files'].keys(), {*binding.IDENTITY_FILES, binding.R2_TARGET, binding.R2_PROVIDER})
-        for name, (before, after, _, fixed) in changes.items():
+        for name, (before, after, edits) in changes.items():
+            fixed = b''.join(bound for _, bound in edits)
             self.assertEqual(audit['files'][name], {'old_sha256': before, 'new_sha256': after})
             self.assertEqual(expected[name], members.Member('F', len(fixed), after))
             self.assertEqual((self.stage / name).read_bytes(), fixed)

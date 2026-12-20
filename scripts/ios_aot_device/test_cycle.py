@@ -76,9 +76,10 @@ class IdentityAuditTests(unittest.TestCase):
             sources[name] = sources[name].replace(inline, legacy)
             preimages[name] = p4.wire.H(sources[name])
         changes = {}
-        for name, (_, _, old, fixed) in self.overlay._r2_changes().items():
-            sources[name] = old
-            changes[name] = (p4.wire.H(old), p4.wire.H(fixed), old, fixed)
+        for name, (_, _, edits) in self.overlay._r2_changes().items():
+            sources[name] = b''.join(original for original, _ in edits)
+            fixed = b''.join(bound for _, bound in edits)
+            changes[name] = (p4.wire.H(sources[name]), p4.wire.H(fixed), edits)
         with zipfile.ZipFile(self.archive, 'w') as archive:
             for name, data in sources.items():
                 self.install(name, data)
@@ -99,7 +100,7 @@ class IdentityAuditTests(unittest.TestCase):
                 self.install(target, b'altered')
                 with self.assertRaisesRegex(p4.LifecycleError, 'Installed signed iOS source'):
                     self.verify()
-                self.install(target, changes[target][3])
+                self.install(target, b''.join(bound for _, bound in changes[target][2]))
         with self.assertRaises(p4.LifecycleError):
             self.verify()
 

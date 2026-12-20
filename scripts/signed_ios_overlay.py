@@ -202,7 +202,7 @@ _R2_FIXED_BLOCK = b"""    final Directory source = environment.fileSystem.direct
 
 R2_PROVIDER = 'flutter/packages/flutter_tools/lib/src/shorebird/shorebird_apple_provider_admission.dart'
 _R2_PROVIDER_BEFORE = 'd074177446b11a89266dd5628ad2fe6ced9c5f6da4048334dd9464e122c7946a'
-_R2_PROVIDER_AFTER = 'a8fa44a9d6894ecabdcf19c4b1271676941323f22e98b147445f716fdcd3a69a'
+_R2_PROVIDER_AFTER = '3b56ca1a9e1ca53e555718f5dc9d3e04815d00e357e4fefc860d94e70fe420e4'
 _R2_OLD_CLAIMS = b"""    '--entitlements',
     '-',
     '--extract-certificates',
@@ -215,10 +215,34 @@ _R2_FIXED_CLAIMS = b"""    '--xml',
 """
 
 
+_R2_OLD_POLICY = b"""      if (input.manifests.values.any(
+        (ShorebirdVerifiedManifest manifest) =>
+            !manifest.packageIdentity.apple.contains(slice.team),
+      )) {
+        _reject('The Apple signing team differs from the verified build manifest');
+      }
+"""
+_R2_FIXED_POLICY = b"""      if (input.manifests.values.any(
+        (ShorebirdVerifiedManifest manifest) => ios
+            ? manifest.packageIdentity.hasSigners
+            : !manifest.packageIdentity.apple.contains(slice.team),
+      )) {
+        _reject(
+          ios
+              ? 'The verified iOS build manifest must omit runtime signer pins'
+              : 'The Apple signing team differs from the verified build manifest',
+        );
+      }
+"""
+
+
 def _r2_changes():
     return {
-        R2_TARGET: (_R2_TARGET_BEFORE, _R2_TARGET_AFTER, _R2_OLD_BLOCK, _R2_FIXED_BLOCK),
-        R2_PROVIDER: (_R2_PROVIDER_BEFORE, _R2_PROVIDER_AFTER, _R2_OLD_CLAIMS, _R2_FIXED_CLAIMS),
+        R2_TARGET: (_R2_TARGET_BEFORE, _R2_TARGET_AFTER, ((_R2_OLD_BLOCK, _R2_FIXED_BLOCK),)),
+        R2_PROVIDER: (_R2_PROVIDER_BEFORE, _R2_PROVIDER_AFTER, (
+            (_R2_OLD_POLICY, _R2_FIXED_POLICY),
+            (_R2_OLD_CLAIMS, _R2_FIXED_CLAIMS),
+        )),
     }
 
 
@@ -253,11 +277,14 @@ def _binding(source_archive, expected_sha256, selection, catalog, identity):
         replacements[name] = bound
         files[name] = {'old_sha256': digest, 'new_sha256': sha256(bound).hexdigest()}
     if expected_sha256 == _R2_ARCHIVE:
-        for name, (before, after, old, fixed) in _r2_changes().items():
-            source = sources[name]
-            if sha256(source).hexdigest() != before or source.count(old) != 1:
+        for name, (before, after, edits) in _r2_changes().items():
+            result = sources[name]
+            if sha256(result).hexdigest() != before:
                 raise OverlayError(f'unrecognized R2 iOS source at {name}')
-            result = source.replace(old, fixed, 1)
+            for old, fixed in edits:
+                if result.count(old) != 1:
+                    raise OverlayError(f'expected one approved R2 source block at {name}')
+                result = result.replace(old, fixed, 1)
             if sha256(result).hexdigest() != after:
                 raise OverlayError(f'unexpected R2 iOS result at {name}')
             replacements[name] = result

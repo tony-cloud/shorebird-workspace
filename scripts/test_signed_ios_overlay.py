@@ -73,12 +73,14 @@ class SignedOverlayTest(unittest.TestCase):
             (self.stage / name).write_bytes(original)
             preimages[name] = sha256(original).hexdigest()
         changes = {}
-        for name, (_, _, old, fixed) in overlay._r2_changes().items():
+        for name, (_, _, edits) in overlay._r2_changes().items():
+            old = b''.join(original for original, _ in edits)
+            fixed = b''.join(bound for _, bound in edits)
             self.sources[name] = original = b'unchanged prefix\n' + old
             current[name] = result = b'unchanged prefix\n' + fixed
             (self.stage / name).parent.mkdir(parents=True, exist_ok=True)
             (self.stage / name).write_bytes(original)
-            changes[name] = (sha256(original).hexdigest(), sha256(result).hexdigest(), old, fixed)
+            changes[name] = (sha256(original).hexdigest(), sha256(result).hexdigest(), edits)
         self.pack()
         with self.assertRaisesRegex(overlay.OverlayError, 'codesign requirement'):
             self.apply()
@@ -88,12 +90,18 @@ class SignedOverlayTest(unittest.TestCase):
             with patch.object(overlay, '_R2_PREIMAGES', preimages), patch.object(
                 overlay, '_r2_changes', return_value=changes
             ):
-                for name, (before, after, old, fixed) in list(changes.items()):
-                    for mismatch, error in ((('0' * 64, after, old, fixed), 'R2 iOS source'),
-                                            ((before, '0' * 64, old, fixed), 'R2 iOS result')):
+                for name, (before, after, edits) in list(changes.items()):
+                    for mismatch, error in ((('0' * 64, after, edits), 'R2 iOS source'),
+                                            ((before, '0' * 64, edits), 'R2 iOS result')):
                         with self.subTest(name=name, error=error), patch.dict(changes, {name: mismatch}):
                             with self.assertRaisesRegex(overlay.OverlayError, error):
                                 self.apply()
+                before, after, edits = changes[overlay.R2_PROVIDER]
+                self.assertEqual(len(edits), 2)
+                for partial in (edits[:1], edits[1:]):
+                    with patch.dict(changes, {overlay.R2_PROVIDER: (before, after, partial)}):
+                        with self.assertRaisesRegex(overlay.OverlayError, 'R2 iOS result'):
+                            self.apply()
                 record = self.apply()
                 expected = overlay.audit(self.archive, self.pin, self.selection, self.catalog, self.identity)
                 self.assertEqual(record, expected)
@@ -113,7 +121,8 @@ class SignedOverlayTest(unittest.TestCase):
             })
 
     def test_current_archive_never_modifies_flutter_targets(self):
-        for name, (_, _, old, _) in overlay._r2_changes().items():
+        for name, (_, _, edits) in overlay._r2_changes().items():
+            old = b''.join(original for original, _ in edits)
             self.sources[name] = old
             path = self.stage / name
             path.parent.mkdir(parents=True, exist_ok=True)

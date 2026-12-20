@@ -413,7 +413,7 @@ class Cycle(p4.Lifecycle):
             require(digest(app / 'embedded.mobileprovision') == self.state['profile_sha256'],
                     'Exported distribution used a different provisioning profile')
             prefix = Path(directory) / 'certificate-'
-            self.command('verify-signing-identity', ['/usr/bin/codesign', '-d', '--extract-certificates', prefix, app])
+            self.command('verify-signing-identity', ['/usr/bin/codesign', '-d', f'--extract-certificates={prefix}', app])
             signer = Path(str(prefix) + '0').read_bytes()
             require(hashlib.sha1(signer).hexdigest().upper() == self.state['signer_sha1']
                     and signer in profile['DeveloperCertificates'], 'IPA signer differs from the approved profile')
