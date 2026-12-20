@@ -122,6 +122,11 @@ jobs:
           submodules: recursive
           fetch-depth: 0
 
+      - name: Verify public AOT tools mirrors
+        run: |
+          python3 scripts/verify_aot_tools.py
+          python3 scripts/test_verify_aot_tools.py
+
       - name: Verify upstream source and version
         run: |
           set -euo pipefail

@@ -42,6 +42,29 @@ Root-owned content should be limited to:
 - small test fixtures that intentionally combine multiple submodules
 - meta-repository config such as `.gitignore` and `.gitmodules`
 
+## Public AOT tools
+
+[aot-tools](https://github.com/tony-cloud/aot-tools) publishes the Dart patch
+tools and iOS linker. [aot-tools.lock.json](../aot-tools.lock.json) records the
+public commit and SHA-256 digests keyed by public paths. The workspace keeps
+`packages/open_aot_patch_tools` and the single protocol fixture
+`packages/shorebird_code_push_protocol/test/fixtures/selection-v3/content/interpreter-artifact.json`
+under `shorebird/`. It keeps `tools/ios_linker` at the workspace root. Python
+scripts under `tools/ios_linker/scripts/` belong to the workspace alone.
+
+Run `python3 scripts/verify_aot_tools.py` from the workspace root to check the
+tracked files against the lock offline. CI runs this after submodule checkout.
+To check the lock against public Git objects too, use a local clone with origin
+`https://github.com/tony-cloud/aot-tools.git` and run
+`python3 scripts/verify_aot_tools.py --source ../aot-tools`. The verifier reads
+the pinned commit even if the clone has other changes checked out.
+
+To update the pin, sync the mirror files with the reviewed public commit and
+stage additions and deletions in their respective repositories. Run
+`python3 scripts/verify_aot_tools.py --source ../aot-tools --refresh <full-commit-id>`.
+The command writes the lock only when the mirrors match. Review the lock diff
+alongside the linker changes and the updated Shorebird submodule pin.
+
 ## Nested Git Checkouts Observed
 
 These repositories currently exist under top-level checkouts. They are managed

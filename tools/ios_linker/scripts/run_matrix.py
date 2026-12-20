@@ -31,15 +31,23 @@ import subprocess
 import sys
 import time
 
-WS = Path('/Volumes/TonyCL6APFS/git/shorebird-workspace')
-ENGINE = WS / '.agents/builds/engine-ios-closed-world-20261104/out'
-GEN = Path(os.environ.get('GEN_SNAPSHOT',
-                          WS / '.agents/wt/linker/dart-sdk/xcodebuild/ProductARM64/gen_snapshot'))
-HOST_SDK = ENGINE / 'host_release_arm64/dart-sdk'
-DART = Path(os.environ.get('DART', HOST_SDK / 'bin/dart'))
-PLATFORM = ENGINE / 'ios_release/flutter_patched_sdk/platform_strong.dill'
-PATCH_TOOL = Path(os.environ.get('PATCH_TOOL', WS / 'updater/target/release/patch'))
-TOOL = WS / 'tools/ios_linker/bin/ios_linker.dart'
+WS = Path(__file__).resolve().parents[3]
+WORK = WS / 'build/ios-linker'
+
+
+def artifact(name, default):
+    return Path(os.environ.get(name, default)).expanduser().absolute()
+
+
+ENGINE = artifact('ENGINE_OUT', WS / 'flutter/engine/src/out')
+GEN = artifact('GEN_SNAPSHOT', ENGINE / 'ios_release/clang_arm64/gen_snapshot')
+HOST_SDK = artifact('HOST_SDK', ENGINE / 'host_release_arm64/dart-sdk')
+DART = artifact('DART', HOST_SDK / 'bin/dart')
+IOS_PATCHED_SDK = artifact('IOS_PATCHED_SDK', ENGINE / 'ios_release/flutter_patched_sdk')
+PLATFORM = IOS_PATCHED_SDK / 'platform_strong.dill'
+_patch = ENGINE.parent / 'updater/release/patch'
+PATCH_TOOL = artifact('PATCH_TOOL', _patch if _patch.is_file() else WS / 'updater/target/release/patch')
+TOOL = artifact('IOS_LINKER_TOOL', WS / 'tools/ios_linker/bin/ios_linker.dart')
 
 BASE_SOURCE = '''import 'dart:ui' as ui;
 
@@ -111,10 +119,10 @@ def cases(fanout):
     }
 
 
-def run(cmd, log, env=None):
+def run(cmd, log, env=None, cwd=None):
     cmd = [str(c) for c in cmd]
     start = time.monotonic()
-    r = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=env)
+    r = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=env, cwd=cwd)
     elapsed = time.monotonic() - start
     with open(log, 'ab') as f:
         f.write(('$ ' + ' '.join(cmd) + f'\n# exit={r.returncode} {elapsed:.2f}s\n').encode())
@@ -169,9 +177,7 @@ def build_release(rel, dill, flags, release_format, log):
     common = ['-arch', 'arm64', f'-miphoneos-version-min={IOS_MIN_VERSION}', '-isysroot', sdk]
     run(['xcrun', 'cc'] + common + ['-c', rel / 'App.S', '-o', rel / 'App.o'], log)
     fw = rel / 'App.framework'
-    if fw.exists():
-        shutil.rmtree(fw)
-    fw.mkdir()
+    fw.mkdir(exist_ok=True)
     run(['xcrun', 'clang'] + common + ['-dynamiclib', '-Xlinker', '-rpath', '-Xlinker',
          '@executable_path/Frameworks', '-Xlinker', '-rpath', '-Xlinker', '@loader_path/Frameworks',
          '-fapplication-extension', '-install_name', '@rpath/App.framework/App', '-o', fw / 'App',
@@ -219,7 +225,7 @@ def main():
     ap.add_argument('--dd-max-bytes', type=int, default=10000)
     ap.add_argument('--release-format', choices=['elf', 'macho'], default='elf')
     ap.add_argument('--min-link-percent', type=float)
-    ap.add_argument('--work', default=str(WS / '.agents/ios-linker-20261104/matrix'))
+    ap.add_argument('--work', default=str(WORK / 'matrix'))
     ap.add_argument('cases', nargs='*')
     a = ap.parse_args()
     fanout = 320 if a.wide else 80

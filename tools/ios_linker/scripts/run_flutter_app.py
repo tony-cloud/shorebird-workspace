@@ -11,14 +11,18 @@ usage: run_flutter_app.py [--dd] [--dd-max-bytes N] [--release-format elf|macho]
 """
 import argparse
 import json
+import os
 from pathlib import Path
 import shutil
 import sys
+import tempfile
+from urllib.parse import urljoin
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import run_matrix as m  # noqa: E402
 
-APP_SRC = m.WS / '.agents/size-analysis-20261104/app'  # has a resolved package_config
+APP_SRC = m.artifact('APP_SRC', m.WS / 'testapps/patch_perf_bench')
+FLUTTER_DART = m.artifact('FLUTTER_DART', m.HOST_SDK / 'bin/dart')
 
 CASES = {
     'f0_identical': [],
@@ -33,10 +37,32 @@ CASES = {
 }
 
 
+def prepare_app(app, log):
+    # Copy only kernel inputs. Always edit private files, even for symlinked sources.
+    shutil.copytree(APP_SRC / 'lib', app / 'lib')
+    for name in ('pubspec.yaml', 'pubspec.lock', 'shorebird.yaml'):
+        if (APP_SRC / name).is_file():
+            shutil.copyfile(APP_SRC / name, app / name)
+    config = Path('.dart_tool/package_config.json')
+    if (APP_SRC / config).is_file():
+        (app / config).parent.mkdir()
+        source = APP_SRC / config
+        data = json.loads(source.read_text())
+        for package in data['packages']:
+            if package['name'] == 'patch_perf_bench':
+                package['rootUri'] = '../'
+            else:
+                package['rootUri'] = urljoin(source.as_uri(), package['rootUri'])
+        (app / config).write_text(json.dumps(data))
+    else:
+        m.run([FLUTTER_DART, 'pub', 'get', '--offline'], log, cwd=app,
+              env=dict(os.environ, FLUTTER_ROOT=str(m.WS / 'flutter')))
+
+
 def frontend(app, out_dill, log):
     h = m.HOST_SDK
     m.run([h / 'bin/dartaotruntime', h / 'bin/snapshots/frontend_server_aot.dart.snapshot',
-           '--sdk-root', m.ENGINE / 'ios_release/flutter_patched_sdk/', '--target=flutter',
+           '--sdk-root', m.IOS_PATCHED_SDK, '--target=flutter',
            '--no-print-incremental-dependencies', '-DBENCH_VARIANT=V0', '-Ddart.vm.profile=false',
            '-Ddart.vm.product=true', '--delete-tostring-package-uri=dart:ui',
            '--delete-tostring-package-uri=package:flutter', '--aot', '--tfa', '--target-os', 'ios',
@@ -50,21 +76,24 @@ def main():
     ap.add_argument('--dd-max-bytes', type=int, default=10000)
     ap.add_argument('--release-format', choices=['elf', 'macho'], default='elf')
     ap.add_argument('--min-link-percent', type=float)
-    ap.add_argument('--work', default=str(m.WS / '.agents/ios-linker-20261104/flutter_app'))
+    ap.add_argument('--work', default=str(m.WORK / 'flutter_app'))
     ap.add_argument('cases', nargs='*')
     a = ap.parse_args()
     work = Path(a.work) / (('dd' if a.dd else 'direct')
                            + ('_macho' if a.release_format == 'macho' else ''))
-    app = Path(a.work) / 'app'
-    if not app.exists():
-        shutil.copytree(APP_SRC, app, symlinks=True)
-    pristine = {p: (app / p).read_text() for p in ('lib/kernel.dart', 'lib/main.dart')}
-    work.mkdir(parents=True, exist_ok=True)
+    try:
+        work.mkdir(parents=True)
+    except FileExistsError:
+        work = Path(tempfile.mkdtemp(prefix=work.name + '-', dir=work.parent))
+    print(f'work: {work}', flush=True)
 
     rel = work / 'release'
     rel.mkdir(exist_ok=True)
     log = rel / 'log.txt'
     log.write_text('')
+    app = work / 'app'
+    prepare_app(app, log)
+    pristine = {p: (app / p).read_text() for p in ('lib/kernel.dart', 'lib/main.dart')}
     frontend(app, rel / 'app.dill', log)
     m.gen([f'--elf={rel}/App.stock.aot', rel / 'app.dill'], log)
     flags = []

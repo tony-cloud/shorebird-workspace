@@ -11,19 +11,19 @@ placement, selector offsets) independently of the native-reuse runtime.
 usage: run_runtime_test.py [--work DIR] RELEASE.dart PATCH.dart [...pairs]
 """
 import argparse
-import os
 from pathlib import Path
 import shutil
 import subprocess
 import sys
 
-WS = Path('/Volumes/TonyCL6APFS/git/shorebird-workspace')
-# DART_OUT selects the build (gen_snapshot + dartaotruntime), e.g.
-# xcodebuild/ProductARM64C for compressed pointers.
-OUT = Path(os.environ.get('DART_OUT', WS / '.agents/wt/linker/dart-sdk/xcodebuild/ProductARM64'))
-VM_PLATFORM = WS / '.agents/wt/linker/dart-sdk/xcodebuild/ProductARM64/vm_platform.dill'
-HOST_SDK = WS / '.agents/builds/engine-ios-closed-world-20261104/out/host_release_arm64/dart-sdk'
-TOOL = WS / 'tools/ios_linker/bin/ios_linker.dart'
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import run_matrix as m  # noqa: E402
+
+# Runtime checks require a native host snapshot generator and matching VM.
+OUT = m.artifact('DART_OUT', m.ENGINE / 'host_release_arm64')
+VM_PLATFORM = m.artifact('VM_PLATFORM', OUT / 'vm_platform.dill')
+HOST_SDK = m.HOST_SDK
+TOOL = m.TOOL
 
 
 def run(cmd, capture=True):
@@ -58,7 +58,7 @@ def runtime_copy(work):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument('--work', default=str(WS / '.agents/ios-linker-20261104/runtime'))
+    ap.add_argument('--work', default=str(m.WORK / 'runtime'))
     ap.add_argument('files', nargs='+')
     a = ap.parse_args()
     work = Path(a.work)
@@ -75,14 +75,14 @@ def main():
         gen([f'--elf={d}/stock.aot', d / 'patch.dill'])
         gen([f'--elf={d}/pass1.aot', f'--link_base={d}/App.link',
              f'--print_link_info_to={d}/pass1.link', d / 'patch.dill'])
-        run([HOST_SDK / 'bin/dart', TOOL, 'pool-hints', '--base-link', d / 'App.link',
+        run([m.DART, TOOL, 'pool-hints', '--base-link', d / 'App.link',
              '--patch-link', d / 'pass1.link', '--out', d / 'constraints.link'])
         gen([f'--elf={d}/out.aot', f'--link_base={d}/constraints.link',
              f'--print_link_info_to={d}/out.link', d / 'patch.dill'])
-        link = run([HOST_SDK / 'bin/dart', TOOL, 'link', '--base', d / 'App.aot',
+        link = run([m.DART, TOOL, 'link', '--base', d / 'App.aot',
                     '--base-link', d / 'App.link', '--patch-elf', d / 'out.aot',
                     '--patch-link', d / 'out.link', '--out', d / 'out.vmcode'])
-        check = run([HOST_SDK / 'bin/dart', TOOL, 'check', '--vmcode', d / 'out.vmcode',
+        check = run([m.DART, TOOL, 'check', '--vmcode', d / 'out.vmcode',
                      '--base', d / 'App.aot', '--patch-elf', d / 'out.aot',
                      '--base-link', d / 'App.link', '--patch-link', d / 'out.link'])
         rt = runtime_copy(work)
