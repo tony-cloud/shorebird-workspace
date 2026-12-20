@@ -1,13 +1,22 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:isolate';
+import 'dart:math';
 import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/scheduler.dart';
+import 'package:flutter/services.dart';
 
+import 'control.dart';
 import 'kernel.dart';
+import 'launch.dart';
 import 'stats.dart';
+import 'updater.dart';
+
+const _ca = String.fromEnvironment('BENCH_CA');
+const _bridge = MethodChannel('dev.open_shorebird.patch_perf_bench');
 
 const _variant = String.fromEnvironment(
   'BENCH_VARIANT',
@@ -18,10 +27,15 @@ int sink = 0;
 
 final Map<String, Object?> report = {};
 
-/// iOS container Documents dir, derived from the container tmp dir.
-String documentsPath() {
-  final tmp = Directory.systemTemp.path;
-  return '${Directory(tmp).parent.path}/Documents';
+String installId() {
+  final dir = Directory(documentsPath())..createSync(recursive: true);
+  final file = File('${dir.path}/install_id.txt');
+  if (!file.existsSync()) {
+    final random = Random.secure();
+    final id = base64Url.encode(List.generate(18, (_) => random.nextInt(256)));
+    file.writeAsStringSync(id, flush: true);
+  }
+  return file.readAsStringSync();
 }
 
 String _env(String key, String fallback) =>
@@ -116,15 +130,6 @@ Map<String, Object?> runTransitions(Workset w) {
   return out;
 }
 
-class FrameCollector {
-  final List<FrameTiming> timings = [];
-  bool recording = false;
-  void onTimings(List<FrameTiming> t) {
-    if (recording) timings.addAll(t);
-  }
-}
-
-final FrameCollector collector = FrameCollector();
 final Workset workset = Workset();
 
 int itemBuilds = 0;
@@ -273,20 +278,121 @@ Map<String, Object?> frameStats(List<FrameTiming> t) {
   };
 }
 
-Future<void> runAll(_BenchState app) async {
-  final run = _env(
-    'BENCH_RUN',
-    DateTime.now().millisecondsSinceEpoch.toString(),
+Future<Map<String, Object?>> sampleFrames(_BenchState app) async {
+  final binding = WidgetsBinding.instance;
+  final wait = Stopwatch()..start();
+  while (binding.lifecycleState != AppLifecycleState.resumed) {
+    if (wait.elapsed >= const Duration(seconds: 15)) {
+      throw StateError('Waiting for active app timed out. Dismiss dialogs.');
+    }
+    await Future<void>.delayed(const Duration(milliseconds: 100));
+  }
+
+  var interrupted = false;
+  final listener = AppLifecycleListener(
+    onStateChange: (state) {
+      if (state != AppLifecycleState.resumed) interrupted = true;
+    },
   );
-  final variantLabel = _env('BENCH_VARIANT', _variant);
+  final timings = <int, FrameTiming>{};
+  void collect(List<FrameTiming> batch) {
+    for (final timing in batch) {
+      timings[timing.frameNumber] = timing;
+    }
+  }
+
+  const gapLimit = Duration(milliseconds: 500);
+  var maxGap = Duration.zero;
+  Future<void> nextScrollFrame() async {
+    final before = app.ticks;
+    final builds = itemBuilds;
+    final offset = app.offset;
+    final gap = Stopwatch()..start();
+    await binding.endOfFrame.timeout(gapLimit);
+    final elapsed = gap.elapsed;
+    if (interrupted ||
+        elapsed > gapLimit ||
+        app.ticks != before + 1 ||
+        itemBuilds <= builds ||
+        !app.controller.hasClients ||
+        (before > 0 && app.offset <= offset)) {
+      throw StateError('Scrolling interrupted. Keep the app visible.');
+    }
+    if (elapsed > maxGap) maxGap = elapsed;
+  }
+
+  binding.addTimingsCallback(collect);
+  try {
+    app.scrolling = true;
+    final warmup = Stopwatch()..start();
+    while (warmup.elapsed < const Duration(seconds: 3)) {
+      await nextScrollFrame();
+    }
+    maxGap = Duration.zero;
+    final buildsBefore = itemBuilds;
+    final frames = <int>{};
+    final window = Stopwatch()..start();
+    while (window.elapsed < const Duration(seconds: 10)) {
+      await nextScrollFrame();
+      final number = binding.platformDispatcher.frameData.frameNumber;
+      if (number < 0 || !frames.add(number)) {
+        throw StateError('Invalid engine frame number $number');
+      }
+    }
+    window.stop();
+    app.scrolling = false;
+    final builds = itemBuilds - buildsBefore;
+
+    // Release engines batch timings. Match by frame number, even when a
+    // delivery contains both warm-up and measured frames.
+    final drain = Stopwatch()..start();
+    while (!timings.containsKey(frames.last) &&
+        drain.elapsed < const Duration(seconds: 3)) {
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+    }
+    final measured = frames
+        .map((id) => timings[id])
+        .whereType<FrameTiming>()
+        .toList();
+    if (interrupted ||
+        window.elapsedMilliseconds > 10500 ||
+        frames.length < 100 ||
+        !timings.containsKey(frames.last) ||
+        measured.length < frames.length * 0.95) {
+      throw StateError(
+        'Incomplete frame sample: ${measured.length}/${frames.length} timings, '
+        'interrupted=$interrupted. Keep the app visible.',
+      );
+    }
+    return {
+      ...frameStats(measured),
+      'item_builds': builds,
+      'ticks': frames.length,
+      'elapsed_ms': window.elapsedMilliseconds,
+      'max_tick_gap_ms': maxGap.inMicroseconds / 1000,
+      'resumed': true,
+    };
+  } finally {
+    app.scrolling = false;
+    binding.removeTimingsCallback(collect);
+    listener.dispose();
+  }
+}
+
+void _startReceipt(String run, String variantLabel) {
   report['variant'] = variantLabel;
   report['run'] = run;
   report['kernel_tag'] = patchedKernel(0, 0, workset);
+  report['chip_weight'] = workset.chip.weight;
+  report['install_id'] = installId();
   report['started'] = DateTime.now().toUtc().toIso8601String();
   report['dart_version'] = Platform.version;
   report['dpr'] = ui.PlatformDispatcher.instance.views.first.devicePixelRatio;
   report['refresh_hz'] =
       ui.PlatformDispatcher.instance.views.first.display.refreshRate;
+}
+
+Future<void> _measure(_BenchState app) async {
   app.setStatus('micro');
   await Future<void>.delayed(const Duration(milliseconds: 300));
   report['micro'] = runMicro(workset);
@@ -295,26 +401,83 @@ Future<void> runAll(_BenchState app) async {
   report['transitions'] = runTransitions(workset);
   app.setStatus('frames');
   await Future<void>.delayed(const Duration(milliseconds: 500));
-  app.scrolling = true;
-  await Future<void>.delayed(const Duration(seconds: 3)); // warm-up frames
-  collector.timings.clear();
-  final buildsBefore = itemBuilds;
-  collector.recording = true;
-  await Future<void>.delayed(const Duration(seconds: 10));
-  collector.recording = false;
-  app.scrolling = false;
-  await Future<void>.delayed(const Duration(milliseconds: 500));
-  report['frames'] = frameStats(collector.timings);
-  (report['frames'] as Map<String, Object?>)['item_builds'] =
-      itemBuilds - buildsBefore;
+  report['frames'] = await sampleFrames(app);
   report['sink'] = sink;
   report['finished'] = DateTime.now().toUtc().toIso8601String();
+}
+
+Future<void> runAll(_BenchState app) async {
+  final run = consumeLaunchId(
+    Directory(documentsPath()),
+    Platform.environment['BENCH_RUN'],
+  );
+  _startReceipt(run, _env('BENCH_VARIANT', _variant));
+  await _measure(app);
+  writeResult(app);
+}
+
+Future<void> _runControlled(_BenchState app) async {
+  final launch = await _bridge.invokeMapMethod<String, String>('launch');
+  final controller = BenchControl(launch!['url']!, launch['token']!, _ca);
+  try {
+    app.setStatus('Connecting to controller');
+    final BenchAction request;
+    try {
+      request = await controller.action();
+    } on TimeoutException {
+      app.setStatus(
+        'Controller timed out. Allow local network access and relaunch.',
+      );
+      return;
+    }
+    report['action'] = request.action;
+    app.setStatus(request.action);
+    try {
+      _startReceipt(request.run, _variant);
+      report['running'] = runningPatch();
+      report['activation'] = await _bridge.invokeMapMethod<String, Object?>(
+        'activation',
+      );
+      switch (request.action) {
+        case 'check':
+          report['update_status'] = await Isolate.run(performUpdate);
+        case 'enroll':
+          report['enrolled'] = await enroll(controller, request.provision!);
+        case 'sample':
+          await _measure(app);
+        case 'probe':
+          break;
+      }
+      report['next'] = nextPatch();
+      report['selection'] = selectionStatus();
+      report['client_id_hash'] = await _bridge.invokeMethod<String>(
+        'clientIdHash',
+        installationId(),
+      );
+      report['finished'] ??= DateTime.now().toUtc().toIso8601String();
+    } catch (error) {
+      // HTTP and enrollment errors may contain account or transport details.
+      report['error'] = request.action == 'sample' && error is StateError
+          ? error.message
+          : '${request.action} failed (${error.runtimeType})';
+    }
+    await controller.finish(request, report);
+    app.setStatus(report['error'] as String? ?? 'DONE ${request.label}');
+  } finally {
+    controller.close();
+  }
+}
+
+void writeResult(_BenchState app) {
+  final variantLabel = report['variant'];
+  final run = report['run'];
   final dir = Directory(documentsPath());
   dir.createSync(recursive: true);
   final file = File('${dir.path}/bench_${variantLabel}_$run.json');
   final tmp = File('${file.path}.tmp');
   tmp.writeAsStringSync(const JsonEncoder.withIndent(' ').convert(report));
   tmp.renameSync(file.path);
+  if (report.containsKey('error')) return;
   app.setStatus('DONE ${file.uri.pathSegments.last}');
   // ignore: avoid_print
   print('BENCH_DONE ${file.path}');
@@ -322,15 +485,24 @@ Future<void> runAll(_BenchState app) async {
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
-  SchedulerBinding.instance.addTimingsCallback(collector.onTimings);
   runApp(
     BenchApp(
       onReady: (s) {
+        if (_ca.isNotEmpty) {
+          unawaited(
+            _runControlled(s).catchError((Object error) {
+              s.setStatus('Controller failure (${error.runtimeType})');
+            }),
+          );
+          return;
+        }
         unawaited(
           runAll(s).catchError((Object e, StackTrace st) {
             // ignore: avoid_print
             print('BENCH_ERROR $e\n$st');
             s.setStatus('ERROR $e');
+            report['error'] = e.toString();
+            writeResult(s);
           }),
         );
       },

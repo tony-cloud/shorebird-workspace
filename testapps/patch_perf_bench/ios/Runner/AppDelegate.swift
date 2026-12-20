@@ -1,50 +1,75 @@
+import CryptoKit
 import Flutter
-import OSLog
-import Security
 import UIKit
+
+#if LEGACY_BENCH_KEYS
+import Security
+#endif
 
 @main
 @objc class AppDelegate: FlutterAppDelegate, FlutterImplicitEngineDelegate {
+  #if LEGACY_BENCH_KEYS
   override init() {
     super.init()
-    // Device-test provisioning is supplied by the test runner, never bundled
-    // into the app or uploaded as release metadata. Subsequent cold launches
-    // retrieve the provisioned key from this app's device-only Keychain item.
     PatchTestKeys.provisionFromTestEnvironment()
     let registered = FlutterDartProject.setShorebirdAotPatchKeyProvider { keyID in
       PatchTestKeys.read(keyID: keyID)
     }
     precondition(registered, "Patch key provider must precede engine creation")
   }
+  #endif
 
   override func application(
     _ application: UIApplication,
     didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?
   ) -> Bool {
-    // Keep the display on so frame timing is collected during the benchmark.
     application.isIdleTimerDisabled = true
-    // Diagnostics: dump this process's own unified log (engine FML_LOG output)
-    // to Documents/oslog.txt shortly after launch, for copy-back via devicectl.
-    DispatchQueue.global().asyncAfter(deadline: .now() + 15) {
-      do {
-        let store = try OSLogStore(scope: .currentProcessIdentifier)
-        let entries = try store.getEntries()
-        var out = ""
-        for case let e as OSLogEntryLog in entries { out += "\(e.date) [\(e.subsystem)] \(e.composedMessage)\n" }
-        let docs = NSSearchPathForDirectoriesInDomains(.documentDirectory, .userDomainMask, true)[0]
-        try out.write(toFile: docs + "/oslog.txt", atomically: true, encoding: .utf8)
-      } catch {
-        NSLog("PERFBENCH oslog dump failed: %@", "\(error)")
-      }
-    }
     return super.application(application, didFinishLaunchingWithOptions: launchOptions)
   }
 
   func didInitializeImplicitFlutterEngine(_ engineBridge: FlutterImplicitEngineBridge) {
     GeneratedPluginRegistrant.register(with: engineBridge.pluginRegistry)
+    let channel = FlutterMethodChannel(
+      name: "dev.open_shorebird.patch_perf_bench",
+      binaryMessenger: engineBridge.applicationRegistrar.messenger()
+    )
+    channel.setMethodCallHandler { call, result in
+      switch call.method {
+      case "launch":
+        let process = ProcessInfo.processInfo
+        func value(_ option: String, _ variable: String) -> String? {
+          let arguments = process.arguments
+          if let index = arguments.firstIndex(of: option), index + 1 < arguments.count {
+            return arguments[index + 1]
+          }
+          return process.environment[variable]
+        }
+        result([
+          "url": value("--bench-url", "BENCH_URL") ?? "",
+          "token": value("--bench-token", "BENCH_TOKEN") ?? "",
+        ])
+      case "activation":
+        // The legacy benchmark engine predates this diagnostic.
+        let selector = NSSelectorFromString("shorebirdAotLinkActivation")
+        guard FlutterDartProject.responds(to: selector) else {
+          result(FlutterError(code: "missing_activation_api", message: nil, details: nil))
+          return
+        }
+        result(FlutterDartProject.perform(selector)?.takeUnretainedValue())
+      case "clientIdHash":
+        guard let id = call.arguments as? String, !id.isEmpty else {
+          result(FlutterError(code: "missing_installation_id", message: nil, details: nil))
+          return
+        }
+        result(SHA256.hash(data: Data(id.utf8)).map { String(format: "%02x", $0) }.joined())
+      default:
+        result(FlutterMethodNotImplemented)
+      }
+    }
   }
 }
 
+#if LEGACY_BENCH_KEYS
 private enum PatchTestKeys {
   static let service = "open-shorebird-patch-perf-bench"
 
@@ -80,7 +105,7 @@ private enum PatchTestKeys {
                  "Could not provision test patch key")
   }
 
-  // Benchmark-only convenience: build_key.sh substitutes the disposable local
+  // Benchmark-only convenience: with_key.sh substitutes the disposable local
   // test key here at build time (the committed placeholder is empty), because
   // devicectl launch environment is not reliably delivered to the process.
   static let embeddedKeyHex = "__PERF_KEY_HEX__"
@@ -113,3 +138,4 @@ private enum PatchTestKeys {
     return data
   }
 }
+#endif

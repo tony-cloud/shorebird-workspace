@@ -532,14 +532,14 @@ class Recorder(ThreadingHTTPServer):
 
     daemon_threads = True
 
-    def __init__(self, upstream, client, server, port=0):
+    def __init__(self, upstream, client, server, port=0, *, host='127.0.0.1', handler=None):
         self.upstream = upstream
         self.client = client
         self.current = DeviceTraffic()
         self.storage_authorization: list[bool] = []
         self.bind_installation = None
         self.authorize_delivery = None
-        super().__init__(('127.0.0.1', port), Proxy)
+        super().__init__((host, port), handler or Proxy)
         self.socket = server.wrap_socket(self.socket, server_side=True)
 
     def handle_error(self, _request, _address):
@@ -677,13 +677,16 @@ class Proxy(BaseHTTPRequestHandler):
             self.send_header('Connection', 'close')
             self.end_headers()
             if self.command != 'HEAD':
-                shutil.copyfileobj(response, self.wfile, 128 * 1024)
+                self.stream_response(response, traffic, delivery)
             self.close_connection = True
         except (OSError, ValueError, LifecycleError, apple.AppleError, wire.WireError, http.client.HTTPException):
             self.close_connection = True
         finally:
             if conn is not None:
                 conn.close()
+
+    def stream_response(self, response, traffic, delivery):
+        shutil.copyfileobj(response, self.wfile, 128 * 1024)
 
     do_GET = do_HEAD = do_POST = do_PUT = do_PATCH = do_DELETE = forward
 
@@ -1066,7 +1069,7 @@ class Lifecycle:
     wait_for = staticmethod(wait_for)
     validate_status = staticmethod(validate_status)
 
-    def __init__(self, args, work):
+    def __init__(self, args, work, *, resume=False):
         self.args = args
         self.work = work
         self.project = work / 'app'
@@ -1084,7 +1087,7 @@ class Lifecycle:
                                'XDG_DATA_HOME': 'data', 'PUB_CACHE': 'pub-cache',
                                'GRADLE_USER_HOME': 'gradle-home', 'TMPDIR': 'tmp'}.items():
             path = work / relative
-            path.mkdir(mode=0o700)
+            path.mkdir(mode=0o700, exist_ok=resume)
             self.env[name] = str(path)
         self.android_home = None
         if args.runtime == 'native-aot':
@@ -1290,7 +1293,7 @@ class Lifecycle:
         if self.gradle is None:
             raise InputRequired('Managed Flutter create requires compatible local Gradle on PATH or --gradle-bin')
 
-    def prepare_service_inputs(self, server_revision):
+    def prepare_service_inputs(self, server_revision, *, tls_factory=None):
         self.server_bin = self.args.server_bin.resolve()
         require(self.server_bin.is_file() and os.access(self.server_bin, os.X_OK), 'Go server binary is unavailable')
         go_tool = shutil.which('go', path=self.env.get('PATH'))
@@ -1301,7 +1304,7 @@ class Lifecycle:
         require(provenance['vcs_revision'] == server_revision,
                 'Supplied server binary has a different server source revision')
         self.private_inputs.extend(self.work / name for name in ('ip-leaf-key.pem', 'provider-ip-leaf-key.pem'))
-        self.tls = fixture_tls(self.work)
+        self.tls = (tls_factory or fixture_tls)(self.work)
         self.client_tls = tls_client(self.tls['update-ca.pem'])
         self.config = self.work / 'service-v3.json'
         self.private_inputs.append(self.config)
@@ -1309,13 +1312,16 @@ class Lifecycle:
         self.receipt.setdefault('inputs', {}).update({
             'server_build': provenance,
             'server_sha256': digest(self.server_bin),
-            'tls_fixture_manifest_sha256': TLS_MANIFEST,
             'update_ca_sha256': digest(self.tls['update-ca.der']),
-            'interpreter_provider_ca_sha256': digest(self.tls['provider-ca.der']),
             'update_leaf_pem_sha256': digest(self.tls['ip-leaf.pem']),
-            'interpreter_provider_leaf_pem_sha256': digest(self.tls['provider-ip-leaf.pem']),
-            'tls': 'loopback HTTPS, isolated roots and hostname verification',
         })
+        if tls_factory is None:
+            self.receipt['inputs'].update({
+                'tls_fixture_manifest_sha256': TLS_MANIFEST,
+                'interpreter_provider_ca_sha256': digest(self.tls['provider-ca.der']),
+                'interpreter_provider_leaf_pem_sha256': digest(self.tls['provider-ip-leaf.pem']),
+                'tls': 'loopback HTTPS, isolated roots and hostname verification',
+            })
         self.native_master = b64(secrets.token_bytes(32))
         self.account_session = secrets.token_urlsafe(32)
         self.subject_ref = str(uuid.uuid4())
@@ -1529,11 +1535,11 @@ class Lifecycle:
                                                     self.tls['provider-ip-leaf-key.pem']))
             self.proxy.authorize_delivery = self.authorize_apple_delivery
         self.port = self.proxy.server_port
-        self.origin = f'https://127.0.0.1:{self.port}'
+        self.origin = f'https://{self.proxy.server_address[0]}:{self.port}'
         self.server_env['SERVER_BASE_URL'] = self.origin
         write_json(self.config, self.service_document())
         self.start_server()
-        self.api = Api(self.port, self.client_tls)
+        self.api = Api(self.go_port if self.runtime_profile == 'ios-aot-link' else self.port, self.client_tls)
         session = self.api.send('POST', '/auth/token', {'email': self.admin, 'password': self.admin_password},
                                 authenticated=False)
         self.api.token = session['token']
@@ -1550,6 +1556,15 @@ class Lifecycle:
         self.app_route = '/api/v1/apps/' + self.app_id
         write_json(self.config, self.service_document(self.app_id))
         self.start_server()
+        self.configure_publisher()
+        self.role_policy = self.policy()
+        write_json(self.work / 'update-role-policy.json', self.role_policy)
+        self.receipt['app_id'] = self.app_id
+        self.receipt['service_origin'] = self.origin
+        if self.apple:
+            self.host.validate_runtime()
+
+    def configure_publisher(self):
         manifest = self.store.key('build-manifest')
         self.cli_env = {
             **self.env, 'SHOREBIRD_HOSTED_URL': self.origin,
@@ -1567,12 +1582,6 @@ class Lifecycle:
         self.verifier_env = {name: value for name, value in self.cli_env.items()
                              if name not in ('SHOREBIRD_TOKEN', 'JWT_SECRET', 'DATABASE_URL', 'DEFAULT_ADMIN_PASSWORD',
                                              'SHOREBIRD_BUILD_MANIFEST_SIGNER', 'SHOREBIRD_PATCH_ARTIFACT_SIGNER')}
-        self.role_policy = self.policy()
-        write_json(self.work / 'update-role-policy.json', self.role_policy)
-        self.receipt['app_id'] = self.app_id
-        self.receipt['service_origin'] = self.origin
-        if self.apple:
-            self.host.validate_runtime()
 
     def policy(self, revoked=()):
         return {'expires_at': str(int(time.time()) + 12 * 60 * 60),
@@ -2461,7 +2470,7 @@ def server_build_info(raw):
 
 
 def display_argv(args):
-    scrub = {'--signer', '-storepass:file', '-keypass:file', '--ks-pass', '--pwfile', '-keystore', '--ks', '-i',
+    scrub = {'--bench-token', '--signer', '-storepass:file', '-keypass:file', '--ks-pass', '--pwfile', '-keystore', '--ks', '-i',
              '-D', '--dart-define', '--dart-define-from-file'}
     return ['<private fixture reference>' if (index and args[index - 1] in scrub)
             or item.startswith(('-D', '--dart-define=', '--dart-define-from-file=')) else item
