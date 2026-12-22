@@ -2060,7 +2060,7 @@ jobs:
             python3 -m zipfile -c "$GITHUB_WORKSPACE/dart-sdk-windows-x64.zip" dart-sdk
           )
           release_sdk_extract_dir="$(mktemp -d)"
-          unzip -q dart-sdk-windows-x64.zip -d "$release_sdk_extract_dir"
+          python3 -m zipfile -e dart-sdk-windows-x64.zip "$release_sdk_extract_dir"
           test -x "$release_sdk_extract_dir/dart-sdk/bin/dart.exe"
           "$release_sdk_extract_dir/dart-sdk/bin/dart.exe" --version
           ./scripts/write_sha256.sh custom-dart-sdk-windows-x64.tar.gz custom-dart-sdk-windows-x64.tar.gz.sha256
@@ -4553,7 +4553,7 @@ jobs:
               if missing:
                   raise SystemExit(f"missing Windows engine files: {sorted(missing)}")
           PYZIP
-          unzip -q "$engine_extract_dir/windows-engine/windows-x64-flutter.zip" -d "$engine_extract_dir/windows-tools"
+          python3 -m zipfile -e "$engine_extract_dir/windows-engine/windows-x64-flutter.zip" "$engine_extract_dir/windows-tools"
           "$engine_extract_dir/windows-tools/gen_snapshot.exe" --version
           python3 - "$engine_extract_dir/windows-tools/flutter_windows.dll" <<'PYDLL'
           import ctypes
@@ -4727,7 +4727,11 @@ jobs:
                   raise SystemExit(f"missing executable snapshotter: {name}")
           PYZIP
           snapshotter_smoke="$(mktemp -d)"
-          unzip -q "$mirror_root/${{ matrix.host }}.zip" -d "$snapshotter_smoke"
+          if [[ "${{ matrix.host }}" == windows-x64 ]]; then
+            python3 -m zipfile -e "$mirror_root/${{ matrix.host }}.zip" "$snapshotter_smoke"
+          else
+            unzip -q "$mirror_root/${{ matrix.host }}.zip" -d "$snapshotter_smoke"
+          fi
           if [[ "${{ matrix.host }}" == darwin-x64 ]]; then
             codesign --force --sign - "$snapshotter_smoke/gen_snapshot"
             lipo "$snapshotter_smoke/gen_snapshot" -verify_arch arm64
@@ -5267,7 +5271,7 @@ jobs:
             python3 -m zipfile -c "$GITHUB_WORKSPACE/dart-sdk-windows-arm64.zip" dart-sdk
           )
           release_sdk_extract_dir="$(mktemp -d)"
-          unzip -q dart-sdk-windows-arm64.zip -d "$release_sdk_extract_dir"
+          python3 -m zipfile -e dart-sdk-windows-arm64.zip "$release_sdk_extract_dir"
           test -x "$release_sdk_extract_dir/dart-sdk/bin/dart.exe"
           "$release_sdk_extract_dir/dart-sdk/bin/dart.exe" --version
           ./scripts/write_sha256.sh custom-dart-sdk-windows-arm64.tar.gz custom-dart-sdk-windows-arm64.tar.gz.sha256
@@ -6383,7 +6387,7 @@ jobs:
               if missing:
                   raise SystemExit(f"missing Windows engine files: {sorted(missing)}")
           PYZIP
-          unzip -q "$engine_extract_dir/windows-engine/windows-arm64-flutter.zip" -d "$engine_extract_dir/windows-tools"
+          "$NATIVE_PYTHON" -m zipfile -e "$engine_extract_dir/windows-engine/windows-arm64-flutter.zip" "$engine_extract_dir/windows-tools"
           "$engine_extract_dir/windows-tools/gen_snapshot.exe" --version
           "$NATIVE_PYTHON" - "$engine_extract_dir/windows-tools/flutter_windows.dll" <<'PYDLL'
           import ctypes
