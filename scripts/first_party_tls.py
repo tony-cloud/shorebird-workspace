@@ -168,6 +168,7 @@ def validate_compiled_policy(config: bytes, decoded: dict, now: dt.datetime) -> 
     """Validate the opt-in on authenticated bytes and their strict YAML mapping."""
     if any(_contains_ca(value) for value in decoded.values()):
         raise TLSConfigurationError('CA must be a top-level YAML field')
+    validate_compiled_spki_pins(config, decoded)
     if UPDATE_SERVICE_CA not in decoded:
         return None
     if (decoded.get('security_profile') not in ('hardened', 'hardened-diversified')

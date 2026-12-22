@@ -226,6 +226,56 @@ class LifecycleTest(unittest.TestCase):
                             'desktop', '--platform', 'linux', '--app', str(bundle)])
             self.assertEqual(code, 1)
 
+    def test_in_place_repair_data_sentinel_and_app_outcome_pairing(self):
+        with tempfile.TemporaryDirectory() as directory:
+            sentinel = Path(directory) / 'app_state.dat'
+            sentinel.write_bytes(b'persistent-user-sentinel-v1')
+            expected_sha = hl._sha256_file(sentinel)
+
+            evidence = hl.Evidence(
+                'macos', 'app.app',
+                in_place_repair=True,
+                app_outcome_pattern=r'APP_OUTCOME=[A-Z_]+',
+                expected_data_sentinel_sha256=expected_sha,
+            )
+
+            def launch(variant, run):
+                if variant == 'tampered-config':
+                    return 'integrity check failed: config_digest_mismatch (50 us)\nAPP_OUTCOME=BUNDLED_BASE'
+                if variant == 'replaced-engine':
+                    return 'integrity check failed: module_mismatch (80 us)\nAPP_OUTCOME=BUNDLED_BASE'
+                return f'Integrity check passed ({100 + run} us)\nAPP_OUTCOME=VERIFIED'
+
+            result = hl.run_lifecycle(
+                evidence, 2, launch,
+                read_sentinel=lambda: hl._sha256_file(sentinel),
+            )
+            self.assertTrue(result['accepted'], result['failures'])
+            self.assertTrue(result['in_place_repair'])
+            self.assertTrue(result['data_preserved'])
+            self.assertEqual(result['startup_cost']['p95_us'], 102)
+            self.assertTrue(all(l['app_outcome'] for l in result['launches']))
+
+            # Corrupted sentinel during tamper/repair must fail acceptance.
+            bad_evidence = hl.Evidence(
+                'macos', 'app.app',
+                in_place_repair=True,
+                expected_data_sentinel_sha256=expected_sha,
+            )
+
+            def launch_corrupt(variant, run):
+                if variant == 'reinstalled':
+                    sentinel.write_bytes(b'wiped!')
+                return launch(variant, run)
+
+            bad = hl.run_lifecycle(
+                bad_evidence, 1, launch_corrupt,
+                read_sentinel=lambda: hl._sha256_file(sentinel),
+            )
+            self.assertFalse(bad['accepted'])
+            self.assertFalse(bad['data_preserved'])
+            self.assertTrue(any('data sentinel changed' in f for f in bad['failures']))
+
 
 if __name__ == '__main__':
     unittest.main()

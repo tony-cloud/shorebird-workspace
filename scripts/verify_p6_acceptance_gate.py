@@ -1,0 +1,205 @@
+#!/usr/bin/env python3
+"""Aggregate and validate P4, P5, and P6 acceptance receipts honestly.
+
+Enforces the P6 contract ("Accept only the combinations exercised"):
+  - Separates host/emulator/VM/development-key evidence from physical-device,
+    store-signed, and production-key evidence so local fixtures can never
+    masquerade as production release certification.
+  - Verifies each supplied P6 lifecycle receipt (`accepted == true`, optional
+    `in_place_repair` + `data_preserved == true`), export-surface verdict
+    (`accepted == true`), P5 receipt, and P4 matrix summary.
+  - Marks every unexercised or incomplete target/profile explicitly as
+    `unadvertised`.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+from pathlib import Path
+
+
+ADVERTISABLE_TARGETS: tuple[str, ...] = (
+    'android-arm64:hardened',
+    'macos-arm64:hardened',
+    'ios-arm64:hardened',
+    'windows-arm64:hardened',
+    'linux-x64:hardened',
+    'macos-arm64:hardened-diversified',
+)
+
+EVIDENCE_TIERS = (
+    'unadvertised',
+    'host-or-unit-only',
+    'emulator-or-vm-dev-keys',
+    'physical-device-dev-keys',
+    'production-certified',
+)
+
+
+def classify_lifecycle_tier(lifecycle: dict, *, physical_device: bool, production_keys: bool) -> str:
+    if not lifecycle.get('accepted', False):
+        return 'unadvertised'
+    release = lifecycle.get('release') or {}
+    dev_exc = str(release.get('security_development_exceptions', '')).lower() == 'true'
+    if production_keys and physical_device and not dev_exc:
+        return 'production-certified'
+    if physical_device:
+        return 'physical-device-dev-keys'
+    return 'emulator-or-vm-dev-keys'
+
+
+def evaluate_acceptance(
+    *,
+    p5_receipt: dict | None = None,
+    lifecycles: list[tuple[str, dict, bool, bool]] | None = None,
+    surfaces: list[tuple[str, dict]] | None = None,
+    p4_matrix: dict | None = None,
+    require_in_place_repair: bool = False,
+) -> dict:
+    """Validate cross-phase P4/P5/P6 receipts and build an honest target matrix."""
+    errors: list[str] = []
+    targets: dict[str, dict] = {
+        key: {
+            'tier': 'unadvertised',
+            'lifecycle_passed': False,
+            'in_place_repair_data_preserved': None,
+            'export_surface_passed': False,
+            'toolchain_id': None,
+            'notes': [],
+        }
+        for key in ADVERTISABLE_TARGETS
+    }
+
+    p5_status = 'missing'
+    if p5_receipt is not None:
+        if p5_receipt.get('schema') != 'open-shorebird.hardening-p5-validation':
+            errors.append(f"unexpected P5 receipt schema: {p5_receipt.get('schema')!r}")
+        else:
+            p5_status = p5_receipt.get('status', 'unknown')
+            if p5_status != 'passed_host_and_unit_gate':
+                errors.append(f'P5 receipt status is not passed_host_and_unit_gate: {p5_status!r}')
+            else:
+                targets['macos-arm64:hardened-diversified']['tier'] = 'host-or-unit-only'
+                targets['macos-arm64:hardened-diversified']['notes'].append(
+                    'P5 host runtime/FFI/transport gate passed; full Flutter app + physical device pending'
+                )
+
+    p4_status = 'missing'
+    if p4_matrix is not None:
+        if p4_matrix.get('status') == 'passed' and p4_matrix.get('live_gate') == 'open':
+            p4_status = 'passed'
+        else:
+            p4_status = p4_matrix.get('status', 'incomplete')
+            errors.append(f'P4 matrix is not passed/open: status={p4_status!r}')
+
+    for target_key, surface in (surfaces or []):
+        if surface.get('schema') != 'open-shorebird.export-surface-verdict':
+            errors.append(f'{target_key}: invalid export-surface schema {surface.get("schema")!r}')
+            continue
+        entry = targets.setdefault(target_key, {
+            'tier': 'unadvertised',
+            'lifecycle_passed': False,
+            'in_place_repair_data_preserved': None,
+            'export_surface_passed': False,
+            'toolchain_id': None,
+            'notes': [],
+        })
+        if surface.get('accepted') is True:
+            entry['export_surface_passed'] = True
+        else:
+            errors.append(f'{target_key}: export surface failed: {surface.get("failures")}')
+
+    for target_key, lifecycle, physical_device, production_keys in (lifecycles or []):
+        if lifecycle.get('schema') != 'open-shorebird.hardened-lifecycle-evidence':
+            errors.append(f'{target_key}: invalid lifecycle schema {lifecycle.get("schema")!r}')
+            continue
+        entry = targets.setdefault(target_key, {
+            'tier': 'unadvertised',
+            'lifecycle_passed': False,
+            'in_place_repair_data_preserved': None,
+            'export_surface_passed': False,
+            'toolchain_id': None,
+            'notes': [],
+        })
+        if not lifecycle.get('accepted', False):
+            errors.append(f'{target_key}: lifecycle failed: {lifecycle.get("failures")}')
+            continue
+        release = lifecycle.get('release') or {}
+        if production_keys and str(release.get('security_development_exceptions', '')).lower() == 'true':
+            errors.append(f'{target_key}: cannot claim production_keys when security_development_exceptions is true')
+            continue
+        if require_in_place_repair and not (lifecycle.get('in_place_repair') and lifecycle.get('data_preserved')):
+            errors.append(f'{target_key}: require_in_place_repair set, but data_preserved is not verified true')
+            continue
+        entry['lifecycle_passed'] = True
+        entry['in_place_repair_data_preserved'] = lifecycle.get('data_preserved')
+        entry['toolchain_id'] = release.get('toolchain_id')
+        tier = classify_lifecycle_tier(lifecycle, physical_device=physical_device, production_keys=production_keys)
+        if EVIDENCE_TIERS.index(tier) > EVIDENCE_TIERS.index(entry['tier']):
+            entry['tier'] = tier
+
+    production_ready_targets = [k for k, v in targets.items() if v['tier'] == 'production-certified']
+    unadvertised_targets = [k for k, v in targets.items() if v['tier'] == 'unadvertised']
+
+    return {
+        'schema': 'open-shorebird.p6-acceptance-report',
+        'version': 1,
+        'valid': not errors,
+        'errors': errors,
+        'p4_matrix_status': p4_status,
+        'p5_gate_status': p5_status,
+        'production_ready_targets': sorted(production_ready_targets),
+        'unadvertised_targets': sorted(unadvertised_targets),
+        'targets': targets,
+    }
+
+
+def _parse_spec(raw: str) -> tuple[str, Path]:
+    if '=' not in raw:
+        raise ValueError(f'expected TARGET=PATH, got {raw!r}')
+    target, path = raw.split('=', 1)
+    return target.strip(), Path(path.strip())
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--p5-receipt', type=Path)
+    parser.add_argument('--p4-matrix', type=Path)
+    parser.add_argument('--surface', action='append', default=[], help='TARGET=SURFACE_VERDICT_JSON')
+    parser.add_argument('--lifecycle', action='append', default=[], help='TARGET=LIFECYCLE_JSON (emulator/VM/dev-keys)')
+    parser.add_argument('--device-lifecycle', action='append', default=[], help='TARGET=LIFECYCLE_JSON (physical device, dev keys)')
+    parser.add_argument('--production-lifecycle', action='append', default=[], help='TARGET=LIFECYCLE_JSON (physical device, production keys)')
+    parser.add_argument('--require-in-place-repair', action='store_true')
+    parser.add_argument('--output', type=Path)
+    args = parser.parse_args(argv)
+
+    p5 = json.loads(args.p5_receipt.read_text(encoding='utf-8')) if args.p5_receipt else None
+    p4 = json.loads(args.p4_matrix.read_text(encoding='utf-8')) if args.p4_matrix else None
+    surfaces = [(t, json.loads(p.read_text(encoding='utf-8'))) for t, p in (_parse_spec(s) for s in args.surface)]
+    lifecycles = []
+    for raw, phys, prod in (
+        *[(s, False, False) for s in args.lifecycle],
+        *[(s, True, False) for s in args.device_lifecycle],
+        *[(s, True, True) for s in args.production_lifecycle],
+    ):
+        t, p = _parse_spec(raw)
+        lifecycles.append((t, json.loads(p.read_text(encoding='utf-8')), phys, prod))
+
+    report = evaluate_acceptance(
+        p5_receipt=p5,
+        lifecycles=lifecycles,
+        surfaces=surfaces,
+        p4_matrix=p4,
+        require_in_place_repair=args.require_in_place_repair,
+    )
+    rendered = json.dumps(report, indent=2, sort_keys=True) + '\n'
+    if args.output:
+        args.output.parent.mkdir(parents=True, exist_ok=True)
+        args.output.write_text(rendered, encoding='utf-8')
+    print(rendered, end='')
+    return 0 if report['valid'] else 1
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())

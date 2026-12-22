@@ -310,6 +310,8 @@ class Launch:
     outcome: str
     code: str | None
     micros: int | None
+    app_outcome: str | None = None
+    data_sentinel_sha256: str | None = None
 
 
 @dataclass
@@ -318,10 +320,36 @@ class Evidence:
     subject: str
     launches: list[Launch] = field(default_factory=list)
     release: dict = field(default_factory=dict)
+    in_place_repair: bool = False
+    app_outcome_pattern: str | None = None
+    expected_data_sentinel_sha256: str | None = None
+    artifact_verification: dict | None = None
+    surface: dict | None = None
 
-    def add(self, variant: str, run: int, text: str) -> Launch:
+    def add(
+        self,
+        variant: str,
+        run: int,
+        text: str,
+        *,
+        data_sentinel_sha256: str | None = None,
+    ) -> Launch:
         parsed = parse_integrity(text)
-        launch = Launch(variant, run, integrity_lines(text), parsed['outcome'], parsed['code'], parsed['micros'])
+        app_outcome = None
+        if self.app_outcome_pattern:
+            match = re.search(self.app_outcome_pattern, text, re.M)
+            if match:
+                app_outcome = match.group(0).strip()
+        launch = Launch(
+            variant,
+            run,
+            integrity_lines(text),
+            parsed['outcome'],
+            parsed['code'],
+            parsed['micros'],
+            app_outcome=app_outcome,
+            data_sentinel_sha256=data_sentinel_sha256,
+        )
         self.launches.append(launch)
         return launch
 
@@ -335,14 +363,49 @@ class Evidence:
                 if launch.outcome != outcome or (code and launch.code != code):
                     failures.append(f'{variant} run {launch.run}: {launch.outcome} {launch.code or ""}'
                                     f' (expected {outcome} {code or ""})'.rstrip())
+                if self.app_outcome_pattern and launch.app_outcome is None:
+                    failures.append(f'{variant} run {launch.run}: missing app outcome matching {self.app_outcome_pattern!r}')
+                if self.expected_data_sentinel_sha256 is not None:
+                    if launch.data_sentinel_sha256 != self.expected_data_sentinel_sha256:
+                        failures.append(
+                            f'{variant} run {launch.run}: data sentinel changed '
+                            f'({launch.data_sentinel_sha256} != {self.expected_data_sentinel_sha256})'
+                        )
+        if self.artifact_verification is not None and not self.artifact_verification.get('verified', False):
+            failures.append('artifact_verification: failed')
         samples = [launch.micros for launch in self.launches
                    if launch.outcome == 'passed' and launch.micros is not None]
         cost = None
         if samples:
             ordered = sorted(samples)
-            cost = {'samples_us': samples, 'p50_us': int(statistics.median(ordered)),
-                    'max_us': ordered[-1], 'min_us': ordered[0]}
-        return {'accepted': not failures, 'failures': failures, 'startup_cost': cost}
+            p95_idx = min(len(ordered) - 1, int((len(ordered) - 1) * 0.95 + 0.5))
+            cost = {
+                'samples_us': samples,
+                'p50_us': int(statistics.median(ordered)),
+                'p95_us': ordered[p95_idx],
+                'max_us': ordered[-1],
+                'min_us': ordered[0],
+            }
+        data_preserved = None
+        if self.expected_data_sentinel_sha256 is not None:
+            data_preserved = bool(self.launches) and all(
+                launch.data_sentinel_sha256 == self.expected_data_sentinel_sha256
+                for launch in self.launches
+            )
+        result = {
+            'accepted': not failures,
+            'failures': failures,
+            'startup_cost': cost,
+        }
+        if self.in_place_repair:
+            result['in_place_repair'] = True
+        if data_preserved is not None:
+            result['data_preserved'] = data_preserved
+        if self.artifact_verification is not None:
+            result['artifact_verification'] = self.artifact_verification
+        if self.surface is not None:
+            result['surface'] = self.surface
+        return result
 
     def to_json(self) -> dict:
         return {
@@ -376,13 +439,28 @@ def release_facts(config: bytes) -> dict:
     return facts
 
 
+def _sha256_file(path: Path) -> str | None:
+    import hashlib
+    if not path.is_file():
+        return None
+    h = hashlib.sha256()
+    with path.open('rb') as handle:
+        for chunk in iter(lambda: handle.read(65536), b''):
+            h.update(chunk)
+    return h.hexdigest()
+
+
 def run_lifecycle(evidence: Evidence, runs: int,
-                  launch: Callable[[str, int], str]) -> dict:
+                  launch: Callable[[str, int], str],
+                  *,
+                  read_sentinel: Callable[[], str | None] | None = None) -> dict:
     """baseline xN, tampered-config, replaced-engine, reinstalled xN."""
     for variant, count in (('baseline', runs), ('tampered-config', 1), ('replaced-engine', 1),
                            ('reinstalled', runs)):
         for run in range(1, count + 1):
-            launched = evidence.add(variant, run, launch(variant, run))
+            output = launch(variant, run)
+            sentinel = read_sentinel() if read_sentinel is not None else None
+            launched = evidence.add(variant, run, output, data_sentinel_sha256=sentinel)
             detail = launched.code or (f'({launched.micros} us)' if launched.micros is not None else '')
             print(f'[lifecycle] {variant} #{run}: {launched.outcome} {detail}'.rstrip(), flush=True)
     return evidence.to_json()
@@ -403,7 +481,9 @@ def _run_capture(argv: list[str], seconds: float, cwd: Path | None = None) -> tu
 
 
 def desktop_launcher(platform: str, app: Path, work: Path, seconds: float,
-                     executable: str | None) -> Callable[[str, int], str]:
+                     executable: str | None,
+                     *,
+                     in_place_repair: bool = False) -> Callable[[str, int], str]:
     def resign(target: Path, layout: Layout) -> None:
         if platform == 'macos':
             for path in (layout.engine.parents[2], target):  # FlutterMacOS.framework, the app
@@ -411,12 +491,30 @@ def desktop_launcher(platform: str, app: Path, work: Path, seconds: float,
                                capture_output=True)
 
     copies: dict[str, Path] = {}
+    installed_in_place = {'variant': None, 'path': work / 'in-place' / app.name}
 
     def launch(variant: str, run: int) -> str:
-        if variant not in copies:
-            copies[variant] = prepare_variant(
-                platform, app, work, variant if variant != 'reinstalled' else 'reinstalled', resign, executable)
-        layout = desktop_layout(platform, copies[variant], executable)
+        if in_place_repair:
+            target = installed_in_place['path']
+            if installed_in_place['variant'] != variant:
+                if target.exists():
+                    shutil.rmtree(target)
+                target.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copytree(app, target, symlinks=True)
+                layout = desktop_layout(platform, target, executable)
+                if variant == 'tampered-config':
+                    layout.config.write_bytes(tamper_config(layout.config.read_bytes()))
+                elif variant == 'replaced-engine':
+                    layout.engine.write_bytes(flip_measured_byte(layout.engine.read_bytes()))
+                    resign(target, layout)
+                installed_in_place['variant'] = variant
+            bundle_path = target
+        else:
+            if variant not in copies:
+                copies[variant] = prepare_variant(
+                    platform, app, work, variant if variant != 'reinstalled' else 'reinstalled', resign, executable)
+            bundle_path = copies[variant]
+        layout = desktop_layout(platform, bundle_path, executable)
         output, pid = _run_capture([str(layout.executable)], seconds, cwd=layout.executable.parent)
         if platform == 'macos':
             # The updater logs through os_log; the engine's refusal also reaches stderr.
@@ -457,8 +555,13 @@ def android_launcher(args, work: Path) -> Callable[[str, int], str]:
         if variant not in apks:
             apks[variant] = build(variant)
         if installed['variant'] != variant:
-            subprocess.run(adb + ['uninstall', args.package], capture_output=True)
-            subprocess.run(adb + ['install', str(apks[variant])], check=True, capture_output=True)
+            if getattr(args, 'in_place_repair', False):
+                if installed['variant'] is None:
+                    subprocess.run(adb + ['uninstall', args.package], capture_output=True)
+                subprocess.run(adb + ['install', '-r', str(apks[variant])], check=True, capture_output=True)
+            else:
+                subprocess.run(adb + ['uninstall', args.package], capture_output=True)
+                subprocess.run(adb + ['install', str(apks[variant])], check=True, capture_output=True)
             installed['variant'] = variant
         subprocess.run(adb + ['shell', 'am', 'force-stop', args.package], check=True)
         subprocess.run(adb + ['logcat', '-c'], check=True)
@@ -509,6 +612,16 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument('--runs', type=int, default=5, help='baseline and reinstalled launches (startup cost)')
     parser.add_argument('--seconds', type=float, default=6.0, help='how long each launch runs')
     parser.add_argument('--work', type=Path, help='work directory for mutated copies (default: a temp dir)')
+    parser.add_argument('--in-place-repair', action='store_true',
+                        help='replace the same installed bundle/package in place (adb install -r on Android) without wiping app data')
+    parser.add_argument('--data-sentinel-file', type=Path,
+                        help='path to an app-data sentinel file whose SHA-256 must stay unchanged across baseline, tamper, and repair')
+    parser.add_argument('--app-outcome-regex',
+                        help='optional regex that must match application-visible output on every launch')
+    parser.add_argument('--measure-surface', action='store_true',
+                        help='measure packaged binary/export surface with scripts/inventory_release_binaries.py')
+    parser.add_argument('--verify-artifact-flutter', type=Path,
+                        help='optional path to managed flutter binary to run shorebird-verify-artifact before lifecycle')
     sub = parser.add_subparsers(dest='command', required=True)
     desktop = sub.add_parser('desktop')
     desktop.add_argument('--platform', required=True, choices=('macos', 'linux', 'windows'))
@@ -539,21 +652,74 @@ def main(argv: list[str] | None = None) -> int:
     try:
         if args.command == 'desktop':
             layout = desktop_layout(args.platform, args.app, args.executable)
-            evidence = Evidence(args.platform, str(args.app))
+            evidence = Evidence(
+                args.platform,
+                str(args.app),
+                in_place_repair=args.in_place_repair,
+                app_outcome_pattern=args.app_outcome_regex,
+            )
             evidence.release = release_facts(layout.config.read_bytes())
-            launcher = desktop_launcher(args.platform, args.app, work, args.seconds, args.executable)
+            launcher = desktop_launcher(
+                args.platform, args.app, work, args.seconds, args.executable,
+                in_place_repair=args.in_place_repair,
+            )
+            verify_platform = args.platform
+            surface_subject = args.app
         elif args.command == 'android':
             with zipfile.ZipFile(args.apk) as apk:
                 config = apk.read('assets/flutter_assets/shorebird.yaml')
-            evidence = Evidence('android', args.apk)
+            evidence = Evidence(
+                'android',
+                args.apk,
+                in_place_repair=args.in_place_repair,
+                app_outcome_pattern=args.app_outcome_regex,
+            )
             evidence.release = release_facts(config)
             launcher = android_launcher(args, work)
+            verify_platform = 'android'
+            surface_subject = Path(args.apk)
         else:
             layout = desktop_layout('ios', Path(args.app))
-            evidence = Evidence('ios', args.app)
+            evidence = Evidence(
+                'ios',
+                args.app,
+                in_place_repair=args.in_place_repair,
+                app_outcome_pattern=args.app_outcome_regex,
+            )
             evidence.release = release_facts(layout.config.read_bytes())
             launcher = ios_launcher(args, work)
-        result = run_lifecycle(evidence, args.runs, launcher)
+            verify_platform = 'ios'
+            surface_subject = Path(args.app)
+
+        if args.verify_artifact_flutter:
+            verify_proc = subprocess.run(
+                [str(args.verify_artifact_flutter), '--no-version-check',
+                 'shorebird-verify-artifact', f'--platform={verify_platform}',
+                 str(surface_subject)],
+                capture_output=True, text=True,
+            )
+            evidence.artifact_verification = {
+                'verified': verify_proc.returncode == 0,
+                'returncode': verify_proc.returncode,
+                'stdout': verify_proc.stdout.strip(),
+                'stderr': verify_proc.stderr.strip(),
+            }
+        if args.measure_surface:
+            inv_script = Path(__file__).resolve().parent / 'inventory_release_binaries.py'
+            inv_out = work / 'surface-inventory.json'
+            subprocess.run(
+                [sys.executable, str(inv_script), '--output', str(inv_out), str(surface_subject)],
+                check=True, capture_output=True, text=True,
+            )
+            evidence.surface = json.loads(inv_out.read_text(encoding='utf-8'))
+        read_sentinel = None
+        if args.data_sentinel_file:
+            initial = _sha256_file(args.data_sentinel_file)
+            if initial is None:
+                raise LifecycleError(f'data sentinel file does not exist: {args.data_sentinel_file}')
+            evidence.expected_data_sentinel_sha256 = initial
+            read_sentinel = lambda: _sha256_file(args.data_sentinel_file)
+        result = run_lifecycle(evidence, args.runs, launcher, read_sentinel=read_sentinel)
     except (LifecycleError, subprocess.CalledProcessError, OSError, KeyError) as error:
         print(f'error: {error}', file=sys.stderr)
         return 1
