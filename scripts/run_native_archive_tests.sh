@@ -41,9 +41,9 @@ tests=(
 # Keep the larger builder/release-command suites targeted. Each expected case
 # runs separately: removing or renaming it must fail with no matching tests.
 macos_interpreter_cases=(
-  'test/src/commands/release/release_command_test.dart|macOS requires full profile, explicit ARM64 and managed trust'
-  'test/src/commands/release/release_command_test.dart|macOS encrypted release rejects weakened signing installOnly=false'
-  'test/src/commands/release/release_command_test.dart|macOS encrypted release rejects weakened signing installOnly=true'
+  'test/src/commands/release/release_command_test.dart|macOS requires full replacement and explicit architecture'
+  'test/src/commands/release/release_command_test.dart|with patch_verification: install_only'
+  'test/src/commands/release/release_command_test.dart|with patch_response_verification: optional'
   'test/src/artifact_builder/artifact_builder_test.dart|macos/arm64 full profile generates portable registrant inputs: false'
   'test/src/artifact_builder/artifact_builder_test.dart|macos/arm64 full profile generates portable registrant inputs: true'
   'test/src/artifact_builder/artifact_builder_test.dart|macos/x64 full profile generates portable registrant inputs: false'
