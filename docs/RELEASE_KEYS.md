@@ -153,6 +153,8 @@ signer instead. Root keys are always local PEM files, kept offline.
 | `rotate root [--root-keys n --threshold k]` | Root version N+1 signed by both thresholds, delegations re-signed under it; installed engines follow the chain. `--repin` pins the new version in new engines. |
 | `rotate server-update --stage add` → `activate` → `retire` | Adds a second pinned update key (publish a release signed by the old key), then signs with the new key, then drops the old one (SELF_UPDATE.md, "Rotation"). |
 | `renew` | Delegations version N+1 with the same keys and a later expiry. |
+| `scripts/first_party_tls.py spki-pin CERT1 CERT2` | Computes canonical `sha256/<b64>` SPKI pins and prints the `update_service_spki_pins:` YAML line (requires current + backup pins, §11.12). |
+| `scripts/first_party_tls.py check-spki-pins --pins NEW --previous-pins OLD --cert ACTIVE` | Verifies syntax, active certificate coverage, and non-empty zero-downtime overlap before rotating TLS keys on the update service. |
 
 Each takes `--write-repo-pins` and `--apply-github` like `init` and updates
 only what changed.

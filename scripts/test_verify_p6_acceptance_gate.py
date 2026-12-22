@@ -144,6 +144,28 @@ class AcceptanceGateTest(unittest.TestCase):
         self.assertEqual(bad_report['p5_benchmark_status'], 'noisy_host')
         self.assertEqual(bad_report['p5_extraction_status'], 'failed')
 
+    def test_validates_real_p4_matrix_schema_cells(self) -> None:
+        p4_ok = {
+            'schema': 'open-shorebird.p4-matrix',
+            'version': 1,
+            'live_gate': 'open',
+            'provider_callbacks': 'unobserved',
+            'cells': [
+                {'runtime': 'interpreter', 'database': 'postgres'},
+                {'runtime': 'interpreter', 'database': 'sqlite'},
+                {'runtime': 'native-aot', 'database': 'postgres'},
+                {'runtime': 'native-aot', 'database': 'sqlite'},
+            ],
+        }
+        report = gate.evaluate_acceptance(p4_matrix=p4_ok)
+        self.assertTrue(report['valid'], report['errors'])
+        self.assertEqual(report['p4_matrix_status'], 'passed')
+
+        p4_incomplete = {**p4_ok, 'cells': p4_ok['cells'][:3]}
+        bad = gate.evaluate_acceptance(p4_matrix=p4_incomplete)
+        self.assertFalse(bad['valid'])
+        self.assertEqual(bad['p4_matrix_status'], 'incomplete')
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -142,7 +142,33 @@ def evaluate_acceptance(
 
     p4_status = 'missing'
     if p4_matrix is not None:
-        if p4_matrix.get('status') == 'passed' and p4_matrix.get('live_gate') == 'open':
+        if p4_matrix.get('schema') == 'open-shorebird.p4-matrix':
+            cells = p4_matrix.get('cells') or []
+            seen_cells = {
+                (c.get('runtime'), c.get('database'))
+                for c in cells
+                if isinstance(c, dict)
+            }
+            expected_cells = {
+                ('native-aot', 'sqlite'),
+                ('native-aot', 'postgres'),
+                ('interpreter', 'sqlite'),
+                ('interpreter', 'postgres'),
+            }
+            if (
+                p4_matrix.get('version') == 1
+                and p4_matrix.get('live_gate') == 'open'
+                and len(cells) == 4
+                and seen_cells == expected_cells
+            ):
+                p4_status = 'passed'
+            else:
+                p4_status = 'incomplete'
+                errors.append(
+                    f'P4 matrix is incomplete or closed: live_gate={p4_matrix.get("live_gate")!r}, '
+                    f'cells={sorted(seen_cells)!r}'
+                )
+        elif p4_matrix.get('status') == 'passed' and p4_matrix.get('live_gate') == 'open':
             p4_status = 'passed'
         else:
             p4_status = p4_matrix.get('status', 'incomplete')

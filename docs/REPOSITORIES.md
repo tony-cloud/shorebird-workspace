@@ -24,10 +24,10 @@ and watchdog rollback. Production signing and release are separate steps.
 | --- | --- | --- | --- |
 | `dart-sdk` | `https://github.com/tony-cloud/dart-sdk.git` | `tonycloud/dev` | `1599596cb5ab57885c69b8c07fe5e28272767d5d` |
 | `depot_tools` | `https://chromium.googlesource.com/chromium/tools/depot_tools.git` | `main` | `e154c8eda5e63cbe85a765ae9d06e2b7af05139e` |
-| `flutter` | `https://github.com/tony-cloud/flutter.git` | `tonycloud/dev` | `3df26e9a0b46688c585708bff94a16a3224428b1` |
-| `shorebird` | `https://github.com/tony-cloud/shorebird.git` | `main` | `f2fc855b3d0a2e9e6f214c5f72d6b1d3c74fe12c` |
+| `flutter` | `https://github.com/tony-cloud/flutter.git` | `tonycloud/dev` | `98887d3e76f82311e4da85cdb3a9e6d6f910a0a8` |
+| `shorebird` | `https://github.com/tony-cloud/shorebird.git` | `main` | `b2e0166874dbc4ce7e2749de0fcfa67f7f075e75` |
 | `shorebird-server` | `https://github.com/tony-cloud/shorebird-server.git` | `main` | `239adac3b15fad6b1f8256fae8156f1d39475b67` |
-| `updater` | `https://github.com/tony-cloud/shorebird-updater.git` | `main` | `91536a8c6fb6682c9cd7bc2023af9b03a6842943` |
+| `updater` | `https://github.com/tony-cloud/shorebird-updater.git` | `main` | `2d91f734f4019cdb8998466f1ae1aa92faa25508` |
 
 ## Submodule Policy
 
