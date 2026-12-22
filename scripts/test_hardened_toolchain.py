@@ -236,6 +236,35 @@ class CommandLineTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(json.loads(result.stdout)['security_profile'], 'legacy')
 
+    def test_verify_surface_subcommand_enforces_p6_export_budgets(self):
+        with tempfile.TemporaryDirectory() as td:
+            inv = Path(td) / 'inventory.json'
+            inv.write_text(json.dumps({
+                'records': [{
+                    'basename': 'libflutter.so',
+                    'role': 'runtime',
+                    'os': 'android',
+                    'arch': 'aarch64',
+                    'sha256': 'a' * 64,
+                    'size': 1024,
+                    'debug_info': False,
+                    'export_count': 80,
+                    'export_counts': {'boringssl': 0, 'dart_api': 0, 'rust_internal': 0, 'shorebird': 20},
+                }],
+                'errors': [],
+            }), encoding='utf-8')
+            code, out, err = run('--profile', 'hardened', 'verify-surface', '--from-inventory', str(inv))
+            self.assertEqual(code, 0, err)
+            self.assertTrue(json.loads(out)['accepted'])
+
+            # Regression: exported BoringSSL symbol fails closed.
+            bad = json.loads(inv.read_text(encoding='utf-8'))
+            bad['records'][0]['export_counts']['boringssl'] = 2
+            inv.write_text(json.dumps(bad), encoding='utf-8')
+            code, out, _ = run('--profile', 'hardened', 'verify-surface', '--from-inventory', str(inv))
+            self.assertEqual(code, 1)
+            self.assertFalse(json.loads(out)['accepted'])
+
 
 if __name__ == '__main__':
     unittest.main()

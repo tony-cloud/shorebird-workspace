@@ -1,14 +1,29 @@
-"""Policy checks for private TLS in an authenticated selection-v3 configuration."""
+"""Policy checks and operator CLI for first-party TLS in selection-v3 configs.
+
+Subcommands:
+  spki-pin         Compute canonical `sha256/<44-b64>` SPKI pins from PEM/DER
+                   certificates and emit a ready-to-use `update_service_spki_pins`
+                   YAML scalar (enforces >=2 distinct pins unless `--single`).
+  check-spki-pins  Validate a pin set (2..8 unique canonical pins), verify active
+                   certificate coverage (`--cert`), and enforce zero-downtime
+                   rotation overlap (`--previous-pins`).
+  check-yaml       Validate `update_service_ca_der` and `update_service_spki_pins`
+                   in a compiled hardened `shorebird.yaml`.
+"""
 
 from __future__ import annotations
 
+import argparse
 import base64
 import binascii
 from dataclasses import dataclass
 import datetime as dt
 import hashlib
 import ipaddress
+import json
+from pathlib import Path
 import re
+import sys
 from urllib.parse import urlsplit
 
 UPDATE_SERVICE_CA = 'update_service_ca_der'
@@ -184,13 +199,61 @@ def validate_compiled_policy(config: bytes, decoded: dict, now: dt.datetime) -> 
     return parse_base(decoded.get('base_url')), validate_ca(value, now)
 
 
+def _der_read_tlv(data: bytes, offset: int) -> tuple[int, int, int, int]:
+    """Read one DER Tag-Length-Value at offset -> (tag, value_start, value_end, next_offset)."""
+    if offset >= len(data):
+        raise TLSConfigurationError('truncated DER structure')
+    tag = data[offset]
+    offset += 1
+    if offset >= len(data):
+        raise TLSConfigurationError('truncated DER length')
+    first = data[offset]
+    offset += 1
+    if first < 0x80:
+        length = first
+    else:
+        num_bytes = first & 0x7F
+        if num_bytes == 0 or offset + num_bytes > len(data):
+            raise TLSConfigurationError('invalid DER length encoding')
+        length = int.from_bytes(data[offset:offset + num_bytes], 'big')
+        offset += num_bytes
+    end = offset + length
+    if end > len(data):
+        raise TLSConfigurationError('DER value exceeds buffer')
+    return tag, offset, end, end
+
+
+def _extract_spki_der_stdlib(cert_der: bytes) -> bytes:
+    """Extract raw SubjectPublicKeyInfo DER bytes from an X.509 certificate using stdlib only."""
+    tag, cert_start, cert_end, next_off = _der_read_tlv(cert_der, 0)
+    if tag != 0x30 or next_off != len(cert_der):
+        raise TLSConfigurationError('X.509 certificate must be a single DER SEQUENCE')
+    tbs_tag, pos, tbs_end, _ = _der_read_tlv(cert_der, cert_start)
+    if tbs_tag != 0x30:
+        raise TLSConfigurationError('TBSCertificate must be a DER SEQUENCE')
+    # Optional explicit [0] version
+    if pos < tbs_end and cert_der[pos] == 0xA0:
+        _, _, _, pos = _der_read_tlv(cert_der, pos)
+    # Skip: serialNumber, signature, issuer, validity, subject (5 fields)
+    for _ in range(5):
+        _, _, _, pos = _der_read_tlv(cert_der, pos)
+    spki_start = pos
+    spki_tag, _, _, spki_end = _der_read_tlv(cert_der, spki_start)
+    if spki_tag != 0x30 or spki_end > tbs_end:
+        raise TLSConfigurationError('SubjectPublicKeyInfo must be a DER SEQUENCE')
+    return cert_der[spki_start:spki_end]
+
+
 def spki_pin_for_cert_der(der: bytes) -> str:
     """Compute canonical `sha256/<base64>` SPKI pin for a DER X.509 certificate."""
-    from cryptography import x509
-    from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
+    try:
+        from cryptography import x509
+        from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
 
-    cert = x509.load_der_x509_certificate(der)
-    spki_der = cert.public_key().public_bytes(Encoding.DER, PublicFormat.SubjectPublicKeyInfo)
+        cert = x509.load_der_x509_certificate(der)
+        spki_der = cert.public_key().public_bytes(Encoding.DER, PublicFormat.SubjectPublicKeyInfo)
+    except ImportError:
+        spki_der = _extract_spki_der_stdlib(der)
     return SPKI_PIN_PREFIX + base64.b64encode(hashlib.sha256(spki_der).digest()).decode('ascii')
 
 
@@ -247,3 +310,223 @@ def validate_compiled_spki_pins(config: bytes, decoded: dict) -> tuple[PrivateBa
     if sum(line.removesuffix(b'\r') == expected for line in config.split(b'\n')) != 1:
         raise TLSConfigurationError('SPKI pins must use one canonical unindented YAML scalar')
     return parse_base(decoded.get('base_url')), validate_spki_pins(value)
+
+
+_PEM_CERT_RE = re.compile(
+    rb'-----BEGIN CERTIFICATE-----\s*([A-Za-z0-9+/=\r\n\s]+?)\s*-----END CERTIFICATE-----'
+)
+
+
+def load_cert_ders(raw: bytes) -> list[bytes]:
+    """Load one DER certificate or one-or-more PEM certificates from raw bytes."""
+    if b'-----BEGIN CERTIFICATE-----' in raw:
+        blocks = _PEM_CERT_RE.findall(raw)
+        if not blocks:
+            raise TLSConfigurationError('PEM input contained no X.509 certificates')
+        ders: list[bytes] = []
+        for block in blocks:
+            cleaned = re.sub(rb'\s+', b'', block)
+            try:
+                der = base64.b64decode(cleaned, validate=True)
+            except binascii.Error as err:
+                raise TLSConfigurationError(f'invalid base64 in PEM certificate: {err}') from None
+            _extract_spki_der_stdlib(der)
+            ders.append(der)
+        return ders
+    _extract_spki_der_stdlib(raw)
+    return [raw]
+
+
+def _parse_yaml_mapping(raw: bytes) -> dict:
+    """Parse YAML mapping via PyYAML when available, or a strict flat-mapping fallback."""
+    try:
+        import yaml as pyyaml
+        decoded = pyyaml.safe_load(raw)
+        if not isinstance(decoded, dict):
+            raise TLSConfigurationError('YAML root must be a mapping')
+        return decoded
+    except ImportError:
+        text = raw.decode('utf-8')
+        result: dict = {}
+        current_nested: dict | None = None
+        for raw_line in text.splitlines():
+            stripped = raw_line.strip()
+            if not stripped or stripped.startswith('#'):
+                continue
+            if raw_line[0] in (' ', '\t'):
+                if current_nested is None or ':' not in stripped:
+                    raise TLSConfigurationError('malformed nested YAML line')
+                nk, nv = stripped.split(':', 1)
+                current_nested[nk.strip()] = nv.strip()
+                continue
+            if ':' not in raw_line:
+                raise TLSConfigurationError('malformed top-level YAML line')
+            k, v = raw_line.split(':', 1)
+            key = k.strip()
+            val = v.strip()
+            if key in result:
+                raise TLSConfigurationError(f'duplicate YAML key {key!r}')
+            if val == '':
+                current_nested = {}
+                result[key] = current_nested
+            else:
+                current_nested = None
+                if val == 'true':
+                    result[key] = True
+                elif val == 'false':
+                    result[key] = False
+                elif re.fullmatch(r'-?[0-9]+', val):
+                    result[key] = int(val)
+                elif len(val) >= 2 and val[0] == val[-1] and val[0] in ('"', "'"):
+                    result[key] = val[1:-1]
+                else:
+                    result[key] = val
+        return result
+
+
+def spki_pins_from_path(path: Path) -> list[str]:
+    """Return canonical SPKI pins for every certificate in a PEM or DER file."""
+    return [spki_pin_for_cert_der(der) for der in load_cert_ders(path.read_bytes())]
+
+
+def check_spki_pin_rotation(
+    pins_raw: str,
+    *,
+    previous_pins_raw: str | None = None,
+    cert_paths: list[Path] | None = None,
+) -> dict:
+    """Validate pin syntax, optional cert match, and zero-downtime rotation overlap."""
+    digests = validate_spki_pins(pins_raw)
+    pin_strings = [SPKI_PIN_PREFIX + base64.b64encode(d).decode('ascii') for d in digests]
+    pin_set = set(pin_strings)
+
+    overlap: list[str] | None = None
+    if previous_pins_raw is not None:
+        prev_digests = validate_spki_pins(previous_pins_raw)
+        prev_strings = [SPKI_PIN_PREFIX + base64.b64encode(d).decode('ascii') for d in prev_digests]
+        overlap = [p for p in pin_strings if p in set(prev_strings)]
+        if not overlap:
+            raise TLSConfigurationError(
+                'rotation has zero SPKI pin overlap with --previous-pins; keep at least one active or backup pin'
+            )
+
+    matched_certs: list[dict] = []
+    if cert_paths:
+        any_match = False
+        for path in cert_paths:
+            cert_pins = spki_pins_from_path(path)
+            matched = [p for p in cert_pins if p in pin_set]
+            if matched:
+                any_match = True
+            matched_certs.append({
+                'path': str(path),
+                'cert_pins': cert_pins,
+                'matched_pins': matched,
+            })
+        if not any_match:
+            raise TLSConfigurationError(
+                'none of the supplied --cert certificates match any pin in the configured pin set'
+            )
+
+    return {
+        'valid': True,
+        'pin_count': len(pin_strings),
+        'pins': pin_strings,
+        'yaml_line': f'{UPDATE_SERVICE_SPKI_PINS}: {",".join(pin_strings)}',
+        'rotation_overlap': overlap,
+        'certificate_checks': matched_certs,
+    }
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description='Operator CLI for first-party TLS & SPKI pins.')
+    sub = parser.add_subparsers(dest='command', required=True)
+
+    p_pin = sub.add_parser('spki-pin', help='Compute canonical SPKI SHA-256 pins from PEM/DER certs')
+    p_pin.add_argument('certs', nargs='+', type=Path, help='One or more PEM/DER certificate files')
+    p_pin.add_argument('--single', action='store_true',
+                       help='Allow printing a single pin (for inspection; YAML requires >= 2 pins)')
+    p_pin.add_argument('--json', action='store_true', dest='as_json')
+
+    p_check = sub.add_parser('check-spki-pins', help='Validate pin set, cert match, and rotation overlap')
+    p_check.add_argument('--pins', required=True, help='Comma-separated sha256/<b64> SPKI pins')
+    p_check.add_argument('--previous-pins', help='Previous pin set to verify non-empty rotation overlap')
+    p_check.add_argument('--cert', action='append', default=[], type=Path,
+                         help='Active PEM/DER certificate(s) that must match at least one pin')
+
+    p_yaml = sub.add_parser('check-yaml', help='Validate first-party TLS policy in a compiled shorebird.yaml')
+    p_yaml.add_argument('yaml_file', type=Path)
+    p_yaml.add_argument('--at', help='RFC3339 UTC validation timestamp (default: now)')
+
+    args = parser.parse_args(argv)
+    try:
+        if args.command == 'spki-pin':
+            entries: list[dict] = []
+            ordered_unique: list[str] = []
+            seen: set[str] = set()
+            for cert_path in args.certs:
+                pins = spki_pins_from_path(cert_path)
+                entries.append({'path': str(cert_path), 'pins': pins})
+                for p in pins:
+                    if p not in seen:
+                        seen.add(p)
+                        ordered_unique.append(p)
+            if not args.single and len(ordered_unique) < SPKI_PIN_MIN:
+                raise TLSConfigurationError(
+                    f'computed only {len(ordered_unique)} distinct pin; supply current + backup certificates '
+                    f'(>= {SPKI_PIN_MIN}) or pass --single for inspection'
+                )
+            if len(ordered_unique) > SPKI_PIN_MAX:
+                raise TLSConfigurationError(f'computed {len(ordered_unique)} distinct pins (max {SPKI_PIN_MAX})')
+            yaml_value = ','.join(ordered_unique)
+            if len(ordered_unique) >= SPKI_PIN_MIN:
+                validate_spki_pins(yaml_value)
+            result = {
+                'pins': ordered_unique,
+                'pin_count': len(ordered_unique),
+                'yaml_line': f'{UPDATE_SERVICE_SPKI_PINS}: {yaml_value}' if len(ordered_unique) >= SPKI_PIN_MIN else None,
+                'inputs': entries,
+            }
+            if args.as_json:
+                print(json.dumps(result, indent=2, sort_keys=True))
+            else:
+                for p in ordered_unique:
+                    print(p)
+                if result['yaml_line']:
+                    print(result['yaml_line'])
+            return 0
+
+        if args.command == 'check-spki-pins':
+            result = check_spki_pin_rotation(
+                args.pins,
+                previous_pins_raw=args.previous_pins,
+                cert_paths=args.cert or None,
+            )
+            print(json.dumps(result, indent=2, sort_keys=True))
+            return 0
+
+        raw = args.yaml_file.read_bytes()
+        decoded = _parse_yaml_mapping(raw)
+        now = (
+            dt.datetime.fromisoformat(args.at.replace('Z', '+00:00'))
+            if args.at
+            else dt.datetime.now(dt.timezone.utc)
+        )
+        ca_result = validate_compiled_policy(raw, decoded, now)
+        spki_result = validate_compiled_spki_pins(raw, decoded)
+        summary = {
+            'valid': True,
+            'has_private_ca': ca_result is not None,
+            'has_spki_pins': spki_result is not None,
+            'spki_pin_count': len(spki_result[1]) if spki_result is not None else 0,
+            'origin': (ca_result or spki_result)[0].origin if (ca_result or spki_result) else None,
+        }
+        print(json.dumps(summary, indent=2, sort_keys=True))
+        return 0
+    except (TLSConfigurationError, OSError, ValueError) as error:
+        print(f'error: {error}', file=sys.stderr)
+        return 1
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())

@@ -95,6 +95,55 @@ class AcceptanceGateTest(unittest.TestCase):
             self.assertEqual(loaded['p5_gate_status'], 'passed_host_and_unit_gate')
             self.assertEqual(loaded['production_ready_targets'], [])
 
+    def test_validates_p5_benchmark_transport_and_extraction_receipts(self) -> None:
+        bench_ok = {
+            'schema': 'open-shorebird.p5-diversification-benchmark',
+            'budgets': {'all_within_budget': True},
+            'host_load': {'idle': True},
+        }
+        trans_ok = {
+            'schema': 'open-shorebird.p5-transport-evidence',
+            'dart_https_checks': list(gate.REQUIRED_P5_TRANSPORT_CHECKS),
+        }
+        ext_ok = {
+            'schema': 'open-shorebird.p5-extraction-resistance',
+            'accepted': True,
+            'secrets_leaked': 0,
+            'failures': [],
+        }
+        report = gate.evaluate_acceptance(
+            p5_receipt=_p5(),
+            p5_benchmark=bench_ok,
+            p5_transport=trans_ok,
+            p5_extraction=ext_ok,
+            require_idle_benchmark=True,
+        )
+        self.assertTrue(report['valid'], report['errors'])
+        self.assertEqual(report['p5_benchmark_status'], 'passed_idle')
+        self.assertEqual(report['p5_transport_status'], 'passed')
+        self.assertEqual(report['p5_extraction_status'], 'passed')
+
+        # Noisy host refused when --require-idle-benchmark is set, and leaked secret refused.
+        bench_noisy = {
+            'schema': 'open-shorebird.p5-diversification-benchmark',
+            'budgets': {'all_within_budget': True},
+            'host_load': {'idle': False},
+        }
+        ext_bad = {
+            'schema': 'open-shorebird.p5-extraction-resistance',
+            'accepted': False,
+            'secrets_leaked': 1,
+            'failures': ['leaked seed'],
+        }
+        bad_report = gate.evaluate_acceptance(
+            p5_benchmark=bench_noisy,
+            p5_extraction=ext_bad,
+            require_idle_benchmark=True,
+        )
+        self.assertFalse(bad_report['valid'])
+        self.assertEqual(bad_report['p5_benchmark_status'], 'noisy_host')
+        self.assertEqual(bad_report['p5_extraction_status'], 'failed')
+
 
 if __name__ == '__main__':
     unittest.main()

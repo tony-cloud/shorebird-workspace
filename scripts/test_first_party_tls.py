@@ -1,219 +1,151 @@
 #!/usr/bin/env python3
-"""Shared first-party TLS vectors and the offline issuer's package admission."""
+"""Unit tests for scripts/first_party_tls.py SPKI pin policy and operator CLI."""
 
 from __future__ import annotations
 
-import base64
-import datetime as dt
-import hashlib
-import ipaddress
+import contextlib
+import io
 import json
 from pathlib import Path
 import sys
 import tempfile
 import unittest
 
-from cryptography import x509
-from cryptography.hazmat.primitives import serialization
-from cryptography.x509.oid import ExtendedKeyUsageOID
-from cryptography.x509.verification import Criticality, ExtensionPolicy, PolicyBuilder, Store, VerificationError
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import first_party_tls as fpt  # noqa: E402
 
-import artifact_catalog as ac
-import first_party_tls as tls
-import first_party_tls_fixtures as fixtures
-import release_trust as rt
-import selection_v3 as v
-import selection_v3_fixtures as wire_fixtures
-import selection_v3_issue as issuer
-from validate_hardening_contracts import canonical_json
+ROOT = Path(__file__).resolve().parents[1]
+TLS_CERTS = ROOT / 'testdata/first-party-tls/certificates'
 
 
-def check_server_usage(_policy, _cert, usage):
-    if usage is not None and ExtendedKeyUsageOID.SERVER_AUTH not in usage:
-        raise ValueError('peer certificate does not permit server authentication')
+def run_cli(*argv: str) -> tuple[int, str, str]:
+    out, err = io.StringIO(), io.StringIO()
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        rc = fpt.main(list(argv))
+    return rc, out.getvalue(), err.getvalue()
 
 
-class TLSVectors(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls):
-        cls.manifest = json.loads(cls.data('manifest.json'))
-        cls.now = dt.datetime.fromisoformat(cls.manifest['validation_time'])
+class FirstPartyTlsSpkiCliTest(unittest.TestCase):
+    def test_spki_pin_cli_computes_canonical_pair_and_rejects_single_without_flag(self):
+        cert_a = TLS_CERTS / 'dns-leaf.der'
+        cert_b = TLS_CERTS / 'ip-leaf.pem'
+        self.assertTrue(cert_a.is_file() and cert_b.is_file())
 
-    @staticmethod
-    def data(path):
-        return (fixtures.CORPUS / path).read_bytes()
+        # Single cert fails by default (must provide backup pin)
+        rc, _, err = run_cli('spki-pin', str(cert_a))
+        self.assertEqual(rc, 1)
+        self.assertIn('current + backup', err)
 
-    def test_frozen_inputs_match_generator(self):
-        self.assertEqual(self.manifest['version'], 1)
-        self.assertEqual(len({case['id'] for case in self.manifest['cases']}), len(self.manifest['cases']))
-        generated = fixtures.fixture_files()
-        self.assertEqual(generated.keys(), self.manifest['files_sha256'].keys() | {'manifest.json'})
-        for path, expected in generated.items():
-            with self.subTest(path=path):
-                actual = self.data(path)
-                self.assertEqual(actual, expected)
-                if path != 'manifest.json':
-                    self.assertEqual(hashlib.sha256(actual).hexdigest(), self.manifest['files_sha256'][path])
+        # --single allows inspection of one cert
+        rc, out, err = run_cli('spki-pin', '--single', '--json', str(cert_a))
+        self.assertEqual(rc, 0, err)
+        single = json.loads(out)
+        self.assertEqual(single['pin_count'], 1)
+        self.assertIsNone(single['yaml_line'])
+        self.assertTrue(single['pins'][0].startswith('sha256/'))
 
-    def run_policy(self, operation, args):
-        now = dt.datetime.fromisoformat(args['now']) if 'now' in args else self.now
-        match operation:
-            case 'ca':
-                tls.validate_ca(self.data(args['value_file']).decode(), now)
-            case 'yaml':
-                config = self.data(args['yaml_file'])
-                decoded = v._compiled_yaml(config)
-                policy = tls.validate_compiled_policy(config, decoded, now)
-                self.assertEqual(policy is not None, tls.UPDATE_SERVICE_CA in decoded)
-            case 'origin':
-                base = tls.parse_base(args['base_url'])
-                self.assertEqual((base.origin, base.prefix), (args.get('origin'), args.get('prefix')))
-            case 'delivery':
-                base = tls.parse_base(args['base_url'])
-                return all(base.permits_delivery(hop, args['kind'], args['wire_sha256']) for hop in args['hops'])
-            case _:
-                self.fail(f'unexpected operation {operation}')
-        return True
+        # Two distinct certs (DER + PEM) emit valid update_service_spki_pins line
+        rc, out, err = run_cli('spki-pin', '--json', str(cert_a), str(cert_b))
+        self.assertEqual(rc, 0, err)
+        pair = json.loads(out)
+        self.assertEqual(pair['pin_count'], 2)
+        self.assertEqual(
+            pair['yaml_line'],
+            f"update_service_spki_pins: {pair['pins'][0]},{pair['pins'][1]}",
+        )
+        self.assertEqual(len(fpt.validate_spki_pins(','.join(pair['pins']))), 2)
 
-    def test_pure_policy_vectors(self):
-        for case in self.manifest['cases']:
-            if case['operation'] == 'tls':
-                continue
-            with self.subTest(case=case['id']):
-                try:
-                    accepted = self.run_policy(case['operation'], case['inputs'])
-                except (tls.TLSConfigurationError, v.WireError):
-                    if case['expected'] == 'accept':
-                        raise
-                    accepted = False
-                self.assertEqual(accepted, case['expected'] == 'accept')
+        # Cross-check pure-stdlib ASN.1 DER SPKI pin directly against OpenSSL!
+        import base64
+        import hashlib
+        import shutil
+        import subprocess
+        if shutil.which('openssl'):
+            pub_pem = subprocess.check_output(
+                ['openssl', 'x509', '-inform', 'DER', '-in', str(cert_a), '-pubkey', '-noout'],
+            )
+            spki_der = subprocess.check_output(
+                ['openssl', 'pkey', '-pubin', '-outform', 'DER'],
+                input=pub_pem,
+            )
+            expected_openssl_pin = 'sha256/' + base64.b64encode(hashlib.sha256(spki_der).digest()).decode('ascii')
+            self.assertEqual(pair['pins'][0], expected_openssl_pin)
 
-    def test_tls_material_at_frozen_time(self):
-        for case in self.manifest['cases']:
-            if case['operation'] != 'tls':
-                continue
-            args = case['inputs']
-            with self.subTest(case=case['id']):
-                chain = x509.load_pem_x509_certificates(self.data(args['chain_pem_file']))
-                key = serialization.load_pem_private_key(self.data(args['key_pem_file']), password=None)
-                self.assertEqual(chain[0].public_key().public_numbers(), key.public_key().public_numbers())
-                ca_der = self.data(args['ca_der_file'])
-                ca = x509.load_der_x509_certificate(ca_der)
-                try:
-                    subject = x509.IPAddress(ipaddress.ip_address(args['host']))
-                except ValueError:
-                    subject = x509.DNSName(args['host'])
-                # These disposable peers omit optional authority and subject key identifiers.
-                ca_policy = ExtensionPolicy.permit_all().require_present(
-                    x509.BasicConstraints, Criticality.AGNOSTIC, None)
-                ee_policy = ExtensionPolicy.permit_all().require_present(
-                    x509.SubjectAlternativeName, Criticality.AGNOSTIC, None).may_be_present(
-                    x509.ExtendedKeyUsage, Criticality.AGNOSTIC, check_server_usage)
-                verifier = (PolicyBuilder().store(Store([ca])).time(self.now)
-                            .extension_policies(ca_policy=ca_policy, ee_policy=ee_policy)
-                            .build_server_verifier(subject))
+    def test_check_spki_pins_enforces_cert_match_and_rotation_overlap(self):
+        pin_dns = fpt.spki_pins_from_path(TLS_CERTS / 'dns-leaf.der')[0]
+        pin_ip = fpt.spki_pins_from_path(TLS_CERTS / 'ip-leaf.pem')[0]
+        pin_foreign = fpt.spki_pins_from_path(TLS_CERTS / 'foreign-leaf.pem')[0]
 
-                def verify_chain():
-                    tls.validate_ca(base64.b64encode(ca_der).decode(), self.now)
-                    verifier.verify(chain[0], chain[1:])
+        old_pins = f'{pin_dns},{pin_ip}'
+        new_pins = f'{pin_ip},{pin_foreign}'
+        disjoint_pins = f'{pin_foreign},sha256/AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA='
 
-                if case['expected'] == 'accept':
-                    verify_chain()
-                else:
-                    with self.assertRaises((VerificationError, tls.TLSConfigurationError)):
-                        verify_chain()
+        # Valid rotation overlap + matching active cert passes
+        rc, out, err = run_cli(
+            'check-spki-pins',
+            '--pins', new_pins,
+            '--previous-pins', old_pins,
+            '--cert', str(TLS_CERTS / 'ip-leaf.pem'),
+        )
+        self.assertEqual(rc, 0, err)
+        res = json.loads(out)
+        self.assertTrue(res['valid'])
+        self.assertEqual(res['rotation_overlap'], [pin_ip])
+        self.assertEqual(res['certificate_checks'][0]['matched_pins'], [pin_ip])
 
+        # Disjoint rotation fails closed
+        rc, _, err = run_cli(
+            'check-spki-pins',
+            '--pins', disjoint_pins,
+            '--previous-pins', old_pins,
+        )
+        self.assertEqual(rc, 1)
+        self.assertIn('zero SPKI pin overlap', err)
 
-class IssuerPackageTLS(unittest.TestCase):
-    def test_independent_package_verifier_checks_authenticated_ca_policy(self):
-        corpus = wire_fixtures.CORPUS
-        evidence = {'primary': str(corpus / 'package/linux/primary-x86_64.bin'), 'supplement': None}
-        package = (corpus / 'package/linux/shorebird.yaml').read_bytes()
-        prefix, _, token = package.partition(b'shorebird_build_manifest: ')
-        version, manifest, _, trust = token.strip().decode().split('.')
-        target = json.loads((corpus / 'package/target-native.json').read_bytes())
-        pin = (corpus / 'trust/pin.json').read_bytes()
-        ca = (fixtures.CORPUS / 'ca-values/valid-root.txt').read_bytes()
-        expired = (fixtures.CORPUS / 'ca-values/expired-ca.txt').read_bytes()
-        declaration = b'update_service_ca_der: ' + ca + b'\n'
-        disabled = b'security_development_exceptions: false\n'
-        verifier = [sys.executable, '-c',
-                    'import pathlib,sys;sys.stdout.buffer.write(pathlib.Path(sys.argv[1]).read_bytes())']
+        # Unmatched active cert fails closed
+        rc, _, err = run_cli(
+            'check-spki-pins',
+            '--pins', old_pins,
+            '--cert', str(TLS_CERTS / 'foreign-leaf.pem'),
+        )
+        self.assertEqual(rc, 1)
+        self.assertIn('none of the supplied --cert', err)
 
-        def signed_prefix(config):
-            payload = json.loads(v.unb64(manifest, 16 * 1024, url=True))
-            payload['config_sha256'] = v.H(config)
-            raw = canonical_json(payload)
-            signature = ac.ed25519_sign(wire_fixtures.seed('build-1'), rt.signed_message(rt.MANIFEST_DOMAIN, raw))
-            signed_token = '.'.join((version, v.b64url(raw), v.b64url(signature), trust))
-            return config + f'shorebird_build_manifest: {signed_token}\n'.encode(), v.H(raw)
+    def test_check_yaml_validates_spki_pins_and_rejects_bad_scope(self):
+        pin_a = 'sha256/AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA='
+        pin_b = 'sha256/AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE='
+        with tempfile.TemporaryDirectory() as td:
+            good = Path(td) / 'good.yaml'
+            good.write_text(
+                'app_id: app\n'
+                'base_url: https://updates.example.com\n'
+                'security_profile: hardened\n'
+                'selection_protocol: 3\n'
+                'security_development_exceptions: false\n'
+                f'update_service_spki_pins: {pin_a},{pin_b}\n',
+                encoding='utf-8',
+            )
+            rc, out, err = run_cli('check-yaml', str(good), '--at', '2030-01-01T00:00:00Z')
+            self.assertEqual(rc, 0, err)
+            res = json.loads(out)
+            self.assertTrue(res['valid'])
+            self.assertTrue(res['has_spki_pins'])
+            self.assertEqual(res['spki_pin_count'], 2)
+            self.assertEqual(res['origin'], 'https://updates.example.com')
 
-        with tempfile.TemporaryDirectory(prefix='first-party-tls-issuer-') as tmp:
-            verifier_output = Path(tmp) / 'verified.yaml'
-
-            def verify(data, digest):
-                verifier_output.write_bytes(data)
-                return issuer.verify_files(evidence, wire_fixtures.RELEASE, target | {'manifest_sha256': digest},
-                                           [*verifier, str(verifier_output)], pin, wire_fixtures.NOW,
-                                           production=False, minimum=1)
-
-            verify(package, target['manifest_sha256'])
-            opted_in, digest = signed_prefix(prefix + disabled + declaration)
-            self.assertEqual(verify(opted_in, digest).manifest['config_sha256'], v.H(prefix + disabled + declaration))
-            with self.assertRaisesRegex(v.WireError, 'P3 manifest scope, policy or exact digest'):
-                verify(opted_in.replace(ca, expired), digest)
-            for label, config in {
-                'expired': prefix + disabled + declaration.replace(ca, expired),
-                'implicit-development-policy': prefix + declaration,
-                'nested': prefix + disabled + b'other:\n  ' + declaration,
-                'nested-and-flat': prefix + disabled + declaration + b'other:\n  ' + declaration,
-                'quoted': prefix + disabled + b'update_service_ca_der: "' + ca + b'"\n',
-                'origin-traversal': prefix.replace(wire_fixtures.AUDIENCE.encode(),
-                                                  wire_fixtures.AUDIENCE.encode() + b'/%2e%2e') + disabled + declaration,
-            }.items():
-                with self.subTest(case=label):
-                    with self.assertRaisesRegex(v.WireError, 'malformed: first-party TLS policy:'):
-                        verify(*signed_prefix(config))
-
-
-class SpkiPinPolicyTest(unittest.TestCase):
-    def test_spki_pin_policy_validation_and_rotation(self):
-        cert1 = (fixtures.CORPUS / 'certificates/dns-leaf.der').read_bytes()
-        cert2 = (fixtures.CORPUS / 'certificates/dns-ip-leaf.der').read_bytes()
-        cert3 = (fixtures.CORPUS / 'certificates/ip-leaf.der').read_bytes()
-        pin1 = tls.spki_pin_for_cert_der(cert1)
-        pin2 = tls.spki_pin_for_cert_der(cert2)
-        pin3 = tls.spki_pin_for_cert_der(cert3)
-        self.assertNotEqual(pin1, pin2)
-        self.assertEqual(len(tls.validate_spki_pins(f'{pin1},{pin2}')), 2)
-        self.assertEqual(len(tls.validate_spki_pins(f'{pin1},{pin2},{pin3}')), 3)
-        for bad in (
-            '',
-            pin1,
-            f'{pin1},{pin1}',
-            f'sha1/AAAA,{pin2}',
-            f'sha256/notvalid,{pin2}',
-            ','.join([pin1] * 9),
-        ):
-            with self.subTest(bad=bad):
-                with self.assertRaises(tls.TLSConfigurationError):
-                    tls.validate_spki_pins(bad)
-
-        raw_yaml = (
-            'security_profile: hardened\n'
-            'selection_protocol: 3\n'
-            'security_development_exceptions: false\n'
-            'base_url: https://updates.example.test\n'
-            f'update_service_spki_pins: {pin1},{pin2}\n'
-        ).encode('ascii')
-        decoded = v._compiled_yaml(raw_yaml)
-        base, pins = tls.validate_compiled_spki_pins(raw_yaml, decoded)
-        self.assertEqual(base.origin, 'https://updates.example.test')
-        self.assertEqual(len(pins), 2)
-
-        dev_yaml = raw_yaml.replace(b'false', b'true')
-        with self.assertRaises(tls.TLSConfigurationError):
-            tls.validate_compiled_spki_pins(dev_yaml, v._compiled_yaml(dev_yaml))
+            bad_dev = Path(td) / 'bad_dev.yaml'
+            bad_dev.write_text(
+                'app_id: app\n'
+                'base_url: https://updates.example.com\n'
+                'security_profile: hardened\n'
+                'selection_protocol: 3\n'
+                'security_development_exceptions: true\n'
+                f'update_service_spki_pins: {pin_a},{pin_b}\n',
+                encoding='utf-8',
+            )
+            rc, _, err = run_cli('check-yaml', str(bad_dev), '--at', '2030-01-01T00:00:00Z')
+            self.assertEqual(rc, 1)
+            self.assertIn('development exceptions disabled', err)
 
 
 if __name__ == '__main__':

@@ -1473,6 +1473,51 @@ Implementation decisions recorded here (not in the plan):
 | Release and patch machines | `SHOREBIRD_DIVERSIFICATION_PROFILE=PRIVATE/diversification-profile.json` |
 | Reproduce or recover | `scripts/diversification_profile.py derive PRIVATE/diversification-seed.json` re-creates the profile byte for byte; a lost seed and profile mean a new native release with a new profile, never a guessed map |
 | Check | `scripts/diversification_profile.py verify PROFILE --production --expect-id ID` |
+| Extraction-resistance check | `scripts/verify_p5_extraction_resistance.py --profile PROFILE [--production] [--canonical-bytecode DBC3 --diversified-bytecode DBP3] [--scan DIR] [--export-surface VERDICT]` |
+| Interleaved benchmark | `scripts/benchmark_p5_diversification.py` (interleaved A/B/B/A cold-start/CPU/RSS benchmark with host-idle check against 5% CPU/startup and 10% RSS budgets) |
+
+### 11.12 Operator SPKI pinning (P5 transport hardening)
+
+Hardened selection-v3 releases (`security_profile: hardened` or
+`hardened-diversified`, `selection_protocol: 3`,
+`security_development_exceptions: false`, canonical HTTPS `base_url`) may
+optionally declare a top-level flat YAML scalar `update_service_spki_pins`:
+
+```yaml
+update_service_spki_pins: sha256/<44-char-b64-current>,sha256/<44-char-b64-backup>
+```
+
+- **Pin-set rules** (enforced identically by `updater` `spki_pins.rs` +
+  `service_tls.rs`, `flutter_tools` `shorebird_update_service_trust.dart` +
+  `shorebird_yaml.dart`, `shorebird_cli` `shorebird_yaml.dart` +
+  `update_service_trust.dart`, `shorebird-server` `internal/firstpartytls` +
+  `internal/selection/v3/package.go`, and `scripts/first_party_tls.py`):
+  - 2 to 8 distinct canonical 44-character padded base64 SHA-256 digests of the
+    DER `SubjectPublicKeyInfo` (`sha256/<b64>`), total scalar ≤ 512 ASCII bytes.
+  - A single pin is refused (operators must always ship current + backup pins
+    for rotation recovery).
+  - Non-top-level, quoted, duplicate, non-canonical base64, development-mode,
+    legacy, or non-protocol-3 declarations fail closed before signing and at
+    startup admission (`reject_other_protocol_spki_pins`).
+- **Live TLS enforcement (`updater` `network.rs` + `spki_pins.rs`):**
+  - Strictly scoped to the authenticated first-party `base_url` origin
+    (`ServiceTrust::applies_spki_pins`); public/external origins keep ordinary
+    WebPKI CA trust.
+  - Standard chain + hostname verification (WebPKI or authorized
+    `update_service_ca_der` ONLY when `allow_private_ca` holds) runs **first**;
+    only then does `PinnedServerCertVerifier` check that at least one
+    certificate in the verified peer chain matches a configured SPKI digest.
+  - Preserves P4's strict private-CA path boundary: unauthorized paths
+    (`allow_private_ca == false`) never trust `update_service_ca_der` even if an
+    SPKI pin matches.
+- **Operator CLI (`scripts/first_party_tls.py`):**
+  - `spki-pin cert1.pem cert2.pem` computes canonical pins and emits the
+    `update_service_spki_pins:` line.
+  - `check-spki-pins --pins NEW --previous-pins OLD --cert active.pem` verifies
+    syntax, active certificate coverage, and non-empty zero-downtime rotation
+    overlap.
+  - `check-yaml shorebird.yaml` verifies the compiled YAML's private CA and SPKI
+    pin policy.
 
 ## 12. P6 decisions (platform acceptance and rollout)
 
@@ -1615,7 +1660,18 @@ lineage profile, it prints or writes:
   hardened and v3 for diversified, accepted by the CLI's
   `ToolchainSecurity.parse`;
 - `verify-args`: checks a built `args.gn` against the description;
+- `verify-surface`: checks packaged engine binaries against P6 export-surface
+  budgets (`scripts/verify_export_surface.py`: `debug_info == false`,
+  `boringssl == 0`, `dart_api == 0`, bounded `rust_internal`, required
+  Shorebird C ABI exports);
 - `github-env`: the same values for a CI job.
+
+Cross-phase receipt aggregation is enforced by
+`scripts/verify_p6_acceptance_gate.py`, which validates P4 matrix, P5
+runtime/benchmark/transport/extraction receipts, P6 export-surface verdicts,
+and P6 lifecycle receipts (`--in-place-repair` + `--data-sentinel-file` ->
+`data_preserved`), separating host/emulator/VM/dev-key tiers from physical-device
+production certification and marking unexercised targets as `unadvertised`.
 
 The toolchain ID is computed the way `artifact_catalog.py` computes it (§3;
 contract 3 plus the profile ID for diversified builds), so the engine, the

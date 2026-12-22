@@ -31,6 +31,7 @@ Subcommands:
   toolchain-security  write `toolchain_security.json` (v2 hardened, v3
                       diversified); legacy writes nothing
   verify-args         check a built engine's args.gn against the description
+  verify-surface      check packaged engine binary export-surface budgets (P6)
   github-env          print KEY=VALUE lines for $GITHUB_ENV
 """
 
@@ -293,11 +294,27 @@ def main(argv: list[str] | None = None) -> int:
     check = sub.add_parser('verify-args')
     check.add_argument('args_gn')
     check.add_argument('--engine', choices=('interpreter', 'native'), default='interpreter')
+    surface = sub.add_parser('verify-surface', help='Verify packaged engine export-surface budgets')
+    surface.add_argument('inputs', nargs='+', help='inventory JSON (--from-inventory) or packaged artifacts/dirs')
+    surface.add_argument('--from-inventory', action='store_true')
+    surface.add_argument('--platform', choices=('android', 'ios', 'linux', 'macos', 'windows'))
+    surface.add_argument('--output', help='Optional output JSON verdict path')
     sub.add_parser('github-env')
     args = parser.parse_args(argv)
     if args.development and args.production:
         parser.error('--development and --production are exclusive')
     try:
+        if args.command == 'verify-surface':
+            import verify_export_surface as ves  # noqa: E402
+            ves_argv = []
+            if args.from_inventory:
+                ves_argv.append('--from-inventory')
+            if args.platform:
+                ves_argv.extend(['--platform', args.platform])
+            if args.output:
+                ves_argv.extend(['--output', args.output])
+            ves_argv.extend(args.inputs)
+            return ves.main(ves_argv)
         description = describe(args)
         if args.command == 'describe':
             print(json.dumps(description, indent=2, sort_keys=True))

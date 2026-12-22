@@ -49,13 +49,26 @@ def classify_lifecycle_tier(lifecycle: dict, *, physical_device: bool, productio
     return 'emulator-or-vm-dev-keys'
 
 
+REQUIRED_P5_TRANSPORT_CHECKS: tuple[str, ...] = (
+    'dart_https_valid_ca_and_host',
+    'dart_https_downgrade_redirect_blocked',
+    'authenticated_tls_cannot_admit_tampered_artifact',
+    'dart_https_wrong_host_rejected',
+    'dart_https_untrusted_ca_rejected',
+)
+
+
 def evaluate_acceptance(
     *,
     p5_receipt: dict | None = None,
+    p5_benchmark: dict | None = None,
+    p5_transport: dict | None = None,
+    p5_extraction: dict | None = None,
     lifecycles: list[tuple[str, dict, bool, bool]] | None = None,
     surfaces: list[tuple[str, dict]] | None = None,
     p4_matrix: dict | None = None,
     require_in_place_repair: bool = False,
+    require_idle_benchmark: bool = False,
 ) -> dict:
     """Validate cross-phase P4/P5/P6 receipts and build an honest target matrix."""
     errors: list[str] = []
@@ -84,6 +97,48 @@ def evaluate_acceptance(
                 targets['macos-arm64:hardened-diversified']['notes'].append(
                     'P5 host runtime/FFI/transport gate passed; full Flutter app + physical device pending'
                 )
+
+    p5_benchmark_status = 'missing'
+    if p5_benchmark is not None:
+        if p5_benchmark.get('schema') != 'open-shorebird.p5-diversification-benchmark':
+            errors.append(f"unexpected P5 benchmark schema: {p5_benchmark.get('schema')!r}")
+            p5_benchmark_status = 'invalid'
+        else:
+            budgets = p5_benchmark.get('budgets') or {}
+            host_idle = bool((p5_benchmark.get('host_load') or {}).get('idle', True))
+            if budgets.get('all_within_budget') is not True:
+                errors.append(f"P5 benchmark exceeded performance budgets: {budgets}")
+                p5_benchmark_status = 'over_budget'
+            elif require_idle_benchmark and not host_idle:
+                errors.append('P5 benchmark was recorded on a non-idle host (--require-idle-benchmark)')
+                p5_benchmark_status = 'noisy_host'
+            else:
+                p5_benchmark_status = 'passed_idle' if host_idle else 'passed_noisy_host'
+
+    p5_transport_status = 'missing'
+    if p5_transport is not None:
+        if p5_transport.get('schema') != 'open-shorebird.p5-transport-evidence':
+            errors.append(f"unexpected P5 transport schema: {p5_transport.get('schema')!r}")
+            p5_transport_status = 'invalid'
+        else:
+            checks = set(p5_transport.get('dart_https_checks') or ())
+            missing_checks = [c for c in REQUIRED_P5_TRANSPORT_CHECKS if c not in checks]
+            if missing_checks:
+                errors.append(f'P5 transport evidence missing checks: {missing_checks}')
+                p5_transport_status = 'incomplete'
+            else:
+                p5_transport_status = 'passed'
+
+    p5_extraction_status = 'missing'
+    if p5_extraction is not None:
+        if p5_extraction.get('schema') != 'open-shorebird.p5-extraction-resistance':
+            errors.append(f"unexpected P5 extraction schema: {p5_extraction.get('schema')!r}")
+            p5_extraction_status = 'invalid'
+        elif p5_extraction.get('accepted') is not True or int(p5_extraction.get('secrets_leaked', 0)) != 0:
+            errors.append(f"P5 extraction-resistance gate failed: {p5_extraction.get('failures')}")
+            p5_extraction_status = 'failed'
+        else:
+            p5_extraction_status = 'passed'
 
     p4_status = 'missing'
     if p4_matrix is not None:
@@ -149,6 +204,9 @@ def evaluate_acceptance(
         'errors': errors,
         'p4_matrix_status': p4_status,
         'p5_gate_status': p5_status,
+        'p5_benchmark_status': p5_benchmark_status,
+        'p5_transport_status': p5_transport_status,
+        'p5_extraction_status': p5_extraction_status,
         'production_ready_targets': sorted(production_ready_targets),
         'unadvertised_targets': sorted(unadvertised_targets),
         'targets': targets,
@@ -165,16 +223,23 @@ def _parse_spec(raw: str) -> tuple[str, Path]:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--p5-receipt', type=Path)
+    parser.add_argument('--p5-benchmark', type=Path)
+    parser.add_argument('--p5-transport', type=Path)
+    parser.add_argument('--p5-extraction', type=Path)
     parser.add_argument('--p4-matrix', type=Path)
     parser.add_argument('--surface', action='append', default=[], help='TARGET=SURFACE_VERDICT_JSON')
     parser.add_argument('--lifecycle', action='append', default=[], help='TARGET=LIFECYCLE_JSON (emulator/VM/dev-keys)')
     parser.add_argument('--device-lifecycle', action='append', default=[], help='TARGET=LIFECYCLE_JSON (physical device, dev keys)')
     parser.add_argument('--production-lifecycle', action='append', default=[], help='TARGET=LIFECYCLE_JSON (physical device, production keys)')
     parser.add_argument('--require-in-place-repair', action='store_true')
+    parser.add_argument('--require-idle-benchmark', action='store_true')
     parser.add_argument('--output', type=Path)
     args = parser.parse_args(argv)
 
     p5 = json.loads(args.p5_receipt.read_text(encoding='utf-8')) if args.p5_receipt else None
+    p5_bench = json.loads(args.p5_benchmark.read_text(encoding='utf-8')) if args.p5_benchmark else None
+    p5_trans = json.loads(args.p5_transport.read_text(encoding='utf-8')) if args.p5_transport else None
+    p5_ext = json.loads(args.p5_extraction.read_text(encoding='utf-8')) if args.p5_extraction else None
     p4 = json.loads(args.p4_matrix.read_text(encoding='utf-8')) if args.p4_matrix else None
     surfaces = [(t, json.loads(p.read_text(encoding='utf-8'))) for t, p in (_parse_spec(s) for s in args.surface)]
     lifecycles = []
@@ -188,10 +253,14 @@ def main(argv: list[str] | None = None) -> int:
 
     report = evaluate_acceptance(
         p5_receipt=p5,
+        p5_benchmark=p5_bench,
+        p5_transport=p5_trans,
+        p5_extraction=p5_ext,
         lifecycles=lifecycles,
         surfaces=surfaces,
         p4_matrix=p4,
         require_in_place_repair=args.require_in_place_repair,
+        require_idle_benchmark=args.require_idle_benchmark,
     )
     rendered = json.dumps(report, indent=2, sort_keys=True) + '\n'
     if args.output:
