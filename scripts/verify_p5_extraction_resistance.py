@@ -44,10 +44,10 @@ FORBIDDEN_SECRET_MARKERS: tuple[tuple[str, bytes], ...] = (
 
 
 def parse_bytecode_header(data: bytes) -> dict[str, Any]:
-    """Parse a Dart bytecode component header (`DBC3` or `DBP3`, big-endian)."""
+    """Parse a Dart bytecode component header (`DBC3` or `DBP3`, little-endian)."""
     if len(data) < 8:
         raise ValueError(f'bytecode component too small ({len(data)} bytes)')
-    magic, version = struct.unpack_from('>II', data, 0)
+    magic, version = struct.unpack_from('<II', data, 0)
     if magic == MAGIC_DBC3:
         return {
             'kind': 'canonical',

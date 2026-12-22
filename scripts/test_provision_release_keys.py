@@ -543,6 +543,8 @@ class ServerReleaseTest(ProvisionTestCase):
         patcher.start()
         self.addCleanup(patcher.stop)
         self.git('init', '-q', '-b', 'main')
+        self.git('config', 'user.name', 't')
+        self.git('config', 'user.email', 't@e')
         self.git('add', '-A')
         self.git('commit', '-q', '-m', 'server')
 

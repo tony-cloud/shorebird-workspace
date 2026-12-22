@@ -1,0 +1,102 @@
+{
+  "budget_assessment": {
+    "cold_start_inproc_within_budget": true,
+    "cpu_within_budget": true,
+    "device_frame_time": "unmeasured (host harness has no Flutter rasterizer; physical device required)",
+    "host_contended": false,
+    "rss_within_budget": true
+  },
+  "budgets": {
+    "rss_max_pct": 10.0,
+    "startup_cpu_max_pct": 5.0
+  },
+  "canonical": {
+    "cold_start_inproc_ms": {
+      "p50": 9.311,
+      "p95": 9.793
+    },
+    "cold_start_wall_ms": {
+      "p50": 19.26,
+      "p95": 20.465
+    },
+    "cpu_rusage_ms": {
+      "p50": 17.299,
+      "p95": 18.398
+    },
+    "install_verify_ms": {
+      "p50": 0.076,
+      "p95": 0.087
+    },
+    "iterations": 25,
+    "peak_rss_kib": {
+      "p50": 20384.0,
+      "p95": 20400.0
+    },
+    "sizes": {
+      "base_sbr_bytes": 1157,
+      "runtime_dylib_bytes": 6399136,
+      "snapshot_bytes": 8930208,
+      "update_sbr_bytes": 1394
+    },
+    "workload_exec_ms": {
+      "p50": 6.22,
+      "p95": 6.381
+    },
+    "workload_result": 211503242
+  },
+  "deltas": {
+    "cold_start_inproc_p50_pct": 2.62,
+    "cold_start_inproc_p95_pct": 4.43,
+    "cold_start_wall_p50_pct": 0.52,
+    "cold_start_wall_p95_pct": 5.96,
+    "cpu_rusage_p50_pct": 1.23,
+    "install_verify_p50_pct": 5.26,
+    "peak_rss_p50_pct": 0.16,
+    "runtime_dylib_size_delta_bytes": 64,
+    "update_sbr_size_delta_bytes": 46,
+    "workload_exec_p50_pct": 2.6
+  },
+  "diversified": {
+    "cold_start_inproc_ms": {
+      "p50": 9.555,
+      "p95": 10.227
+    },
+    "cold_start_wall_ms": {
+      "p50": 19.361,
+      "p95": 21.685
+    },
+    "cpu_rusage_ms": {
+      "p50": 17.512,
+      "p95": 19.508
+    },
+    "install_verify_ms": {
+      "p50": 0.08,
+      "p95": 0.103
+    },
+    "iterations": 25,
+    "peak_rss_kib": {
+      "p50": 20416.0,
+      "p95": 20416.0
+    },
+    "sizes": {
+      "base_sbr_bytes": 1203,
+      "runtime_dylib_bytes": 6399200,
+      "snapshot_bytes": 8930208,
+      "update_sbr_bytes": 1440
+    },
+    "workload_exec_ms": {
+      "p50": 6.382,
+      "p95": 6.581
+    },
+    "workload_result": 211503242
+  },
+  "environment": {
+    "cpu_count": 16,
+    "load_avg_1m": 6.55,
+    "os": "macOS-26.7.2-arm64-arm-64bit-Mach-O"
+  },
+  "host": "darwin-arm64",
+  "methodology": "interleaved A/B/B/A cold-process runs with 3 warmups, 50k bytecode workload iterations, steady_clock + getrusage(RUSAGE_SELF)",
+  "schema": "open-shorebird.p5-benchmark",
+  "version": 2
+}

@@ -16,10 +16,14 @@ import sys
 import tempfile
 import threading
 
-from cryptography import x509
-from cryptography.hazmat.primitives import hashes, serialization
-from cryptography.hazmat.primitives.asymmetric import ec
-from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
+try:
+    from cryptography import x509
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import ec
+    from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
+    _HAS_CRYPTOGRAPHY = True
+except ImportError:  # pragma: no cover - fallback uses openssl CLI
+    _HAS_CRYPTOGRAPHY = False
 
 
 DART_HTTPS_PROBE = r"""
@@ -234,6 +238,77 @@ def write_pem(path: Path, obj, is_key: bool = False):
     path.write_bytes(data)
 
 
+def generate_test_pki_openssl(tmp: Path) -> None:
+    """Generate ephemeral P5 test CA + valid/wrong-host/untrusted certs via openssl CLI."""
+    def run_openssl(*args: str) -> None:
+        subprocess.run(['openssl', *args], check=True, capture_output=True)
+
+    def gen_ca(prefix: str, cn: str) -> tuple[Path, Path]:
+        key = tmp / f'{prefix}.key'
+        cert = tmp / f'{prefix}.pem'
+        ext = tmp / f'{prefix}.ext'
+        ext.write_text(
+            '[req]\n'
+            'distinguished_name = dn\n'
+            '[dn]\n'
+            '[v3_ca]\n'
+            'basicConstraints = critical, CA:TRUE\n'
+            'keyUsage = critical, keyCertSign, cRLSign\n'
+        )
+        run_openssl('ecparam', '-name', 'prime256v1', '-genkey', '-noout', '-out', str(key))
+        run_openssl(
+            'req', '-new', '-x509', '-sha256', '-days', '7',
+            '-key', str(key), '-subj', f'/CN={cn}',
+            '-config', str(ext), '-extensions', 'v3_ca',
+            '-out', str(cert),
+        )
+        return key, cert
+
+    def gen_leaf(prefix: str, ca_key: Path, ca_cert: Path, cn: str, san: str) -> None:
+        key = tmp / f'{prefix}.key'
+        csr = tmp / f'{prefix}.csr'
+        cert = tmp / f'{prefix}.pem'
+        ext = tmp / f'{prefix}.ext'
+        ext.write_text(
+            'basicConstraints = critical, CA:FALSE\n'
+            'keyUsage = critical, digitalSignature\n'
+            'extendedKeyUsage = serverAuth\n'
+            f'subjectAltName = {san}\n'
+        )
+        run_openssl('ecparam', '-name', 'prime256v1', '-genkey', '-noout', '-out', str(key))
+        run_openssl('req', '-new', '-key', str(key), '-subj', f'/CN={cn}', '-out', str(csr))
+        run_openssl(
+            'x509', '-req', '-sha256', '-days', '7',
+            '-in', str(csr), '-CA', str(ca_cert), '-CAkey', str(ca_key),
+            '-CAcreateserial', '-extfile', str(ext), '-out', str(cert),
+        )
+
+    ca_key, ca_cert = gen_ca('ca', 'P5 Test Root CA')
+    other_ca_key, other_ca_cert = gen_ca('other_ca', 'P5 Untrusted Root CA')
+    gen_leaf('valid', ca_key, ca_cert, '127.0.0.1', 'IP:127.0.0.1')
+    gen_leaf('wrong', ca_key, ca_cert, 'wrong.example.test', 'DNS:wrong.example.test')
+    gen_leaf('untrusted', other_ca_key, other_ca_cert, '127.0.0.1', 'IP:127.0.0.1')
+
+
+def generate_test_pki(tmp: Path) -> None:
+    if not _HAS_CRYPTOGRAPHY:
+        generate_test_pki_openssl(tmp)
+        return
+    ca_key, ca_cert = make_ca('P5 Test Root CA')
+    other_ca_key, other_ca_cert = make_ca('P5 Untrusted Root CA')
+    valid_key, valid_cert = make_leaf(ca_key, ca_cert, '127.0.0.1', x509.IPAddress(ipaddress.IPv4Address('127.0.0.1')))
+    wrong_key, wrong_cert = make_leaf(ca_key, ca_cert, 'wrong.example.test', x509.DNSName('wrong.example.test'))
+    untrusted_key, untrusted_cert = make_leaf(other_ca_key, other_ca_cert, '127.0.0.1', x509.IPAddress(ipaddress.IPv4Address('127.0.0.1')))
+
+    for name, obj, is_key in [
+        ('ca.pem', ca_cert, False),
+        ('valid.pem', valid_cert, False), ('valid.key', valid_key, True),
+        ('wrong.pem', wrong_cert, False), ('wrong.key', wrong_key, True),
+        ('untrusted.pem', untrusted_cert, False), ('untrusted.key', untrusted_key, True),
+    ]:
+        write_pem(tmp / name, obj, is_key=is_key)
+
+
 def start_https(cert_pem: Path, key_pem: Path, tampered_bytes: bytes, http_port: int):
     class Handler(http.server.BaseHTTPRequestHandler):
         def log_message(self, fmt, *args):
@@ -332,19 +407,7 @@ def main():
         tampered_bytes = tampered_path.read_bytes()
         tampered_sha = hashlib.sha256(tampered_bytes).hexdigest()
 
-        ca_key, ca_cert = make_ca('P5 Test Root CA')
-        other_ca_key, other_ca_cert = make_ca('P5 Untrusted Root CA')
-        valid_key, valid_cert = make_leaf(ca_key, ca_cert, '127.0.0.1', x509.IPAddress(ipaddress.IPv4Address('127.0.0.1')))
-        wrong_key, wrong_cert = make_leaf(ca_key, ca_cert, 'wrong.example.test', x509.DNSName('wrong.example.test'))
-        untrusted_key, untrusted_cert = make_leaf(other_ca_key, other_ca_cert, '127.0.0.1', x509.IPAddress(ipaddress.IPv4Address('127.0.0.1')))
-
-        for name, obj, is_key in [
-            ('ca.pem', ca_cert, False),
-            ('valid.pem', valid_cert, False), ('valid.key', valid_key, True),
-            ('wrong.pem', wrong_cert, False), ('wrong.key', wrong_key, True),
-            ('untrusted.pem', untrusted_cert, False), ('untrusted.key', untrusted_key, True),
-        ]:
-            write_pem(tmp / name, obj, is_key=is_key)
+        generate_test_pki(tmp)
 
         s_valid = start_https(tmp / 'valid.pem', tmp / 'valid.key', tampered_bytes, 18080)
         s_wrong = start_https(tmp / 'wrong.pem', tmp / 'wrong.key', tampered_bytes, 18080)

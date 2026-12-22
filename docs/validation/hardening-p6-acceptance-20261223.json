@@ -1,0 +1,71 @@
+{
+  "errors": [],
+  "p4_matrix_status": "missing",
+  "p5_benchmark_status": "passed_idle",
+  "p5_extraction_status": "passed",
+  "p5_gate_status": "passed_host_and_unit_gate",
+  "p5_transport_status": "passed",
+  "production_ready_targets": [],
+  "schema": "open-shorebird.p6-acceptance-report",
+  "targets": {
+    "android-arm64:hardened": {
+      "export_surface_passed": false,
+      "in_place_repair_data_preserved": null,
+      "lifecycle_passed": false,
+      "notes": [],
+      "tier": "unadvertised",
+      "toolchain_id": null
+    },
+    "ios-arm64:hardened": {
+      "export_surface_passed": false,
+      "in_place_repair_data_preserved": null,
+      "lifecycle_passed": false,
+      "notes": [],
+      "tier": "unadvertised",
+      "toolchain_id": null
+    },
+    "linux-x64:hardened": {
+      "export_surface_passed": false,
+      "in_place_repair_data_preserved": null,
+      "lifecycle_passed": false,
+      "notes": [],
+      "tier": "unadvertised",
+      "toolchain_id": null
+    },
+    "macos-arm64:hardened": {
+      "export_surface_passed": false,
+      "in_place_repair_data_preserved": null,
+      "lifecycle_passed": false,
+      "notes": [],
+      "tier": "unadvertised",
+      "toolchain_id": null
+    },
+    "macos-arm64:hardened-diversified": {
+      "export_surface_passed": false,
+      "in_place_repair_data_preserved": null,
+      "lifecycle_passed": false,
+      "notes": [
+        "P5 host runtime/FFI/transport gate passed; full Flutter app + physical device pending"
+      ],
+      "tier": "host-or-unit-only",
+      "toolchain_id": null
+    },
+    "windows-arm64:hardened": {
+      "export_surface_passed": false,
+      "in_place_repair_data_preserved": null,
+      "lifecycle_passed": false,
+      "notes": [],
+      "tier": "unadvertised",
+      "toolchain_id": null
+    }
+  },
+  "unadvertised_targets": [
+    "android-arm64:hardened",
+    "ios-arm64:hardened",
+    "linux-x64:hardened",
+    "macos-arm64:hardened",
+    "windows-arm64:hardened"
+  ],
+  "valid": true,
+  "version": 1
+}

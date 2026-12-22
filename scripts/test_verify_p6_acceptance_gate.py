@@ -97,9 +97,14 @@ class AcceptanceGateTest(unittest.TestCase):
 
     def test_validates_p5_benchmark_transport_and_extraction_receipts(self) -> None:
         bench_ok = {
-            'schema': 'open-shorebird.p5-diversification-benchmark',
-            'budgets': {'all_within_budget': True},
-            'host_load': {'idle': True},
+            'schema': 'open-shorebird.p5-benchmark',
+            'version': 2,
+            'budget_assessment': {
+                'cpu_within_budget': True,
+                'cold_start_inproc_within_budget': True,
+                'rss_within_budget': True,
+                'host_contended': False,
+            },
         }
         trans_ok = {
             'schema': 'open-shorebird.p5-transport-evidence',
@@ -123,11 +128,16 @@ class AcceptanceGateTest(unittest.TestCase):
         self.assertEqual(report['p5_transport_status'], 'passed')
         self.assertEqual(report['p5_extraction_status'], 'passed')
 
-        # Noisy host refused when --require-idle-benchmark is set, and leaked secret refused.
+        # Contended host refused when --require-idle-benchmark is set, and leaked secret refused.
         bench_noisy = {
-            'schema': 'open-shorebird.p5-diversification-benchmark',
-            'budgets': {'all_within_budget': True},
-            'host_load': {'idle': False},
+            'schema': 'open-shorebird.p5-benchmark',
+            'version': 2,
+            'budget_assessment': {
+                'cpu_within_budget': True,
+                'cold_start_inproc_within_budget': True,
+                'rss_within_budget': True,
+                'host_contended': True,
+            },
         }
         ext_bad = {
             'schema': 'open-shorebird.p5-extraction-resistance',

@@ -1,0 +1,43 @@
+{
+  "accepted": true,
+  "canonical_component": {
+    "format_version": 3,
+    "header_bytes": 8,
+    "kind": "canonical",
+    "magic": "DBC3",
+    "profile_id": null,
+    "sha256": "ce618416f2e3f6aa0c3cd1306a2a405b951772c8446a78f695f400bf71f1210d",
+    "size_bytes": 398
+  },
+  "component_divergence": {
+    "body_bytes": 390,
+    "byte_divergence_ratio": 0.1128,
+    "differing_bytes": 44,
+    "header_overhead_bytes": 32
+  },
+  "diversified_component": {
+    "format_version": 3,
+    "header_bytes": 40,
+    "kind": "diversified",
+    "magic": "DBP3",
+    "profile_id": "sha256:832856d0bed27833434e3f26b65d03cedc313f9850c2577ca7565c4dc644f46d",
+    "sha256": "c7e40008eed4aab0ea31c342bc1d736930f7215095b8a0317fbb687c4422716b",
+    "size_bytes": 430
+  },
+  "export_surface_passed": null,
+  "failures": [],
+  "opcode_permutation": {
+    "max_allowed_fixed_points": 15,
+    "non_trap_fixed_points": 0,
+    "opcode_remap_ratio": 1.0,
+    "remapped_opcodes": 175,
+    "total_public_opcodes": 176,
+    "trap_fixed_at_zero": true
+  },
+  "production_profile": false,
+  "profile_id": "sha256:832856d0bed27833434e3f26b65d03cedc313f9850c2577ca7565c4dc644f46d",
+  "schema": "open-shorebird.p5-extraction-resistance",
+  "secret_findings": [],
+  "secrets_leaked": 0,
+  "version": 1
+}

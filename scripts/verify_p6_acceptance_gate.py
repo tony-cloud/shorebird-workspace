@@ -100,17 +100,22 @@ def evaluate_acceptance(
 
     p5_benchmark_status = 'missing'
     if p5_benchmark is not None:
-        if p5_benchmark.get('schema') != 'open-shorebird.p5-diversification-benchmark':
+        if p5_benchmark.get('schema') != 'open-shorebird.p5-benchmark':
             errors.append(f"unexpected P5 benchmark schema: {p5_benchmark.get('schema')!r}")
             p5_benchmark_status = 'invalid'
         else:
-            budgets = p5_benchmark.get('budgets') or {}
-            host_idle = bool((p5_benchmark.get('host_load') or {}).get('idle', True))
-            if budgets.get('all_within_budget') is not True:
-                errors.append(f"P5 benchmark exceeded performance budgets: {budgets}")
+            assessment = p5_benchmark.get('budget_assessment') or {}
+            within_budget = (
+                assessment.get('cpu_within_budget') is True
+                and assessment.get('cold_start_inproc_within_budget') is True
+                and assessment.get('rss_within_budget') is True
+            )
+            host_idle = assessment.get('host_contended') is False
+            if not within_budget:
+                errors.append(f"P5 benchmark exceeded performance budgets: {assessment}")
                 p5_benchmark_status = 'over_budget'
             elif require_idle_benchmark and not host_idle:
-                errors.append('P5 benchmark was recorded on a non-idle host (--require-idle-benchmark)')
+                errors.append('P5 benchmark was recorded on a contended host (--require-idle-benchmark)')
                 p5_benchmark_status = 'noisy_host'
             else:
                 p5_benchmark_status = 'passed_idle' if host_idle else 'passed_noisy_host'

@@ -1,0 +1,55 @@
+{
+  "dart_https_checks": [
+    "dart_https_valid_ca_and_host",
+    "dart_https_downgrade_redirect_blocked",
+    "authenticated_tls_cannot_admit_tampered_artifact",
+    "dart_https_wrong_host_rejected",
+    "dart_https_untrusted_ca_rejected"
+  ],
+  "inventory": {
+    "apps": {
+      "dalimaster": {
+        "coverage": "Dart http/shelf packages use dart:io HttpClient (BoringSSL); hardware plugins use local USB/BLE/serial (no TLS transport); Shorebird updater uses Rustls.",
+        "detected_network_packages_in_pubspec": [
+          "http",
+          "web_socket_channel",
+          "url_launcher"
+        ],
+        "native_hardware_plugins": [
+          "libusb-1.0.0.dylib",
+          "usb_hid",
+          "usb_serial",
+          "universal_ble",
+          "knx_stack"
+        ],
+        "source": "/Users/tonylu/StudioProjects/dalimaster"
+      },
+      "testapps/p4_live": {
+        "notes": "Uses only Flutter SDK + Shorebird updater + Android Keystore JNI bridge; no third-party HTTP/TLS plugins.",
+        "plugin_owned_network_transports": []
+      }
+    },
+    "core_components": [
+      {
+        "component": "shorebird-updater (Rust)",
+        "coverage": "verified (WebPKI + optional pinned private CA + P5 SPKI pinning policy & lifecycle)",
+        "public_deps_isolated": true,
+        "stack": "ureq 3 + rustls 0.23 (ring) + x509-parser 0.18"
+      },
+      {
+        "component": "dart-sdk / Flutter dart:io HttpClient",
+        "coverage": "verified (valid CA+host, wrong-host rejection, untrusted-CA rejection, downgrade redirect blocked, tampered-over-TLS rejected)",
+        "public_deps_isolated": true,
+        "stack": "BoringSSL (pinned upstream, 0 exported BoringSSL symbols in packaged engines)"
+      },
+      {
+        "component": "shorebird-server interpreter key resolver (Go)",
+        "coverage": "verified (go test ./..., live P4 loopback TLS)",
+        "public_deps_isolated": true,
+        "stack": "Go crypto/tls + crypto/x509 dedicated CertPool per release"
+      }
+    ]
+  },
+  "schema": "open-shorebird.p5-transport-evidence",
+  "version": 1
+}

@@ -16,12 +16,12 @@ import verify_p5_extraction_resistance as vper  # noqa: E402
 
 
 def _make_dbc3(body: bytes) -> bytes:
-    return struct.pack('>II', vper.MAGIC_DBC3, 3) + body
+    return struct.pack('<II', vper.MAGIC_DBC3, 3) + body
 
 
 def _make_dbp3(profile_id: str, body: bytes) -> bytes:
     digest = bytes.fromhex(profile_id.removeprefix('sha256:'))
-    return struct.pack('>II', vper.MAGIC_DBP3, 3) + digest + body
+    return struct.pack('<II', vper.MAGIC_DBP3, 3) + digest + body
 
 
 class VerifyP5ExtractionResistanceTest(unittest.TestCase):
