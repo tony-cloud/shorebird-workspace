@@ -1,7 +1,8 @@
 #!/bin/bash
 # V1 runs, then publish the one-function body patch (tag 1 -> 2) and V2 runs.
 set -u
-cd /Volumes/TonyCL6APFS/git/shorebird-workspace/.agents/perf-bench
+WORKSPACE_ROOT="${WORKSPACE_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)}"
+cd "${PERF_BENCH_ROOT:-$WORKSPACE_ROOT/.agents/perf-bench}"
 . ./cli_env.sh
 T=../../testapps/patch_perf_bench/tool
 REL=$1

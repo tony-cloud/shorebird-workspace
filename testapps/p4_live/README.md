@@ -6,11 +6,11 @@ The lifecycle driver generates an Android project with the selected managed Flut
 
 ## Prepare the producer
 
-Choose a private directory on the external volume outside a checkout. Use a filesystem that enforces ownership and mode 0700. Redirect the launching Python process's temporary files there and prepare a disposable release root, build-manifest delegate and catalog delegate.
+Choose a private directory on an external volume outside any Git checkout (no sparseimage or disk image is required). Use a filesystem that enforces ownership and mode 0700. Redirect the launching Python process's temporary files there and prepare a disposable release root, build-manifest delegate and catalog delegate.
 
 ```sh
-P4_DIR=/Volumes/P4AppleProducer/p4
-mkdir -m 700 "$P4_DIR" "$P4_DIR/tmp"
+P4_DIR="${P4_DIR:-/Volumes/TonySD2TAPFS/p4-live}"
+mkdir -m 700 -p "$P4_DIR" "$P4_DIR/tmp"
 export TMPDIR="$P4_DIR/tmp" TMP="$P4_DIR/tmp" TEMP="$P4_DIR/tmp"
 python3 -B scripts/p4_lifecycle.py --prepare-trust "$P4_DIR/p4-operator"
 ```

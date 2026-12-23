@@ -27,15 +27,15 @@ class Arm64WorkflowContractTest(unittest.TestCase):
             ('cli-runner', edit_job(source, 'cli-artifacts', 'os: ubuntu-24.04-arm', 'os: ubuntu-latest'), 'missing CLI target linux/arm64'),
             ('linux-gn', edit_job(source, 'linux-engine-arm64', '--linux-cpu=arm64', '--linux-cpu=x64'), 'explicit ARM64 engine and Rust targets'),
             ('windows-rust', edit_job(source, 'windows-engine-arm64', 'rustup target add aarch64-pc-windows-msvc', 'rustup target add x86_64-pc-windows-msvc'), 'explicit ARM64 engine and Rust targets'),
-            # V1 and V2 share the execution flags; mutate only the intended
-            # driver so each negative control reaches its own required gate.
-            ('runtime-plan', edit_job(source, 'linux-engine-arm64', 'linux_native_cache_e2e.py run --execute --arch arm64', 'linux_native_cache_e2e.py plan --arch arm64'), 'execute the real ARM64 app lifecycle'),
-            ('variant-runtime-plan', edit_job(source, 'linux-engine-arm64', 'linux_variant_e2e.py run --execute --arch arm64', 'linux_variant_e2e.py plan --arch arm64'), 'linux-engine-arm64 native V2 driver must execute'),
+            # Mutate the migrated P4 desktop lifecycle step to verify both the
+            # execution gate and the hardened trust/engine gate fail closed.
+            ('runtime-plan', edit_job(source, 'linux-engine-arm64', 'desktop_p4_e2e.py run --execute --platform linux --arch arm64', 'desktop_p4_e2e.py plan --platform linux --arch arm64'), 'P4 lifecycle must run desktop_p4_e2e.py'),
+            ('windows-p4-plan', edit_job(source, 'windows-engine-arm64', 'desktop_p4_e2e.py run --execute --platform windows --arch arm64', 'desktop_p4_e2e.py plan --platform windows --arch arm64'), 'P4 lifecycle must run desktop_p4_e2e.py'),
             ('sdk-gn', edit_job(source, 'custom-dart-sdk-linux-arm64', "'target_cpu=\"arm64\"'", "'target_cpu=\"x64\"'"), 'explicit ARM64 GN and patching flags'),
             ('mirror-inventory', edit_job(source, 'artifact-mirror', "--require 'windows-engine-arm64/*windows-engine-arm64.tar.gz'", "--require 'removed/windows-engine-arm64.tar.gz'"), 'release manifest must require windows-engine-arm64'),
-            ('native-process', edit_job(source, 'windows-engine-arm64', '--require-native-host', ''), 'native host and binary machine types'),
+            ('native-process', edit_job(source, 'windows-engine-arm64', '--require-native-host', ''), 'P4 lifecycle must run desktop_p4_e2e.py'),
             ('manifest-json', edit_job(source, 'linux-engine-arm64', '"name": "linux-engine-arm64",', '"name": "linux-engine-arm64",,'), 'invalid producer manifest JSON template'),
-            ('runtime-receipt', edit_job(source, 'windows-engine-arm64', '--lifecycle-report', '--receipt-validation-removed'), 'validate complete native machine and lifecycle stage receipts'),
+            ('runtime-receipt', edit_job(source, 'windows-engine-arm64', '--lifecycle-report', '--receipt-validation-removed'), 'P4 lifecycle must run desktop_p4_e2e.py'),
             ('mac-runtime-filter', edit_job(source, 'macos-engine-tests', ':DartIsolateTest.CommittedInterpreterGroupRetainsApplicationShutdownCallback', ''), 'exact committed/uncommitted interpreter shutdown controls'),
             ('mac-inventory-arch', edit_job(source, 'macos-engine-tests', '--arch=${{ matrix.arch }}', '--arch=arm64'), 'macOS per-target inventory validator must receive the actual matrix architecture'),
             ('linux-version-tag', edit_job(source, 'linux-engine', 'python3 scripts/prepare_flutter_version_tag.py flutter', 'echo tag-restore-removed'), 'verified canonical Flutter version tag before lifecycle preparation'),

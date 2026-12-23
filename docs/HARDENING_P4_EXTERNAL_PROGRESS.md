@@ -2,7 +2,7 @@
 
 P4 remains open until both platforms pass the live release, patch and updater lifecycle. P5 and P6 depend on those results. This handoff follows the [December 4 pause](HARDENING_PAUSE_20261204_EXTERNAL_P4.md).
 
-Keep all new work, including caches, logs and temporary files, on TonyCL6APFS-backed storage. Verify the backing images before using paths under `/Volumes/P4AppleProducer` or `/Volumes/P4Android`.
+Keep all new work, including caches, logs and temporary files, on external storage (e.g. `/Volumes/TonySD2TAPFS`, mode `0755`; no `.sparseimage` or disk image is required). Historical entries below preserve the `/Volumes/P4AppleProducer` and `/Volumes/P4Android` paths recorded on `TonyCL6APFS` at the time of those runs.
 
 ## macOS signing and startup
 
