@@ -276,6 +276,118 @@ class LifecycleTest(unittest.TestCase):
             self.assertFalse(bad['data_preserved'])
             self.assertTrue(any('data sentinel changed' in f for f in bad['failures']))
 
+    def test_release_facts_extracts_diversified_profile_and_spki_pin_count(self):
+        v3_config = (
+            b'app_id: p6-div\n'
+            b'base_url: https://updates.example.invalid\n'
+            b'security_profile: hardened-diversified\n'
+            b'toolchain_id: sha256:' + b'2' * 64 + b'\n'
+            b'diversification_profile_id: sha256:' + b'3' * 64 + b'\n'
+            b'security_development_exceptions: false\n'
+            b'update_service_spki_pins: sha256/' + b'A' * 43 + b'=,sha256/' + b'B' * 43 + b'=\n'
+            b'shorebird_build_manifest: v3.eyJjb250cmFjdF92ZXJzaW9uIjozLCJtb2R1bGVzIjpbXX0.c2ln.dHJ1c3Q\n'
+        )
+        facts = hl.release_facts(v3_config)
+        self.assertEqual(facts['security_profile'], 'hardened-diversified')
+        self.assertEqual(facts['diversification_profile_id'], 'sha256:' + '3' * 64)
+        self.assertEqual(facts['spki_pins_count'], 2)
+        self.assertEqual(facts['manifest_contract_version'], 3)
+
+    def test_ios_in_place_repair_uninstalls_only_before_initial_install(self):
+        import types
+        from unittest import mock
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            app = root / 'Runner.app'
+            (app / 'Frameworks' / 'App.framework' / 'flutter_assets').mkdir(parents=True)
+            (app / 'Frameworks' / 'Flutter.framework').mkdir(parents=True)
+            (app / 'Frameworks' / 'App.framework' / 'flutter_assets' / 'shorebird.yaml').write_bytes(CONFIG)
+            (app / 'Frameworks' / 'Flutter.framework' / 'Flutter').write_bytes(macho64())
+
+            args = types.SimpleNamespace(
+                app=str(app),
+                bundle_id='com.example.p6',
+                device='DEVICE-1',
+                identity='Apple Development: Test',
+                entitlements=None,
+                seconds=1.0,
+                in_place_repair=True,
+            )
+            calls: list[list[str]] = []
+
+            def fake_run(argv, **kwargs):
+                calls.append(list(argv))
+                return mock.Mock(returncode=0, stdout='', stderr='')
+
+            launcher = hl.ios_launcher(args, root / 'work')
+            with mock.patch.object(hl.subprocess, 'run', side_effect=fake_run), \
+                    mock.patch.object(hl, '_run_capture', return_value=('Integrity check passed (10 us)', 123)):
+                launcher('baseline', 1)
+                launcher('tampered-config', 1)
+                launcher('replaced-engine', 1)
+                launcher('reinstalled', 1)
+
+            uninstalls = [c for c in calls if 'uninstall' in c]
+            installs = [c for c in calls if 'install' in c]
+            self.assertEqual(len(uninstalls), 1, f'expected single clean uninstall before baseline, got {uninstalls}')
+            self.assertEqual(len(installs), 4)
+
+    def test_verify_artifact_flutter_uses_artifact_option_and_surface_verdict_gates_acceptance(self):
+        from unittest import mock
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            bundle = linux_bundle(root)
+            out_json = root / 'out.json'
+            fake_flutter = root / 'flutter'
+            fake_flutter.write_text('#!/bin/sh\nexit 0\n')
+            fake_flutter.chmod(0o755)
+            seen_cmds: list[list[str]] = []
+
+            def fake_subproc_run(argv, **kwargs):
+                seen_cmds.append(list(argv))
+                return mock.Mock(returncode=0, stdout='{"verified":true}', stderr='')
+
+            def fake_launcher(*_args, **_kwargs):
+                def launch(variant, run):
+                    if variant == 'tampered-config':
+                        return 'integrity check failed: config_digest_mismatch (5 us)'
+                    if variant == 'replaced-engine':
+                        return 'integrity check failed: module_mismatch (5 us)'
+                    return 'Integrity check passed (10 us)'
+                return launch
+
+            with mock.patch.object(hl.subprocess, 'run', side_effect=fake_subproc_run), \
+                    mock.patch.object(hl, 'desktop_launcher', side_effect=fake_launcher):
+                code = hl.main([
+                    '--output', str(out_json),
+                    '--runs', '1',
+                    '--verify-artifact-flutter', str(fake_flutter),
+                    '--verify-artifact-stage', 'final-host',
+                    'desktop', '--platform', 'linux', '--app', str(bundle),
+                ])
+            self.assertEqual(code, 0)
+            verify_cmds = [c for c in seen_cmds if 'shorebird-verify-artifact' in c]
+            self.assertEqual(len(verify_cmds), 1)
+            self.assertIn(f'--artifact={bundle}', verify_cmds[0])
+            self.assertIn('--platform=linux', verify_cmds[0])
+            self.assertIn('--stage=final-host', verify_cmds[0])
+
+            # Failing surface verdict must fail Evidence.verdict() acceptance.
+            ev = hl.Evidence('linux', str(bundle))
+            ev.surface_verdict = {'accepted': False, 'failures': ['boringssl export leak']}
+            for variant, out in (
+                ('baseline', 'Integrity check passed (10 us)'),
+                ('tampered-config', 'integrity check failed: config_digest_mismatch (5 us)'),
+                ('replaced-engine', 'integrity check failed: module_mismatch (5 us)'),
+                ('reinstalled', 'Integrity check passed (10 us)'),
+            ):
+                ev.add(variant, 1, out)
+            verdict = ev.verdict()
+            self.assertFalse(verdict['accepted'])
+            self.assertIn('surface_verdict: failed', verdict['failures'])
+
 
 if __name__ == '__main__':
     unittest.main()

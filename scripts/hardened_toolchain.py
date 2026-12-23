@@ -298,6 +298,8 @@ def main(argv: list[str] | None = None) -> int:
     surface.add_argument('inputs', nargs='+', help='inventory JSON (--from-inventory) or packaged artifacts/dirs')
     surface.add_argument('--from-inventory', action='store_true')
     surface.add_argument('--platform', choices=('android', 'ios', 'linux', 'macos', 'windows'))
+    surface.add_argument('--require-v3-provider-exports', action='store_true',
+                         help='Require P4 v3 installation key provider C exports')
     surface.add_argument('--output', help='Optional output JSON verdict path')
     sub.add_parser('github-env')
     args = parser.parse_args(argv)
@@ -311,6 +313,8 @@ def main(argv: list[str] | None = None) -> int:
                 ves_argv.append('--from-inventory')
             if args.platform:
                 ves_argv.extend(['--platform', args.platform])
+            if args.require_v3_provider_exports:
+                ves_argv.append('--require-v3-provider-exports')
             if args.output:
                 ves_argv.extend(['--output', args.output])
             ves_argv.extend(args.inputs)

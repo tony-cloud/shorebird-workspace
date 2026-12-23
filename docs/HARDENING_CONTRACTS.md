@@ -1461,8 +1461,8 @@ Implementation decisions recorded here (not in the plan):
   (`scripts/verify_p5_multi_seed.py`, `docs/validation/hardening-p5-multiseed-20261223.json`)
   and cross-stack boundary fuzzing (`dart-sdk` `bytecode_profile_test.dart`,
   `flutter_tools` `shorebird_manifest_fuzz_test.dart`, `updater`
-  `selection_v3::fuzz_tests`, `shorebird-server` Go `Fuzz*`, and
-  `open_aot_patch_tools` `envelope_fuzz_test.dart`).
+  `selection_v3::fuzz_tests` + `module_measurement::tests::fuzz_module_measurement_elf_macho_pe_never_panics`,
+  `shorebird-server` Go `Fuzz*`, and `open_aot_patch_tools` `envelope_fuzz_test.dart`).
 - **P4b.** Server storage and enforcement of the release record, which
   now includes `diversification_profile_id`.
 - **P6.** `hardened_toolchain.py --profile hardened-diversified` produces the
@@ -1673,7 +1673,8 @@ lineage profile, it prints or writes:
 - `verify-surface`: checks packaged engine binaries against P6 export-surface
   budgets (`scripts/verify_export_surface.py`: `debug_info == false`,
   `boringssl == 0`, `dart_api == 0`, bounded `rust_internal`, required
-  Shorebird C ABI exports, and zero leaked private P3/P4 admission exports);
+  Shorebird C ABI exports, optional `--require-v3-provider-exports`, and zero
+  leaked private P3/P4 admission exports);
 - `github-env`: the same values for a CI job.
 
 Cross-phase receipt aggregation is enforced by

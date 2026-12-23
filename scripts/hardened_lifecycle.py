@@ -325,6 +325,7 @@ class Evidence:
     expected_data_sentinel_sha256: str | None = None
     artifact_verification: dict | None = None
     surface: dict | None = None
+    surface_verdict: dict | None = None
 
     def add(
         self,
@@ -373,6 +374,8 @@ class Evidence:
                         )
         if self.artifact_verification is not None and not self.artifact_verification.get('verified', False):
             failures.append('artifact_verification: failed')
+        if self.surface_verdict is not None and not self.surface_verdict.get('accepted', False):
+            failures.append('surface_verdict: failed')
         samples = [launch.micros for launch in self.launches
                    if launch.outcome == 'passed' and launch.micros is not None]
         cost = None
@@ -405,6 +408,8 @@ class Evidence:
             result['artifact_verification'] = self.artifact_verification
         if self.surface is not None:
             result['surface'] = self.surface
+        if self.surface_verdict is not None:
+            result['surface_verdict'] = self.surface_verdict
         return result
 
     def to_json(self) -> dict:
@@ -423,10 +428,13 @@ def release_facts(config: bytes) -> dict:
     """Toolchain identity of the release under test (from its manifest line)."""
     text = config.decode('utf-8', 'replace')
     facts = {}
-    for key in ('security_profile', 'toolchain_id', 'security_development_exceptions'):
+    for key in ('security_profile', 'toolchain_id', 'diversification_profile_id', 'security_development_exceptions'):
         match = re.search(rf'^{key}: *(.+)$', text, re.M)
         if match:
             facts[key] = match.group(1).strip()
+    spki_match = re.search(r'^update_service_spki_pins: *(.+)$', text, re.M)
+    if spki_match:
+        facts['spki_pins_count'] = len([p for p in spki_match.group(1).strip().split(',') if p.strip()])
     line = text.rstrip('\n').splitlines()[-1] if text.strip() else ''
     if line.startswith(MANIFEST_PREFIX):
         payload = line.split(':', 1)[1].strip().split('.')[1]
@@ -596,7 +604,13 @@ def ios_launcher(args, work: Path) -> Callable[[str, int], str]:
             if variant == 'tampered-config':
                 resign(copies[variant], desktop_layout('ios', copies[variant]))
         if installed['variant'] != variant:
-            subprocess.run(device + ['uninstall', 'app', '--device', args.device, args.bundle_id], capture_output=True)
+            if getattr(args, 'in_place_repair', False):
+                if installed['variant'] is None:
+                    subprocess.run(device + ['uninstall', 'app', '--device', args.device, args.bundle_id],
+                                   capture_output=True)
+            else:
+                subprocess.run(device + ['uninstall', 'app', '--device', args.device, args.bundle_id],
+                               capture_output=True)
             subprocess.run(device + ['install', 'app', '--device', args.device, str(copies[variant])], check=True)
             installed['variant'] = variant
         output, _ = _run_capture(device + ['process', 'launch', '--device', args.device, '--console',
@@ -620,8 +634,14 @@ def main(argv: list[str] | None = None) -> int:
                         help='optional regex that must match application-visible output on every launch')
     parser.add_argument('--measure-surface', action='store_true',
                         help='measure packaged binary/export surface with scripts/inventory_release_binaries.py')
+    parser.add_argument('--enforce-surface', action='store_true',
+                        help='also enforce P6 export-surface budgets via scripts/verify_export_surface.py (implies --measure-surface)')
+    parser.add_argument('--require-v3-provider-exports', action='store_true',
+                        help='require P4 v3 installation key provider exports when enforcing export-surface budgets')
     parser.add_argument('--verify-artifact-flutter', type=Path,
                         help='optional path to managed flutter binary to run shorebird-verify-artifact before lifecycle')
+    parser.add_argument('--verify-artifact-stage', default='build', choices=('build', 'component', 'final-host'),
+                        help='stage passed to shorebird-verify-artifact (default: build)')
     sub = parser.add_subparsers(dest='command', required=True)
     desktop = sub.add_parser('desktop')
     desktop.add_argument('--platform', required=True, choices=('macos', 'linux', 'windows'))
@@ -694,8 +714,10 @@ def main(argv: list[str] | None = None) -> int:
         if args.verify_artifact_flutter:
             verify_proc = subprocess.run(
                 [str(args.verify_artifact_flutter), '--no-version-check',
-                 'shorebird-verify-artifact', f'--platform={verify_platform}',
-                 str(surface_subject)],
+                 'shorebird-verify-artifact',
+                 f'--platform={verify_platform}',
+                 f'--stage={args.verify_artifact_stage}',
+                 f'--artifact={surface_subject}'],
                 capture_output=True, text=True,
             )
             evidence.artifact_verification = {
@@ -704,7 +726,7 @@ def main(argv: list[str] | None = None) -> int:
                 'stdout': verify_proc.stdout.strip(),
                 'stderr': verify_proc.stderr.strip(),
             }
-        if args.measure_surface:
+        if args.measure_surface or args.enforce_surface:
             inv_script = Path(__file__).resolve().parent / 'inventory_release_binaries.py'
             inv_out = work / 'surface-inventory.json'
             subprocess.run(
@@ -712,6 +734,13 @@ def main(argv: list[str] | None = None) -> int:
                 check=True, capture_output=True, text=True,
             )
             evidence.surface = json.loads(inv_out.read_text(encoding='utf-8'))
+            if args.enforce_surface:
+                import verify_export_surface as ves  # noqa: E402
+                evidence.surface_verdict = ves.evaluate_inventory(
+                    evidence.surface,
+                    platform=verify_platform,
+                    require_v3_provider_exports=args.require_v3_provider_exports,
+                )
         read_sentinel = None
         if args.data_sentinel_file:
             initial = _sha256_file(args.data_sentinel_file)

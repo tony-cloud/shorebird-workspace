@@ -265,6 +265,51 @@ class CommandLineTest(unittest.TestCase):
             self.assertEqual(code, 1)
             self.assertFalse(json.loads(out)['accepted'])
 
+            # Regression: leaked private P3/P4 admission bridge symbol fails closed.
+            base_exports = [
+                'shorebird_init',
+                'shorebird_check_for_downloadable_update',
+                'shorebird_update_with_result',
+                'shorebird_init_selection_v3',
+                'shorebird_set_patch_decryption_key_provider_v2',
+                'shorebird_begin_installation_enrollment_v3',
+                'shorebird_complete_installation_enrollment_v3',
+                'shorebird_free_string',
+                'shorebird_set_installation_key_provider_v3',
+            ]
+            leaked = json.loads(inv.read_text(encoding='utf-8'))
+            leaked['records'][0]['export_counts']['boringssl'] = 0
+            leaked['records'][0]['exports_by_category'] = {
+                'shorebird': base_exports + ['shorebird_bind_installation_key_provider_v3'],
+            }
+            inv.write_text(json.dumps(leaked), encoding='utf-8')
+            code, out, _ = run('--profile', 'hardened', 'verify-surface', '--from-inventory', str(inv))
+            self.assertEqual(code, 1)
+            self.assertFalse(json.loads(out)['accepted'])
+
+            # --require-v3-provider-exports accepts valid v3 provider exports and rejects missing ones.
+            clean_v3 = json.loads(inv.read_text(encoding='utf-8'))
+            clean_v3['records'][0]['exports_by_category'] = {'shorebird': base_exports}
+            inv.write_text(json.dumps(clean_v3), encoding='utf-8')
+            code, out, err = run(
+                '--profile', 'hardened', 'verify-surface',
+                '--from-inventory', '--require-v3-provider-exports', str(inv),
+            )
+            self.assertEqual(code, 0, err)
+            self.assertTrue(json.loads(out)['accepted'])
+
+            missing_v3 = json.loads(inv.read_text(encoding='utf-8'))
+            missing_v3['records'][0]['exports_by_category'] = {
+                'shorebird': [s for s in base_exports if s != 'shorebird_set_installation_key_provider_v3'],
+            }
+            inv.write_text(json.dumps(missing_v3), encoding='utf-8')
+            code, out, _ = run(
+                '--profile', 'hardened', 'verify-surface',
+                '--from-inventory', '--require-v3-provider-exports', str(inv),
+            )
+            self.assertEqual(code, 1)
+            self.assertFalse(json.loads(out)['accepted'])
+
 
 if __name__ == '__main__':
     unittest.main()

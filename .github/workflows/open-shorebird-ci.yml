@@ -231,7 +231,7 @@ jobs:
           python3 -m py_compile scripts/hardened_toolchain.py scripts/test_hardened_toolchain.py scripts/hardened_lifecycle.py scripts/test_hardened_lifecycle.py
           python3 scripts/test_hardened_toolchain.py -v
           python3 scripts/test_hardened_lifecycle.py -v
-          python3 -m py_compile scripts/first_party_tls.py scripts/test_first_party_tls.py scripts/verify_export_surface.py scripts/test_verify_export_surface.py scripts/benchmark_p5_diversification.py scripts/test_benchmark_p5_diversification.py scripts/verify_p5_extraction_resistance.py scripts/test_verify_p5_extraction_resistance.py scripts/verify_p5_multi_seed.py scripts/test_verify_p5_multi_seed.py scripts/verify_p6_acceptance_gate.py scripts/test_verify_p6_acceptance_gate.py scripts/verify_p5_transport_security.py scripts/test_verify_p5_transport_security.py
+          python3 -m py_compile scripts/first_party_tls.py scripts/test_first_party_tls.py scripts/verify_export_surface.py scripts/test_verify_export_surface.py scripts/benchmark_p5_diversification.py scripts/test_benchmark_p5_diversification.py scripts/verify_p5_extraction_resistance.py scripts/test_verify_p5_extraction_resistance.py scripts/verify_p5_multi_seed.py scripts/test_verify_p5_multi_seed.py scripts/verify_p6_acceptance_gate.py scripts/test_verify_p6_acceptance_gate.py scripts/verify_p5_transport_security.py scripts/test_verify_p5_transport_security.py scripts/p4_matrix.py scripts/test_p4_matrix.py
           python3 scripts/test_first_party_tls.py -v
           python3 scripts/test_verify_export_surface.py -v
           python3 scripts/test_benchmark_p5_diversification.py -v
@@ -239,6 +239,7 @@ jobs:
           python3 scripts/test_verify_p5_multi_seed.py -v
           python3 scripts/test_verify_p5_transport_security.py -v
           python3 scripts/test_verify_p6_acceptance_gate.py -v
+          python3 scripts/test_p4_matrix.py -v
           python3 scripts/artifact_catalog.py check-trust
           python3 -m py_compile scripts/release_trust.py scripts/test_release_trust.py
           python3 scripts/test_release_trust.py -v
