@@ -2203,7 +2203,7 @@ jobs:
             --target-dir=linux_release_x64 \
             --enable-unittests \
             --no-prebuilt-dart-sdk \
-            --gn-args='dart_dynamic_modules=false dart_enable_aot_patching=true dart_enable_shorebird_interpreter=false shorebird_enable_aot_patching=true shorebird_use_interpreter=false flutter_prebuilt_dart_sdk=false' \
+            --gn-args='dart_dynamic_modules=false dart_enable_aot_patching=true dart_enable_shorebird_interpreter=false shorebird_enable_aot_patching=true shorebird_use_interpreter=false shorebird_security_development_exceptions=false flutter_prebuilt_dart_sdk=false' \
             --gn-args="$HARDENED_GN_ARGS"
 
       - name: Build Linux engine
@@ -4069,7 +4069,7 @@ jobs:
             --runtime-mode=release --target-dir=windows_release_x64 \
             --enable-unittests \
             --no-prebuilt-dart-sdk \
-            --gn-args='dart_dynamic_modules=false dart_enable_aot_patching=true dart_enable_shorebird_interpreter=false shorebird_enable_aot_patching=true shorebird_use_interpreter=false flutter_prebuilt_dart_sdk=false' \
+            --gn-args='dart_dynamic_modules=false dart_enable_aot_patching=true dart_enable_shorebird_interpreter=false shorebird_enable_aot_patching=true shorebird_use_interpreter=false shorebird_security_development_exceptions=false flutter_prebuilt_dart_sdk=false' \
             --gn-args="$HARDENED_GN_ARGS"
 
       - name: Build Windows engine
@@ -5233,7 +5233,7 @@ jobs:
             --target-dir=linux_release_arm64 \
             --enable-unittests \
             --no-prebuilt-dart-sdk \
-            --gn-args='dart_dynamic_modules=false dart_enable_aot_patching=true dart_enable_shorebird_interpreter=false shorebird_enable_aot_patching=true shorebird_use_interpreter=false flutter_prebuilt_dart_sdk=false' \
+            --gn-args='dart_dynamic_modules=false dart_enable_aot_patching=true dart_enable_shorebird_interpreter=false shorebird_enable_aot_patching=true shorebird_use_interpreter=false shorebird_security_development_exceptions=false flutter_prebuilt_dart_sdk=false' \
             --gn-args="$HARDENED_GN_ARGS"
 
       - name: Build Linux engine
@@ -5677,7 +5677,7 @@ jobs:
             --runtime-mode=release --target-dir=windows_release_arm64 \
             --enable-unittests \
             --no-prebuilt-dart-sdk \
-            --gn-args='dart_dynamic_modules=false dart_enable_aot_patching=true dart_enable_shorebird_interpreter=false shorebird_enable_aot_patching=true shorebird_use_interpreter=false flutter_prebuilt_dart_sdk=false' \
+            --gn-args='dart_dynamic_modules=false dart_enable_aot_patching=true dart_enable_shorebird_interpreter=false shorebird_enable_aot_patching=true shorebird_use_interpreter=false shorebird_security_development_exceptions=false flutter_prebuilt_dart_sdk=false' \
             --gn-args="$HARDENED_GN_ARGS"
 
       - name: Build Windows engine
