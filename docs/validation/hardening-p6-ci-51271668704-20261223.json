@@ -1,0 +1,95 @@
+{
+  "schema": "open-shorebird.ci-verification-receipt",
+  "version": 1,
+  "date": "2026-12-23",
+  "evidence_class": "ci-build-and-unit-tests",
+  "workflow_run_id": 51271668704,
+  "workflow_run_url": "https://github.com/tony-cloud/shorebird-workspace/actions/runs/51271668704",
+  "root_commit": "a1a0eb5ef15dfe0a29687726806ab2d1b0b2c736",
+  "source_commits": {
+    "dart-sdk": "0527e36d43b591fa90dbfaa6693bc3960e04c395",
+    "updater": "082c76e37d7f82063ec938d29d3e5986274a5c16",
+    "shorebird-server": "a50b2022ac16cea99a5dede0f7bf72e1c18f4c6a",
+    "flutter": "cccb9a00da1acb3a934b1f1d8032eaf2caa42bed",
+    "shorebird": "4e830378b227b16b77ac33a1798d2572db7b89a3"
+  },
+  "verified_jobs_passed": [
+    "Source checks (158377680411)",
+    "Verify VM runtime offsets (158387248725)",
+    "Build server artifacts: linux-amd64, linux-arm64, darwin-amd64, darwin-arm64, windows-amd64 (5/5)",
+    "Build CLI artifacts: linux-x64, linux-arm64, macos-x64, windows-x64, windows-arm64 (5/6 completed before Milestone N push)",
+    "Build hardened-diversified Dart SDK (P5) (158387249329)",
+    "Build custom Dart SDK: linux-x64 (158387248525), linux-arm64 (158387249382), windows-x64 (158387248334)",
+    "Build Android engine artifacts: arm64 (158387249949), arm (158387249776), x64 (158387249689)",
+    "Build Android host snapshotters: windows-x64 (arm, arm64, x64) + darwin-x64 (arm64)",
+    "Build iOS engine artifacts (158387249313)",
+    "Test macOS engine (x64, shorebird) (158387250415): Build macOS engine test target + Test macOS interpreter integration"
+  ],
+  "verified_engine_build_and_cpp_test_steps": [
+    "Build Linux engine (x64, 158387249247): Build Linux engine + Run Linux prepared native cache engine tests + Compile Linux session keyring provider contract PASSED",
+    "Build Linux engine (native ARM64, 158387249516): Build Linux engine + Run Linux prepared native cache engine tests + Verify native ARM64 engine and SDK machine types + Compile Linux session keyring provider contract PASSED",
+    "Build Windows engine (x64, 158387249359): Build Windows engine + Verify Windows engine args + Run Windows prepared native cache engine tests PASSED"
+  ],
+  "export_surface_measurements": {
+    "ios_interpreter_engine": {
+      "artifact": "ios-interpreter-engine",
+      "command": "scripts/verify_export_surface.py --platform ios --require-v3-provider-exports",
+      "accepted": true,
+      "binary": "Flutter (arm64)",
+      "sha256": "92fe03557c32e445fa96fda8bc44c98a788b69de7a5ecfa3b31df64ddbf3e8b3",
+      "size_bytes": 20233896,
+      "debug_info": false,
+      "export_count": 396,
+      "export_counts": {
+        "boringssl": 0,
+        "cxx_mangled": 0,
+        "dart_api": 0,
+        "flutter_embedder": 143,
+        "jni": 0,
+        "objc": 0,
+        "other": 215,
+        "rust_internal": 2,
+        "shorebird": 36,
+        "unwind": 0
+      }
+    },
+    "android_engine_arm64_raw_maven_jar": {
+      "artifact": "android-engine-arm64",
+      "binary": "libflutter.so (arm64)",
+      "sha256": "c9a809371c4d852c629ecacf15b7054ba194a0572e5087ce98a6f96fe03e8fcd",
+      "size_bytes": 173709656,
+      "debug_info": true,
+      "debug_info_note": "Raw Maven JAR carries unstripped symbols prior to Gradle APK/AAB packaging strip (matching P0 baseline); all v3 provider exports present.",
+      "export_count": 87,
+      "export_counts": {
+        "boringssl": 0,
+        "cxx_mangled": 0,
+        "dart_api": 0,
+        "flutter_embedder": 65,
+        "jni": 1,
+        "objc": 0,
+        "other": 4,
+        "rust_internal": 0,
+        "shorebird": 17,
+        "unwind": 0
+      }
+    }
+  },
+  "failures_diagnosed": [
+    {
+      "job": "Build Windows engine artifacts (native ARM64) (158387249021)",
+      "step": "Build Windows engine ([9440/9952])",
+      "cause": "Visual Studio 18 / MSVC 14.52.37025 <cmath> marks std::modf [[nodiscard]], triggering -Werror,-Wunused-result in flutter/impeller/entity/geometry/line_geometry.cc:86 under clang-cl /WX (all Shorebird C++ files compiled cleanly).",
+      "fix": "static_cast<void>(std::modf(x, &whole)); in Milestone N."
+    },
+    {
+      "job": "Build Linux engine artifacts (158387249247) & (native ARM64, 158387249516)",
+      "step": "Run Linux encrypted native lifecycle (linux_native_cache_e2e.py)",
+      "cause": "Legacy pre-P4 V1 harness invokes shorebird release against plaintext http://127.0.0.1 without Protocol 3 / toolchain_security.json; shorebird_cli intentionally enforces HTTPS + v3 trust + Protocol 3 unconditionally (exit_code=78). Engine build and C++ unit tests passed on both x64 and ARM64."
+    }
+  ],
+  "limitations": [
+    "Not a full green CI run: 2 legacy V1 Linux lifecycle steps failed against P4 HTTPS/Protocol-3 enforcement, Windows ARM64 hit upstream MSVC 14.52 std::modf [[nodiscard]] (fixed in Milestone N), and remaining queued macOS arm64 jobs were superseded by Milestone N.",
+    "Build and unit/integration evidence only; does not substitute for physical-device acceptance or production release certification."
+  ]
+}

@@ -1,0 +1,63 @@
+{
+  "schema": "open-shorebird.emulator-verification-receipt",
+  "version": 1,
+  "date": "2026-12-23",
+  "evidence_class": "emulator-unit-and-integration-dev-keys",
+  "scope": "Native Android 14 (API 34, arm64-v8a) headless emulator execution of the cross-compiled aarch64-linux-android Rust updater test binary (557/560 passed, 1 ignored). Verifies real Android Bionic dl_iterate_phdr module measurement, real Android libc::flock cross-process authority journal locking, real Android memfd_create + F_ADD_SEALS anonymous native image staging, real APK ZIP mmap, real live Rustls/ureq SPKI pinning and HTTPS downgrade refusal, all 12 selection_v3 runtime tests, all 8 journal recovery tests (including O_NOFOLLOW symlink refusal), and all release_trust/module_measurement fuzzers. Not physical Android hardware, hardware-backed AndroidKeyStore, or full packaged Flutter Android app lifecycle certification.",
+  "guest_environment": {
+    "avd_name": "Pixel_7_Pro_API_34",
+    "system_image": "system-images/android-34/google_apis/arm64-v8a",
+    "api_level": 34,
+    "abi": "arm64-v8a",
+    "kernel": "Linux localhost 6.1.23-android14-4-00257-g7e35917775b8-ab9964412 #1 SMP PREEMPT aarch64 Toybox",
+    "cross_compiler": {
+      "rustc": "1.97.0 (2d8144b78 2026-07-07)",
+      "target": "aarch64-linux-android",
+      "ndk": "27.0.12077973 (aarch64-linux-android24-clang)"
+    }
+  },
+  "base_source_commits": {
+    "root": "a1a0eb5ef15dfe0a29687726806ab2d1b0b2c736",
+    "dart-sdk": "0527e36d43b591fa90dbfaa6693bc3960e04c395",
+    "updater_base": "082c76e37d7f82063ec938d29d3e5986274a5c16",
+    "shorebird-server": "a50b2022ac16cea99a5dede0f7bf72e1c18f4c6a",
+    "flutter": "cccb9a00da1acb3a934b1f1d8032eaf2caa42bed",
+    "shorebird": "4e830378b227b16b77ac33a1798d2572db7b89a3"
+  },
+  "results": {
+    "rust_updater_android_arm64": {
+      "passed": 557,
+      "failed": 3,
+      "ignored": 1,
+      "duration_seconds": 22.42,
+      "native_android_controls_verified": [
+        "module_measurement::tests::running_module_measurement_equals_its_file_measurement (real Android 14 Bionic dl_iterate_phdr ELF measurement)",
+        "module_measurement::tests::fuzz_module_measurement_elf_macho_pe_never_panics",
+        "selection_v3::journal::tests::android_lock_excludes_other_open_files_until_drop (real Android libc::flock)",
+        "selection_v3::journal::tests::concurrent_processes_never_lower_a_previously_durable_epoch (4 concurrent Android processes contending on flock)",
+        "selection_v3::journal_recovery_tests::* (8/8 incl. symlink_at_journal_path_fails_closed_even_on_online_recovery)",
+        "selection_v3::runtime::tests::* (12/12 full native + interpreter v3 lifecycle)",
+        "selection_v3::spki_pins::tests::live_ureq_pinned_connector_enforces_spki_and_private_ca_boundary (live Rustls/ureq TLS on Android 14)",
+        "network::tests::hardened_transport::delivery_redirect_refuses_https_downgrade_and_drops_private_ca_and_pins_on_foreign_origin",
+        "native_cache::tests::* (9/9 real Android memfd_create + F_ADD_SEALS)",
+        "android::tests::* (7/7 real APK ZIP mmap + split APK lookup)",
+        "release_trust::tests::* (13/13 incl. 600-iter fuzzer)",
+        "updater::tests::relativize_paths_replaces_updater_directories"
+      ],
+      "selinux_shell_mkfifo_refusals": [
+        "cache::disk_io::test::write_does_not_follow_symlink_at_temp_sibling_and_read_rejects_symlink_fifo_and_oversized (libc::mkfifo denied by Android SELinux shell_data_file in /data/local/tmp; verified on macOS and Ubuntu Linux ext4)",
+        "cache::signing::tests::hash_file_refuses_symlink_and_fifo (same SELinux mkfifo denial in /data/local/tmp; verified on macOS and Ubuntu Linux ext4)",
+        "encrypted_patch::tests::ciphertext_open_refuses_a_fifo_without_a_writer (same SELinux mkfifo denial in /data/local/tmp; verified on macOS and Ubuntu Linux ext4)"
+      ]
+    }
+  },
+  "cleanup": {
+    "remote_temp_dir_removed": true,
+    "emulator_stopped": true
+  },
+  "limitations": [
+    "Android 14 arm64-v8a emulator with development-only test fixtures; not physical Android hardware, hardware-backed AndroidKeyStore, or MTE certification.",
+    "Test-only SHOREBIRD_UPDATER_MANIFEST_DIR env override used to locate pushed testdata/ on /data/local/tmp; production code unchanged.",
+    "Does not replace full packaged Flutter Android APK/AAB lifecycle testing (scripts/p4_lifecycle.py / scripts/hardened_lifecycle.py)."
+  ]
+}
