@@ -445,6 +445,8 @@ jobs:
               test/general.shard/shorebird/shorebird_yaml_test.dart \
               test/general.shard/shorebird/shorebird_replacement_test.dart \
               test/general.shard/shorebird/shorebird_release_artifact_test.dart \
+              test/general.shard/shorebird/shorebird_update_service_trust_test.dart \
+              test/general.shard/shorebird/shorebird_manifest_fuzz_test.dart \
               test/general.shard/cache_test.dart \
               test/general.shard/build_system/targets/assets_test.dart \
               test/general.shard/build_system/targets/common_test.dart \

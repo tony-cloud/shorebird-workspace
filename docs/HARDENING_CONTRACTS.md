@@ -1459,8 +1459,10 @@ Implementation decisions recorded here (not in the plan):
   PRODUCT structural and full replacement; macOS arm64 was checked locally
   (§11.9), including 16-seed diversification verification
   (`scripts/verify_p5_multi_seed.py`, `docs/validation/hardening-p5-multiseed-20261223.json`)
-  and cross-stack boundary fuzzing (`updater` `selection_v3::fuzz_tests`,
-  `shorebird-server` Go `Fuzz*`, `open_aot_patch_tools` `envelope_fuzz_test.dart`).
+  and cross-stack boundary fuzzing (`dart-sdk` `bytecode_profile_test.dart`,
+  `flutter_tools` `shorebird_manifest_fuzz_test.dart`, `updater`
+  `selection_v3::fuzz_tests`, `shorebird-server` Go `Fuzz*`, and
+  `open_aot_patch_tools` `envelope_fuzz_test.dart`).
 - **P4b.** Server storage and enforcement of the release record, which
   now includes `diversification_profile_id`.
 - **P6.** `hardened_toolchain.py --profile hardened-diversified` produces the
