@@ -49,6 +49,18 @@ WINDOWS_ENGINE_TESTS = frozenset({
     "ShorebirdFlutterWindowsEngineTest.MalformedPreparedPolicyNeverPreparesOrLoadsCode",
     "ShorebirdFlutterWindowsEngineTest.FailedPreparedConfigurationNeverPreparesOrLoadsCode",
 })
+HARDENED_WINDOWS_ENGINE_TESTS = frozenset({
+    "ShorebirdFlutterWindowsEngineTest.PreparedMemoryRunsAndLaterEnginesCannotMixBase",
+    "ShorebirdFlutterWindowsEngineTest.RefusedMemoryNeverLoadsBase",
+    "ShorebirdFlutterWindowsEngineTest.FailedPreparationNeverLoadsBundledOrLegacyCode",
+    "ShorebirdFlutterWindowsEngineTest.CompiledV2WithoutScopeCannotLoadUnpreparedBase",
+    "ShorebirdFlutterWindowsEngineTest.MalformedPreparedPolicyNeverPreparesOrLoadsCode",
+    "ShorebirdFlutterWindowsEngineTest.FailedPreparedConfigurationNeverPreparesOrLoadsCode",
+})
+
+
+def windows_engine_tests(hardened: bool = False) -> frozenset[str]:
+    return HARDENED_WINDOWS_ENGINE_TESTS if hardened else WINDOWS_ENGINE_TESTS
 
 
 def embedder_tests(platform: str) -> frozenset[str]:
@@ -256,16 +268,24 @@ class ValidatorTests(unittest.TestCase):
                 controls("macos")
 
     def test_windows_adapter_requires_exact_executed_controls(self):
+        for hardened, expected in ((False, WINDOWS_ENGINE_TESTS), (True, HARDENED_WINDOWS_ENGINE_TESTS)):
+            self.write(self.report(expected))
+            self.assertEqual(validate_report(self.path, windows_engine_tests(hardened)), 6)
+            for control in (
+                "CompiledV2WithoutScopeCannotLoadUnpreparedBase",
+                "MalformedPreparedPolicyNeverPreparesOrLoadsCode",
+            ):
+                required = f"ShorebirdFlutterWindowsEngineTest.{control}"
+                self.write(self.report(expected - {required}))
+                with self.subTest(hardened=hardened, control=control), self.assertRaisesRegex(ValueError, control):
+                    validate_report(self.path, windows_engine_tests(hardened))
+        # Legacy and hardened Windows adapter reports must not be interchangeable.
         self.write(self.report(WINDOWS_ENGINE_TESTS))
-        self.assertEqual(validate_report(self.path, WINDOWS_ENGINE_TESTS), 6)
-        for control in (
-            "CompiledV2WithoutScopeCannotLoadUnpreparedBase",
-            "MalformedPreparedPolicyNeverPreparesOrLoadsCode",
-        ):
-            required = f"ShorebirdFlutterWindowsEngineTest.{control}"
-            self.write(self.report(WINDOWS_ENGINE_TESTS - {required}))
-            with self.subTest(control=control), self.assertRaisesRegex(ValueError, control):
-                validate_report(self.path, WINDOWS_ENGINE_TESTS)
+        with self.assertRaisesRegex(ValueError, "RefusedMemoryNeverLoadsBase"):
+            validate_report(self.path, windows_engine_tests(hardened=True))
+        self.write(self.report(HARDENED_WINDOWS_ENGINE_TESTS))
+        with self.assertRaisesRegex(ValueError, "RefusedMemoryBeginsBaseBeforeLoadingIt"):
+            validate_report(self.path, windows_engine_tests(hardened=False))
         for names in (set(), WINDOWS_ENGINE_TESTS | {"ShorebirdFlutterWindowsEngineTest.Unrequested"}, embedder_tests("windows")):
             self.write(self.report(names))
             with self.subTest(names=names), self.assertRaises(ValueError):
@@ -278,6 +298,7 @@ class ValidatorTests(unittest.TestCase):
             inventories = {"shorebird": required_shorebird_tests(platform), "embedder": embedder_tests(platform)}
             if platform == "windows":
                 inventories["windows"] = WINDOWS_ENGINE_TESTS
+                inventories["windows_hardened"] = HARDENED_WINDOWS_ENGINE_TESTS
             for name, inventory in inventories.items():
                 paths[name] = Path(self.directory.name) / f"{name}.xml"
                 ET.ElementTree(self.report(inventory)).write(paths[name], encoding="utf-8")
@@ -285,6 +306,7 @@ class ValidatorTests(unittest.TestCase):
             with self.subTest(platform=platform), contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
                 if platform == "linux":
                     self.assertEqual(main(arguments), 0)  # Linux remains the default.
+                    self.assertEqual(main(arguments + ["--hardened"]), 0)
                     with self.assertRaises(SystemExit):
                         main(arguments + ["--windows-xml", str(paths["shorebird"])])
                 else:
@@ -292,6 +314,8 @@ class ValidatorTests(unittest.TestCase):
                     with self.assertRaises(SystemExit):
                         main(arguments)
                     self.assertEqual(main(arguments + ["--windows-xml", str(paths["windows"])]), 0)
+                    self.assertEqual(main(arguments + ["--hardened", "--windows-xml", str(paths["windows_hardened"])]), 0)
+                    self.assertEqual(main(arguments + ["--hardened", "--windows-xml", str(paths["windows"])]), 1)
                     self.assertEqual(main(arguments + ["--windows-xml", str(paths["embedder"])]), 1)
 
 
@@ -299,6 +323,8 @@ def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--self-test", action="store_true")
     parser.add_argument("--platform", choices=("linux", "windows"), default="linux")
+    parser.add_argument("--hardened", action="store_true",
+                        help="Expect SHOREBIRD_SECURITY_HARDENED=1 adapter test inventory")
     parser.add_argument("--shorebird-list", type=Path)
     parser.add_argument("--shorebird-xml", type=Path)
     parser.add_argument("--embedder-xml", type=Path)
@@ -315,7 +341,7 @@ def main(argv=None) -> int:
     try:
         shorebird = validate_report(args.shorebird_xml, listed_tests(args.shorebird_list, args.platform))
         embedder = validate_report(args.embedder_xml, embedder_tests(args.platform))
-        windows = validate_report(args.windows_xml, WINDOWS_ENGINE_TESTS) if args.windows_xml else 0
+        windows = validate_report(args.windows_xml, windows_engine_tests(args.hardened)) if args.windows_xml else 0
     except (OSError, ValueError, ET.ParseError) as error:
         print(f"Native cache engine test contract failed: {error}", file=sys.stderr)
         return 1

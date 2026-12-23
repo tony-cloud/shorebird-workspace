@@ -4,11 +4,15 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 import datetime as dt
-import fcntl
 import hashlib
 import json
 import os
+if os.name == 'nt':
+    import msvcrt
+else:
+    import fcntl
 from pathlib import Path
 import subprocess
 import sys
@@ -187,11 +191,30 @@ def _save_registry(directory, state):
     data = canonical_json(state)
     v.require(len(data) <= REGISTRY_LIMIT, 'authority_conflict', 'issuer registry capacity exhausted')
     provision.atomic_write(directory / REGISTRY, data, 0o600)
-    fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
-    try:
-        os.fsync(fd)
-    finally:
-        os.close(fd)
+    if os.name != 'nt':
+        fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+
+
+@contextlib.contextmanager
+def _exclusive_lock(lock_path: Path):
+    flags = os.O_RDWR | os.O_CREAT | getattr(os, 'O_NOFOLLOW', 0)
+    fd = os.open(lock_path, flags, 0o600)
+    with os.fdopen(fd, 'r+b') as lock:
+        if os.name == 'nt':
+            lock.seek(0)
+            msvcrt.locking(lock.fileno(), msvcrt.LK_LOCK, 1)
+            try:
+                yield lock
+            finally:
+                lock.seek(0)
+                msvcrt.locking(lock.fileno(), msvcrt.LK_UNLCK, 1)
+        else:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            yield lock
 
 
 def issue(request, bundle, pin, now, directory, signers, evidence, verifier, expected_generation, expected_digest,
@@ -214,10 +237,7 @@ def issue(request, bundle, pin, now, directory, signers, evidence, verifier, exp
         'expected_delegation_sha256': expected_digest,
         'observed_trust_sha256': sorted(v.H(canonical_json(item)) for item in observed_bundles),
     }))
-    fd = os.open(directory / 'selection-v3-issuer.lock',
-                 os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
-    with os.fdopen(fd, 'rb') as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
+    with _exclusive_lock(directory / 'selection-v3-issuer.lock'):
         state = _registry(directory, pin, production)
         head = state['releases'].get(release_id)
         if head is not None and head['request_sha256'] == request_hash:

@@ -152,7 +152,8 @@ def atomic_write(path: Path, data: bytes, mode: int = 0o644) -> None:
     fd, temporary = tempfile.mkstemp(prefix=f'.{path.name}.', dir=path.parent)
     try:
         with os.fdopen(fd, 'wb') as stream:
-            os.fchmod(stream.fileno(), mode)
+            if hasattr(os, 'fchmod'):
+                os.fchmod(stream.fileno(), mode)
             stream.write(data)
             stream.flush()
             os.fsync(stream.fileno())
@@ -211,12 +212,13 @@ def check_private_dir(path: Path, *, create: bool) -> Path:
         resolved.mkdir(mode=0o700)
     if not resolved.is_dir():
         raise ProvisionError(f'{resolved} is not a directory')
-    info = resolved.stat()
-    if info.st_uid != os.getuid():
-        raise ProvisionError(f'{resolved} is owned by uid {info.st_uid}, not by you ({os.getuid()})')
-    if stat.S_IMODE(info.st_mode) & 0o077:
-        raise ProvisionError(f'{resolved} is accessible to group or others '
-                             f'(mode {stat.S_IMODE(info.st_mode):04o}); run: chmod 700 {resolved}')
+    if os.name != 'nt':
+        info = resolved.stat()
+        if info.st_uid != os.getuid():
+            raise ProvisionError(f'{resolved} is owned by uid {info.st_uid}, not by you ({os.getuid()})')
+        if stat.S_IMODE(info.st_mode) & 0o077:
+            raise ProvisionError(f'{resolved} is accessible to group or others '
+                                 f'(mode {stat.S_IMODE(info.st_mode):04o}); run: chmod 700 {resolved}')
     return resolved
 
 
@@ -224,9 +226,10 @@ def check_key_file(path: Path) -> None:
     if path.is_symlink() or not path.is_file():
         raise ProvisionError(f'{path} is missing or not a regular file; restore it from your backup '
                              '(a key that is already pinned or signed into trust cannot be recreated)')
-    mode = stat.S_IMODE(path.stat().st_mode)
-    if mode & 0o077:
-        raise ProvisionError(f'{path} is readable by group or others (mode {mode:04o}); run: chmod 600 {path}')
+    if os.name != 'nt':
+        mode = stat.S_IMODE(path.stat().st_mode)
+        if mode & 0o077:
+            raise ProvisionError(f'{path} is readable by group or others (mode {mode:04o}); run: chmod 600 {path}')
 
 
 class Store:

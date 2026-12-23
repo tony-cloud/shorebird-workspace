@@ -2464,8 +2464,8 @@ end
 
 native_test_evidence_uploads = {
   'cli-artifacts' => ['native-archive-tests-${{ matrix.artifact_os }}-${{ matrix.artifact_arch }}', 'native-mapping-build-tests-${{ matrix.artifact_os }}-${{ matrix.artifact_arch }}'],
-  'linux-engine' => %w[linux-native-cache-engine-tests linux-native-provider-tests linux-native-cache-e2e linux-native-variant-e2e],
-  'windows-engine' => %w[windows-native-cache-engine-tests windows-native-provider-tests windows-native-cache-e2e windows-native-variant-e2e],
+  'linux-engine' => %w[linux-native-cache-engine-tests linux-native-provider-tests linux-p4-desktop-e2e],
+  'windows-engine' => %w[windows-native-cache-engine-tests windows-native-provider-tests windows-p4-desktop-e2e],
   'verify-vm-offsets' => ['vm-offsets-regenerated'],
   'macos-engine' => ['macos-build-diagnostics-${{ matrix.arch }}'],
   'macos-engine-tests' => ['macos-interpreter-engine-tests-${{ matrix.arch }}-${{ matrix.suite }}', 'macos-test-build-diagnostics-${{ matrix.arch }}-${{ matrix.suite }}'],
@@ -2473,8 +2473,8 @@ native_test_evidence_uploads = {
   'custom-dart-sdk-windows' => ['windows-elf-memory-loader-tests'],
   'custom-dart-sdk-linux-arm64' => ['linux-elf-memory-loader-tests-arm64'],
   'custom-dart-sdk-windows-arm64' => ['windows-elf-memory-loader-tests-arm64'],
-  'linux-engine-arm64' => %w[linux-native-cache-engine-tests-arm64 linux-native-provider-tests-arm64 linux-native-cache-e2e-arm64 linux-native-variant-e2e-arm64],
-  'windows-engine-arm64' => %w[windows-native-cache-engine-tests-arm64 windows-native-provider-tests-arm64 windows-native-cache-e2e-arm64 windows-native-variant-e2e-arm64],
+  'linux-engine-arm64' => %w[linux-native-cache-engine-tests-arm64 linux-native-provider-tests-arm64 linux-p4-desktop-e2e-arm64],
+  'windows-engine-arm64' => %w[windows-native-cache-engine-tests-arm64 windows-native-provider-tests-arm64 windows-p4-desktop-e2e-arm64],
 }
 jobs.each do |job_name, job|
   job.fetch('steps', []).each do |step|
@@ -3098,9 +3098,10 @@ assert!(native_cache_validator.include?('choices=("linux", "windows"), default="
   assert!(build_run.include?('flutter/shell/platform/windows:flutter_windows_unittests'), 'Windows engine must build the actual native Windows adapter tests')
   assert!(test_run.include?('test -s "$out/icudtl.dat"') && test_run.include?('test -s "$out/gen/flutter/shell/platform/windows/assets/app_elf_snapshot.so"') && test_run.include?('rm -f "$results/windows.xml"') && test_run.include?("str(out / 'flutter_windows_unittests.exe')") && test_run.index('rm -f "$results/windows.xml"') < test_run.index("str(out / 'flutter_windows_unittests.exe')") && test_run.include?("'--gtest_filter=ShorebirdFlutterWindowsEngineTest.*'") && test_run.include?(%q{f'--gtest_output=xml:{results / "windows.xml"}'}) && test_run.include?('cwd=out, timeout=120, check=True') && test_run.include?('--windows-xml "$results/windows.xml"'), 'Windows adapter tests must use the actual release fixture and output cwd, discard stale XML, enforce a process deadline and validate the fresh report')
   windows_adapter_source = read_repo_file(repo_root, 'flutter/engine/src/flutter/shell/platform/windows/shorebird_flutter_windows_engine_unittests.cc')
+  assert!(test_run.include?('--platform windows --hardened'), "#{title} hardened Windows adapter tests must pass --hardened to verify_native_cache_engine_tests.py")
   %w[
     PreparedMemoryRunsAndLaterEnginesCannotMixBase
-    RefusedMemoryBeginsBaseBeforeLoadingIt
+    RefusedMemoryNeverLoadsBase
     FailedPreparationNeverLoadsBundledOrLegacyCode
     CompiledV2WithoutScopeCannotLoadUnpreparedBase
     MalformedPreparedPolicyNeverPreparesOrLoadsCode
@@ -3118,23 +3119,25 @@ assert!(native_cache_validator.include?('choices=("linux", "windows"), default="
 end
 assert!(run_text_by_job.fetch('source-checks').include?('python3 -m py_compile scripts/verify_native_cache_engine_tests.py') && run_text_by_job.fetch('source-checks').include?('python3 scripts/verify_native_cache_engine_tests.py --self-test'), 'Source checks must syntax-check and exercise platform-specific XML acceptance and rejection fixtures')
 
-# The real Windows application must exercise delivery, offline boot and recovery;
-# component tests alone do not establish the encrypted lifecycle contract.
+# The real Windows application must exercise the hardened P4 Protocol 3 lifecycle;
+# component tests alone do not establish the desktop acceptance contract.
 windows_steps = jobs.fetch('windows-engine').fetch('steps')
 windows_gate_names = [
+  'Prepare disposable P4 trust for CI',
   'Build Windows engine',
   'Run Windows prepared native cache engine tests',
   'Run Windows updater tests',
   'Prepare Windows encrypted lifecycle tools',
   'Run Windows DPAPI provider contract',
-  'Run Windows encrypted native lifecycle',
+  'Run Windows P4 Protocol 3 desktop lifecycle',
   'Upload Windows native provider test evidence',
-  'Upload Windows encrypted lifecycle evidence',
+  'Upload Windows P4 desktop lifecycle evidence',
+  'Clean up disposable P4 trust',
   'Package Windows engine artifacts',
 ]
 windows_gate_indices = windows_gate_names.map { |name| windows_steps.index { |step| step['name'] == name } }
-assert!(windows_gate_indices.none?(&:nil?) && windows_gate_indices == windows_gate_indices.sort, 'Windows full lifecycle and evidence must precede packaging after component validation')
-windows_gate_names.reject { |name| name.start_with?('Upload ') }.each do |name|
+assert!(windows_gate_indices.none?(&:nil?) && windows_gate_indices == windows_gate_indices.sort, 'Windows full P4 lifecycle and evidence must precede packaging after component validation')
+windows_gate_names.reject { |name| name.start_with?('Upload ') || name == 'Clean up disposable P4 trust' }.each do |name|
   step = windows_steps.find { |item| item['name'] == name }
   assert!(step['if'].nil? && !step['continue-on-error'], "Required Windows lifecycle gate cannot skip or tolerate failure: #{name}")
 end
@@ -3146,40 +3149,42 @@ windows_prepare = windows_steps.find { |step| step['name'] == 'Prepare Windows e
 assert!(windows_prepare.include?('flutter_patched_sdk_product.zip') && windows_prepare.include?('Copy-Item "$out/gen_snapshot/gen_snapshot.exe" "$out/gen_snapshot.exe"') && windows_prepare.include?('Copy-Item "$out/dart-sdk" "$cache/dart-sdk" -Recurse') && windows_prepare.include?('& "$out/dart-sdk/bin/dart.exe" pub get') && windows_prepare.include?('cargo build --release --locked -p patch --bin patch'), 'Windows lifecycle must stage actual built SDK/snapshotter/platforms and resolve the real CLI dependencies')
 windows_probe = windows_steps.find { |step| step['name'] == 'Run Windows DPAPI provider contract' }.fetch('run')
 assert!(windows_probe.include?('(Resolve-Path flutter/engine/src/out/windows_release_x64).Path') && windows_probe.include?('native_cache_contract_test.cpp') && windows_probe.include?('/W4 /WX /utf-8') && windows_probe.include?('/link winhttp.lib crypt32.lib bcrypt.lib') && windows_probe.include?('& ./native_cache_contract_test.exe') && windows_probe.include?("if ($LASTEXITCODE) { throw 'Native provider probe failed' }"), 'Windows must compile and execute the real DPAPI provider probe')
-windows_lifecycle = windows_steps.find { |step| step['name'] == 'Run Windows encrypted native lifecycle' }
+windows_lifecycle = windows_steps.find { |step| step['name'] == 'Run Windows P4 Protocol 3 desktop lifecycle' }
 windows_lifecycle_run = windows_lifecycle.fetch('run')
-assert!(windows_lifecycle['shell'] == 'pwsh' && windows_lifecycle['timeout-minutes'] == 75 && windows_lifecycle_run.include?('windows_native_cache_e2e.py run --execute') && windows_lifecycle_run.include?('--host-engine windows_release_x64 --target-engine windows_release_x64') && windows_lifecycle_run.include?('--pub-cache $env:PUB_CACHE --work $work --results $results') && windows_lifecycle_run.include?("if ($LASTEXITCODE) { throw 'Windows encrypted native lifecycle failed' }") && windows_lifecycle_run.include?("$report.result -ne 'passed'") && windows_lifecycle_run.include?("$report.cleanup -ne 'owned processes, ports, disposable app cache, private session removed'"), 'Windows full lifecycle must use the real built engine and require successful execution and cleanup')
+assert!(windows_lifecycle['shell'] == 'pwsh' && windows_lifecycle['timeout-minutes'] == 90 && windows_lifecycle_run.include?('desktop_p4_e2e.py run --execute --platform windows --arch x64') && windows_lifecycle_run.include?('--host-engine windows_release_x64 --target-engine windows_release_x64') && windows_lifecycle_run.include?('--trust-dir $env:P4_TRUST_DIR --toolchain-security $env:P4_TOOLCHAIN_SECURITY') && windows_lifecycle_run.include?('--lifecycle-report "$results/results.json"'), 'Windows P4 lifecycle must use the real hardened built engine, disposable trust and receipt validation')
 {
   'Upload Windows native provider test evidence' => ['windows-native-provider-tests', 'artifacts/windows-native-provider-tests/'],
-  'Upload Windows encrypted lifecycle evidence' => ['windows-native-cache-e2e', 'artifacts/windows-native-cache-e2e/results.json'],
+  'Upload Windows P4 desktop lifecycle evidence' => ['windows-p4-desktop-e2e', "artifacts/windows-p4-desktop-e2e/results.json\nartifacts/windows-p4-desktop-e2e.log"],
 }.each do |name, (artifact, path)|
   step = windows_steps.find { |item| item['name'] == name }
-  assert!(step['if'].to_s.include?('always()') && step['uses'] == 'actions/upload-artifact@v4' && step.dig('with', 'name') == artifact && step.dig('with', 'path') == path && step.dig('with', 'if-no-files-found') == 'error', "#{name} must retain only its designated evidence even on failure")
+  assert!(step['if'].to_s.include?('always()') && step['uses'] == 'actions/upload-artifact@v4' && step.dig('with', 'name') == artifact && step.dig('with', 'path').to_s.strip == path && step.dig('with', 'if-no-files-found') == 'error', "#{name} must retain only its designated evidence even on failure")
 end
-assert!(run_text_by_job.fetch('source-checks').include?('python3 -m py_compile testapps/license_flavor_patch_test/tool/windows_native_cache_e2e.py') && run_text_by_job.fetch('source-checks').include?('-p test_windows_native_cache_e2e.py -v'), 'Source checks must execute Windows lifecycle protocol and ownership controls')
+assert!(run_text_by_job.fetch('source-checks').include?('python3 -m py_compile testapps/license_flavor_patch_test/tool/windows_native_cache_e2e.py') && run_text_by_job.fetch('source-checks').include?('-p test_windows_native_cache_e2e.py -v') && run_text_by_job.fetch('source-checks').include?('-p test_desktop_p4_e2e.py -v'), 'Source checks must execute desktop P4 and preserved legacy lifecycle protocol controls')
 
-# GTK app acceptance must use the real encrypted lifecycle, not seeded cache state.
+# GTK app acceptance must use the real hardened P4 Protocol 3 lifecycle.
 linux_steps = jobs.fetch('linux-engine').fetch('steps')
 linux_gate_names = [
   'Install Linux engine dependencies',
   'Verify Linux session keyring support',
+  'Prepare disposable P4 trust for CI',
   'Build Linux engine',
   'Run Linux prepared native cache engine tests',
   'Prepare Linux encrypted lifecycle tools',
   'Compile Linux session keyring provider contract',
-  'Run Linux encrypted native lifecycle',
+  'Run Linux P4 Protocol 3 desktop lifecycle',
   'Upload Linux native provider test evidence',
-  'Upload Linux encrypted lifecycle evidence',
+  'Upload Linux P4 desktop lifecycle evidence',
+  'Clean up disposable P4 trust',
   'Package Linux engine artifacts',
 ]
 linux_gate_indices = linux_gate_names.map { |name| linux_steps.index { |step| step['name'] == name } }
-assert!(linux_gate_indices.none?(&:nil?) && linux_gate_indices == linux_gate_indices.sort, 'Linux full lifecycle and evidence must precede packaging after native component validation')
-linux_gate_names.reject { |name| name.start_with?('Upload ') }.each do |name|
+assert!(linux_gate_indices.none?(&:nil?) && linux_gate_indices == linux_gate_indices.sort, 'Linux full P4 lifecycle and evidence must precede packaging after native component validation')
+linux_gate_names.reject { |name| name.start_with?('Upload ') || name == 'Clean up disposable P4 trust' }.each do |name|
   step = linux_steps.find { |item| item['name'] == name }
   assert!(step['if'].nil? && !step['continue-on-error'], "Required Linux lifecycle gate cannot skip or tolerate failure: #{name}")
 end
 linux_dependencies = linux_steps.find { |step| step['name'] == 'Install Linux engine dependencies' }.fetch('run')
-%w[clang cmake ninja-build libcurl4-openssl-dev libkeyutils-dev xvfb xauth dbus-x11 libgl1-mesa-dri].each do |dependency|
+%w[clang cmake ninja-build libcurl4-openssl-dev libkeyutils-dev xvfb xauth dbus-x11 gnome-keyring libgl1-mesa-dri].each do |dependency|
   assert!(linux_dependencies.include?(dependency), "Linux lifecycle must install #{dependency}")
 end
 linux_keyring = linux_steps.find { |step| step['name'] == 'Verify Linux session keyring support' }.fetch('run')
@@ -3192,140 +3197,61 @@ linux_prepare = linux_steps.find { |step| step['name'] == 'Prepare Linux encrypt
 assert!(linux_prepare.include?('flutter_patched_sdk_product.zip') && linux_prepare.include?('cp -a "$out/dart-sdk" "$cache/dart-sdk"') && linux_prepare.include?('"$out/dart-sdk/bin/dart" pub get') && linux_prepare.include?('cargo build --release --locked -p patch --bin patch'), 'Linux lifecycle must stage built SDK/platforms and resolve real CLI dependencies')
 linux_probe = linux_steps.find { |step| step['name'] == 'Compile Linux session keyring provider contract' }.fetch('run')
 assert!(linux_probe.include?('clang++ -std=c++17 -Wall -Wextra -Werror') && linux_probe.include?('-I"$out"') && linux_probe.include?('native_cache_contract_test.cpp') && linux_probe.include?('-lkeyutils') && linux_probe.include?('pkg-config --libs gtk+-3.0 libcurl'), 'Linux must compile the real public-ABI keyring provider probe with strict warnings')
-linux_lifecycle = linux_steps.find { |step| step['name'] == 'Run Linux encrypted native lifecycle' }
+linux_lifecycle = linux_steps.find { |step| step['name'] == 'Run Linux P4 Protocol 3 desktop lifecycle' }
 linux_lifecycle_run = linux_lifecycle.fetch('run')
-assert!(linux_lifecycle['timeout-minutes'] == 75 && linux_lifecycle_run.include?('set -euo pipefail') && linux_lifecycle_run.include?('dbus-run-session -- xvfb-run -a python3') && linux_lifecycle_run.include?('linux_native_cache_e2e.py run --execute') && linux_lifecycle_run.include?('--host-engine linux_release_x64 --target-engine linux_release_x64') && linux_lifecycle_run.include?('--provider-probe "$probe"') && linux_lifecycle_run.include?("report.get('result') != 'passed'") && linux_lifecycle_run.include?('owned session keyring revoked'), 'Linux full lifecycle must use the built engine, real keyring probe and cleaned success report')
-%w[native-probe-self-test native-probe-online native-probe-offline actual-cli-release-free actual-cli-patch-pro ciphertext-installed offline-cold-U offline-missing-key-BASE offline-missing-recovery-U offline-wrong-key-BASE offline-wrong-recovery-U online-U-receive-signed-rollback offline-cold-rollback-BASE released-bundle-unchanged].each do |stage|
-  assert!(linux_lifecycle_run.include?("'#{stage}'"), "Linux lifecycle must require executed stage #{stage}")
-end
-assert!(linux_lifecycle_run.include?('required.issubset(observed)') && linux_lifecycle_run.include?("report.get('key_storage') != 'kernel-session-keyring'") && linux_lifecycle_run.include?("report.get('key_storage_scope') != 'cold-app-processes-in-one-session'"), 'Linux lifecycle must verify the complete stage inventory and honest session-only key storage scope')
+assert!(linux_lifecycle['timeout-minutes'] == 90 && linux_lifecycle_run.include?('set -euo pipefail') && linux_lifecycle_run.include?('dbus-run-session -- xvfb-run -a python3') && linux_lifecycle_run.include?('desktop_p4_e2e.py run --execute --platform linux --arch x64') && linux_lifecycle_run.include?('--host-engine linux_release_x64 --target-engine linux_release_x64') && linux_lifecycle_run.include?('--trust-dir "$P4_TRUST_DIR" --toolchain-security "$P4_TOOLCHAIN_SECURITY"') && linux_lifecycle_run.include?('--lifecycle-report "$results/results.json"'), 'Linux P4 lifecycle must use the real hardened built engine, disposable trust and strict receipt validation')
 {
   'Upload Linux native provider test evidence' => ['linux-native-provider-tests', 'artifacts/linux-native-provider-tests/build.log'],
-  'Upload Linux encrypted lifecycle evidence' => ['linux-native-cache-e2e', 'artifacts/linux-native-cache-e2e/results.json'],
+  'Upload Linux P4 desktop lifecycle evidence' => ['linux-p4-desktop-e2e', "artifacts/linux-p4-desktop-e2e/results.json\nartifacts/linux-p4-desktop-e2e.log"],
 }.each do |name, (artifact, path)|
   step = linux_steps.find { |item| item['name'] == name }
-  assert!(step['if'].to_s.include?('always()') && step['uses'] == 'actions/upload-artifact@v4' && step.dig('with', 'name') == artifact && step.dig('with', 'path') == path && step.dig('with', 'if-no-files-found') == 'error', "#{name} must retain only its designated sanitized evidence")
+  assert!(step['if'].to_s.include?('always()') && step['uses'] == 'actions/upload-artifact@v4' && step.dig('with', 'name') == artifact && step.dig('with', 'path').to_s.strip == path && step.dig('with', 'if-no-files-found') == 'error', "#{name} must retain only its designated sanitized evidence")
 end
 assert!(run_text_by_job.fetch('source-checks').include?('python3 -m py_compile testapps/license_flavor_patch_test/tool/linux_native_cache_e2e.py') && run_text_by_job.fetch('source-checks').include?('-p test_linux_native_cache_e2e.py -v'), 'Source checks must exercise Linux lifecycle protocol and process ownership controls')
 
-# V2 execution complements the preserved V1 gate. Every native producer must
-# publish real scopes, run all grant transitions and retain failure receipts.
-variant_receipt_sources = []
-native_adversarial_stages = %w[
-  adversarial-select-pro-check adversarial-select-pro-cold owned-ciphertext-flip ciphertext-offline-free
-  ciphertext-signed-free-check ciphertext-signed-free-cold ciphertext-same-pro-redownload-check ciphertext-same-pro-redownload-cold
-  ciphertext-real-redownload untrusted-cached-signature-flip cached-signature-still-valid-pro server-returned-old-response-capture
-  actual-leased-pro-check actual-leased-pro-cold platform-clock-expired-free platform-lease-expiry
-  old-signed-response-rejected old-signed-response-requests corrupt-stale-response-combined-rejected corrupt-stale-response-combined-requests
-  expired-server-signed-free expired-server-free-cold before-enterprise-rollback-check before-enterprise-rollback-cold
-  rollback-enterprise rollback-server-signed-free rollback-cold-free rollforward-enterprise rollforward-alone-still-free rollforward-cold-free
-  explicit-enterprise-restored-check explicit-enterprise-restored-cold adversarial-final-signed-free-check adversarial-final-signed-free-cold adversarial-final-offline-free
-]
-native_adversarial_cases = %w[
-  owned-ciphertext-offline-content-unavailable signed-free-same-pro-real-redownload cached-signature-keeps-valid-pro
-  actual-paid-lease-platform-clock-expiry server-returned-older-response-rejected-independent-nonce corrupt-stale-response-combined-rejection
-  enterprise-rollback-signed-free rollforward-alone-stays-free explicit-enterprise-reauthorization final-offline-free
-]
-adversarial_source = read_repo_file(repo_root, 'testapps/license_flavor_patch_test/tool/native_variant_adversarial.py')
-source_cases = adversarial_source[/^CASES = \((.*?)\)\n/m, 1].to_s.scan(/'([^']+)'/).flatten
-assert!(source_cases == native_adversarial_cases, 'Required native adversarial completion cases must match the frozen shared fixture contract')
+# All four desktop engine jobs (Linux/Windows x64/ARM64) must configure hardened
+# engines with disposable P4 trust, execute desktop_p4_e2e.py, validate receipts
+# and clean up disposable trust before packaging.
 %w[linux windows].product(%w[x64 arm64]).each do |platform, arch|
   title = platform.capitalize
   suffix = arch == 'arm64' ? '-arm64' : ''
   job_name = "#{platform}-engine#{suffix}"
   steps = jobs.fetch(job_name).fetch('steps')
-  names = ["Run #{title} encrypted native lifecycle", "Run #{title} native V2 variant lifecycle",
-           "Upload #{title} native V2 variant lifecycle evidence", "Package #{title} engine artifacts"]
+  names = [
+    'Prepare disposable P4 trust for CI',
+    "Configure #{title} engine",
+    "Run #{title} P4 Protocol 3 desktop lifecycle",
+    "Upload #{title} P4 desktop lifecycle evidence",
+    'Clean up disposable P4 trust',
+    "Package #{title} engine artifacts",
+  ]
   indices = names.map { |name| steps.index { |step| step['name'] == name } }
   assert!(indices.all? && indices.each_cons(2).all? { |before, after| before < after },
-          "#{job_name} must pass preserved V1 then V2 execution and retain receipts before packaging")
-  gate, upload = steps.values_at(indices[1], indices[2])
+          "#{job_name} must prepare disposable P4 trust, run hardened desktop P4 lifecycle, upload evidence and clean up before packaging")
+  trust_step, configure_step, gate, upload, cleanup_step = steps.values_at(*indices[0, 5])
+  assert!(trust_step.fetch('run').include?('scripts/provision_release_keys.py init') &&
+          trust_step.fetch('run').include?('--production --root-keys 2 --threshold 2 --skip-github') &&
+          trust_step.fetch('run').include?('scripts/hardened_toolchain.py --profile hardened --release-root'),
+          "#{job_name} must generate disposable production-shaped P4 trust without hardcoded keys")
+  assert!(configure_step.fetch('run').include?('--gn-args="$HARDENED_GN_ARGS"'),
+          "#{job_name} must compile its engine with hardened P4 GN args")
   assert!(gate['if'].nil? && !gate['continue-on-error'] && gate['timeout-minutes'] == 90,
-          "#{job_name} native V2 execution must be required and bounded")
+          "#{job_name} P4 desktop lifecycle must be required and bounded")
   run = gate.fetch('run')
   engine = "#{platform}_release_#{arch}"
-  assert!(run.include?("#{platform}_variant_e2e.py run --execute --arch #{arch}") &&
+  assert!(run.include?("desktop_p4_e2e.py run --execute --platform #{platform} --arch #{arch}") &&
           run.include?("--host-engine #{engine} --target-engine #{engine}") &&
-          run.include?('--engine-src') && run.include?('--tooling-dart') && run.include?('--patch-tool') &&
-          run.include?('--pub-cache') && run.include?('--work') && run.include?('--results'),
-          "#{job_name} native V2 driver must execute with matching job-built engine, SDK, patch tool and private inputs")
-  results = "artifacts/#{platform}-native-variant-e2e"
-  assert!(run.include?(results) && !run.include?("artifacts/#{platform}-native-cache-e2e"),
-          "#{job_name} native V2 receipts must not overwrite V1 evidence")
-  if platform == 'linux'
-    python = arch == 'arm64' ? '"$NATIVE_PYTHON"' : 'python3'
-    assert!(run.include?('set -euo pipefail') &&
-            run.include?("dbus-run-session -- xvfb-run -a #{python} testapps/license_flavor_patch_test/tool/linux_variant_e2e.py") &&
-            run.include?('export GDK_BACKEND=x11 LIBGL_ALWAYS_SOFTWARE=1') &&
-            run.include?('shorebird-linux-variant-e2e-$(python3') &&
-            run.include?('--tooling-dart "$out/dart-sdk/bin/dart"') &&
-            run.include?('--patch-tool "$GITHUB_WORKSPACE/updater/target/release/patch"') &&
-            run.include?('--pub-cache "$PUB_CACHE" --provider-probe "$probe" --work "$work" --results "$results"') &&
-            run.include?('2>&1 | tee "$results.log"') && run.include?("#{python} - \"$results/results.json\" linux #{arch} <<'PYVARIANT'"),
-            "#{job_name} V2 must use owned DBus/X11, native Python, existing probe and separate private work with failure propagation")
-    validator = run[/<<'PYVARIANT'\n(.*?)\nPYVARIANT/m, 1]
-  else
-    python = arch == 'arm64' ? '& $env:NATIVE_PYTHON' : 'python3'
-    assert!(gate['shell'] == 'pwsh' && run.include?("$ErrorActionPreference = 'Stop'") &&
-            run.include?("#{python} testapps/license_flavor_patch_test/tool/windows_variant_e2e.py") &&
-            run.include?('("shorebird-variant-e2e-" + [guid]::NewGuid())') &&
-            run.include?('--tooling-dart "$out/dart-sdk/bin/dart.exe"') &&
-            run.include?('--patch-tool "$env:GITHUB_WORKSPACE/updater/target/release/patch.exe"') &&
-            run.include?('--pub-cache $env:PUB_CACHE --work $work --results $results') &&
-            run.include?('2>&1 | Tee-Object "$results.log"') &&
-            run.include?("if ($LASTEXITCODE) { throw 'Windows native V2 variant lifecycle failed' }") &&
-            run.include?("#{python} -c $validate \"$results/results.json\" windows #{arch}") &&
-            run.include?("if ($LASTEXITCODE) { throw 'Windows native V2 variant execution receipt failed' }"),
-            "#{job_name} V2 must execute in native PowerShell with matching tools, separate owned work and strict exit checks")
-    validator = run[/\$validate = @'\n(.*?)\n'@/m, 1]
-  end
-  assert!(validator && validator.include?("report.get('schema') != 'native-variant-e2e-v2'") &&
-          validator.include?("report.get('runtime_acceptance') is not True") &&
-          validator.include?("report.get('result') != 'passed'") &&
-          validator.include?("report.get('platform') != platform") && validator.include?("report.get('target_arch') != arch") &&
-          validator.include?("report.get('runtime_arch') != runtime_arch") &&
-          validator.include?("value.get('architecture') != arch or value.get('native_target') is not True") &&
-          validator.include?('owned platform processes, services, private work, app cache and provider keys removed'),
-          "#{job_name} must reject plan-only, wrong-machine or unclean V2 receipts")
-  %w[actual-cli-staged-native-scope actual-cli-release-free actual-cli-patch-pro_seed actual-cli-patch-pro actual-cli-patch-enterprise
-     initial-free-public-installation same-content-higher-epoch same-content-cold-adoption
-     offline-missing-key-free offline-missing-key-recovery-pro offline-wrong-key-free offline-wrong-key-recovery-pro
-     released-bundle-unchanged native-v2-final-cache].each do |stage|
-    assert!(validator.include?("'#{stage}'"), "#{job_name} must require real V2 stage #{stage}")
-  end
-  assert!(validator.include?("enumerate(('pro', 'enterprise', 'pro', 'free', 'enterprise', 'free'))") &&
-          validator.include?(%q{f'online-{index}-{previous}-accept-{variant}'}) &&
-          validator.include?(%q{f'offline-cold-{index}-{variant}'}) && validator.include?('required.issubset(') &&
-          validator.include?("report.get('provisioning', {}).get('accepted', 0) < 1") &&
-          validator.include?("not report.get('final_application_data')"),
-          "#{job_name} must require every real online/cold grant transition, authenticated provisioning and preserved app data")
-  native_adversarial_stages.each do |stage|
-    assert!(validator.include?("'#{stage}'"), "#{job_name} must require adversarial execution stage #{stage}")
-  end
-  native_adversarial_cases.each do |label|
-    assert!(validator.include?("'#{label}'"), "#{job_name} must require completed adversarial case #{label}")
-  end
-  assert!(validator.include?('required.update(adversarial_required)') &&
-          validator.include?("if report.get('adversarial_cases') != list(expected_cases):") &&
-          validator.include?("stages['ciphertext-real-redownload'].get('check_status') != 'outdated'") &&
-          validator.include?("lease = stages['platform-lease-expiry']") &&
-          validator.include?("lease['wait_completed'] <= lease['deadline'] or lease['launch_started'] <= lease['deadline']") &&
-          validator.include?("for label in ('old-signed-response', 'corrupt-stale-response-combined'):") &&
-          validator.include?("delivered['delivered_check_responses'] < 1") &&
-          validator.include?("len(checks) != delivered['delivered_check_responses']") &&
-          validator.include?("delivered.get('real_api_and_provisioning_stopped') is not True"),
-          "#{job_name} must gate full adversarial completion, real redownload, platform expiry and successfully delivered replay responses")
-  variant_receipt_sources << validator
-  variant_id = "#{platform}_native_v2_variant#{suffix.tr('-', '_')}"
-  assert!(gate['id'] == variant_id && upload['if'] == "${{ always() && steps.#{variant_id}.outcome != 'skipped' }}",
-          "#{job_name} V2 evidence upload must run after V2 failure but not when an earlier gate skipped V2")
-  assert!(upload['if'].to_s.include?('always()') && upload['uses'] == 'actions/upload-artifact@v4' &&
-          upload.dig('with', 'name') == "#{platform}-native-variant-e2e#{suffix}" &&
-          upload.dig('with', 'path').to_s.strip == "#{results}/\n#{results}.log" &&
+          run.include?('--trust-dir') && run.include?('--toolchain-security') &&
+          run.include?("verify_native_desktop_arch.py --platform #{platform} --arch #{arch} --require-native-host --lifecycle-report"),
+          "#{job_name} P4 lifecycle must run desktop_p4_e2e.py with matching hardened engine and verify complete receipts")
+  assert!(cleanup_step['if'].to_s.include?('always()') && cleanup_step.fetch('run').include?('P4_TRUST_DIR'),
+          "#{job_name} must always remove its disposable P4 trust directory")
+  lifecycle_id = "#{platform}_native_lifecycle#{suffix.tr('-', '_')}"
+  assert!(gate['id'] == lifecycle_id && upload['if'] == "${{ always() && steps.#{lifecycle_id}.outcome != 'skipped' }}" &&
+          upload.dig('with', 'name') == "#{platform}-p4-desktop-e2e#{suffix}" &&
           upload.dig('with', 'if-no-files-found') == 'error',
-          "#{job_name} must always retain its full sanitized V2 result directory and failure console log")
+          "#{job_name} P4 evidence upload must run on failure without masking earlier skips")
 end
-assert!(variant_receipt_sources.uniq.length == 1, 'All four native V2 engine producers must enforce the same complete receipt contract')
 
 # These standalone SDK tests exercise the actual loader, native page protection,
 # resource cleanup, and (on Windows) an isolated no-opt-out ACG refusal process.
@@ -3802,9 +3728,9 @@ arm64_labels.each do |platform, label|
   engine_runs = run_text_by_job.fetch(engine_job)
   assert!(engine_runs.include?("--#{platform}-cpu=arm64") && engine_runs.include?(%q{'target_cpu="arm64"'}) && engine_runs.include?(%q{'host_cpu="arm64"'}) && engine_runs.include?(platform == 'linux' ? 'aarch64-unknown-linux-gnu' : 'aarch64-pc-windows-msvc'), "#{engine_job} must configure explicit ARM64 engine and Rust targets")
   assert!(engine_runs.include?('--build-tool') && engine_runs.include?('NATIVE_PYTHON'), "#{engine_job} must distinguish emulated build tools from native runtime binaries")
-  gate = engine.fetch('steps').find { |step| step['name'] == "Run #{platform.capitalize} encrypted native lifecycle" }
-  assert!(gate && gate['if'].nil? && !gate['continue-on-error'] && gate.fetch('run').include?('--execute --arch arm64') && gate.fetch('run').include?("--host-engine #{platform}_release_arm64 --target-engine #{platform}_release_arm64"), "#{engine_job} must execute the real ARM64 app lifecycle, never a plan/build-only substitute")
-  assert!(gate.fetch('run').include?('target_arch') && gate.fetch('run').include?('runtime_arch') && gate.fetch('run').include?('aarch64') && gate.fetch('run').include?('passed') && gate.fetch('run').include?('cleanup'), "#{engine_job} must require ARM64 runtime receipts and owned cleanup")
+  gate = engine.fetch('steps').find { |step| step['name'] == "Run #{platform.capitalize} P4 Protocol 3 desktop lifecycle" }
+  assert!(gate && gate['if'].nil? && !gate['continue-on-error'] && gate.fetch('run').include?("--execute --platform #{platform} --arch arm64") && gate.fetch('run').include?("--host-engine #{platform}_release_arm64 --target-engine #{platform}_release_arm64"), "#{engine_job} must execute the real ARM64 P4 app lifecycle, never a plan/build-only substitute")
+  assert!(gate.fetch('run').include?('--lifecycle-report') && gate.fetch('run').include?('--require-native-host'), "#{engine_job} must require ARM64 runtime receipts and owned cleanup")
   if platform == 'windows'
     package = engine.fetch('steps').find { |step| step['name'] == 'Package Windows engine artifacts' }.fetch('run')
     assert!(package.include?(%q{"$NATIVE_PYTHON" - "$engine_extract_dir/windows-tools/flutter_windows.dll"}) && package.include?('ctypes.WinDLL'), 'Windows ARM64 archive smoke must load the actual ARM64 DLL from native Python')

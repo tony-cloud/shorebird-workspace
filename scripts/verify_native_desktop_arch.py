@@ -74,34 +74,71 @@ def require_native_host(target_os: str, arch: str) -> dict:
     return {'os': target_os, 'architecture': actual, 'python_native': True}
 
 
+P4_DESKTOP_SCHEMA = 'desktop-p4-e2e-v3'
+P4_DESKTOP_CLEANUP = (
+    'owned platform processes, services, private work, deployment trust, app cache and keys removed'
+)
+P4_DESKTOP_STAGES = frozenset({
+    'isolated-hardened-toolchain',
+    'https-service-and-trust',
+    'stock-release-and-finalize',
+    'clean-installed-base',
+    'stock-patch-pro',
+    'stock-patch-enterprise',
+    'paid-assignment-before-enrollment',
+    'account-binding-and-enrollment',
+    'invalid-selection-refusal',
+    'paid-pro-activation-and-offline',
+    'variant-switch-enterprise-and-lower-patch',
+    'stock-rollback-and-rollforward',
+    'bounded-offline-lease-expiry',
+    'online-signer-revocation-and-recovery',
+    'tampered-config-refusal-and-repair',
+    'released-bundle-unchanged',
+})
+
+
 def validate_lifecycle_report(report: dict, target_os: str, arch: str) -> None:
     """Validate fresh driver receipt inventory; this does not execute a runtime."""
     if not isinstance(report, dict) or arch not in RUNTIME_ARCH:
         raise ValueError('Invalid native lifecycle report or architecture')
-    cleanup = 'owned processes, ports, disposable app cache, private session removed'
-    if target_os == 'linux':
-        cleanup += '; owned session keyring revoked'
-    if (report.get('schema') != target_os + '-native-cache-e2e-v1' or
-            report.get('result') != 'passed' or report.get('cleanup') != cleanup or
-            report.get('target_arch') != arch or report.get('runtime_arch') != RUNTIME_ARCH[arch]):
-        raise ValueError('Native lifecycle report identity, result, architecture or cleanup mismatch')
+    schema = report.get('schema')
+    if schema == P4_DESKTOP_SCHEMA:
+        if (report.get('platform') != target_os or
+                report.get('result') != 'passed' or
+                report.get('runtime_acceptance') is not True or
+                report.get('cleanup') != P4_DESKTOP_CLEANUP or
+                report.get('target_arch') != arch or
+                report.get('runtime_arch') != RUNTIME_ARCH[arch]):
+            raise ValueError('Desktop P4 lifecycle report identity, result, architecture or cleanup mismatch')
+        min_binaries = 7
+        required = set(P4_DESKTOP_STAGES)
+    else:
+        cleanup = 'owned processes, ports, disposable app cache, private session removed'
+        if target_os == 'linux':
+            cleanup += '; owned session keyring revoked'
+        if (schema != target_os + '-native-cache-e2e-v1' or
+                report.get('result') != 'passed' or report.get('cleanup') != cleanup or
+                report.get('target_arch') != arch or report.get('runtime_arch') != RUNTIME_ARCH[arch]):
+            raise ValueError('Native lifecycle report identity, result, architecture or cleanup mismatch')
+        min_binaries = 7 if target_os == 'linux' else 6
+        required = {
+            'isolated-toolchain', 'released-native-runtime-policy', 'actual-cli-release-free',
+            'rebuilt-native-bytes-identical', 'actual-cli-patch-pro', 'ciphertext-installed',
+            'api-and-provisioning-stopped', 'offline-cold-U', 'offline-missing-key-BASE',
+            'offline-missing-recovery-U', 'offline-wrong-key-BASE', 'offline-wrong-recovery-U',
+            'final-cache-before-rollback', 'online-U-receive-signed-rollback',
+            'offline-cold-rollback-BASE', 'final-cache-after-rollback', 'released-bundle-unchanged',
+        }
+        if target_os == 'linux':
+            required.update(('native-probe-self-test', 'native-probe-online', 'native-probe-offline'))
     binaries = report.get('binary_architectures')
-    if (not isinstance(binaries, dict) or len(binaries) < (7 if target_os == 'linux' else 6) or
+    if (not isinstance(binaries, dict) or len(binaries) < min_binaries or
             any(not isinstance(item, dict) or item.get('architecture') != arch or
                 item.get('native_target') is not True or
                 item.get('format') != ('elf' if target_os == 'linux' else 'pe')
                 for item in binaries.values())):
         raise ValueError('Native lifecycle binary machine evidence is incomplete or mismatched')
-    required = {
-        'isolated-toolchain', 'released-native-runtime-policy', 'actual-cli-release-free',
-        'rebuilt-native-bytes-identical', 'actual-cli-patch-pro', 'ciphertext-installed',
-        'api-and-provisioning-stopped', 'offline-cold-U', 'offline-missing-key-BASE',
-        'offline-missing-recovery-U', 'offline-wrong-key-BASE', 'offline-wrong-recovery-U',
-        'final-cache-before-rollback', 'online-U-receive-signed-rollback',
-        'offline-cold-rollback-BASE', 'final-cache-after-rollback', 'released-bundle-unchanged',
-    }
-    if target_os == 'linux':
-        required.update(('native-probe-self-test', 'native-probe-online', 'native-probe-offline'))
     stages = report.get('stages')
     if not isinstance(stages, list) or any(not isinstance(stage, dict) or not isinstance(stage.get('name'), str) for stage in stages):
         raise ValueError('Native lifecycle stage receipts are malformed')

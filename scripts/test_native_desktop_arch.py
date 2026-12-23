@@ -94,6 +94,36 @@ class MachineTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 arch.validate_lifecycle_report(wrong, target_os, 'arm64')
 
+    def test_p4_desktop_lifecycle_receipt_validation(self):
+        for target_os in ('linux', 'windows'):
+            report = {
+                'schema': arch.P4_DESKTOP_SCHEMA,
+                'result': 'passed',
+                'runtime_acceptance': True,
+                'platform': target_os,
+                'target_arch': 'arm64',
+                'runtime_arch': 'aarch64',
+                'binary_architectures': {
+                    str(n): {
+                        'architecture': 'arm64',
+                        'native_target': True,
+                        'format': 'elf' if target_os == 'linux' else 'pe',
+                    }
+                    for n in range(7)
+                },
+                'cleanup': arch.P4_DESKTOP_CLEANUP,
+                'stages': [{'name': name} for name in sorted(arch.P4_DESKTOP_STAGES)],
+            }
+            arch.validate_lifecycle_report(report, target_os, 'arm64')
+            for field, bad in (
+                ('runtime_acceptance', False),
+                ('platform', 'windows' if target_os == 'linux' else 'linux'),
+                ('cleanup', 'incomplete'),
+                ('stages', report['stages'][:-1]),
+            ):
+                with self.subTest(platform=target_os, field=field), self.assertRaises(ValueError):
+                    arch.validate_lifecycle_report(dict(report, **{field: bad}), target_os, 'arm64')
+
     def test_build_tool_emulation_is_reported_without_runtime_claim(self):
         with tempfile.TemporaryDirectory() as directory:
             native, tool = Path(directory) / 'native', Path(directory) / 'linker'

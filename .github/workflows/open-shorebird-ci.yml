@@ -292,6 +292,8 @@ jobs:
           python3 -m unittest discover -s testapps/license_flavor_patch_test/tool -p test_owned_host_processes.py -v
           python3 -m unittest discover -s testapps/license_flavor_patch_test/tool -p test_linux_native_cache_e2e.py -v
           python3 -m unittest discover -s testapps/license_flavor_patch_test/tool -p test_windows_native_cache_e2e.py -v
+          python3 -m py_compile testapps/license_flavor_patch_test/tool/desktop_p4_e2e.py testapps/license_flavor_patch_test/tool/test_desktop_p4_e2e.py
+          python3 -m unittest discover -s testapps/license_flavor_patch_test/tool -p test_desktop_p4_e2e.py -v
           python3 -m py_compile scripts/package_android_maven.py
           python3 scripts/verify_android_maven.py
           python3 -m py_compile scripts/write_release_manifest.py
@@ -2130,7 +2132,7 @@ jobs:
             liblzma-dev \
             pkg-config clang cmake ninja-build \
             libcurl4-openssl-dev libkeyutils-dev keyutils \
-            xvfb xauth dbus-x11 libgl1-mesa-dri libegl1
+            xvfb xauth dbus-x11 gnome-keyring libgl1-mesa-dri libegl1
 
       - name: Verify Linux session keyring support
         run: |
@@ -2173,6 +2175,26 @@ jobs:
       - name: Verify Dart tool SDK
         run: ./scripts/verify_dart_tool_sdk.sh
 
+      - name: Prepare disposable P4 trust for CI
+        run: |
+          set -euo pipefail
+          trust="$RUNNER_TEMP/shorebird-p4-trust-$(python3 -c 'import uuid; print(uuid.uuid4())')"
+          python3 scripts/provision_release_keys.py init --private-dir "$trust" --production --root-keys 2 --threshold 2 --skip-github
+          pin="$(python3 - "$trust" <<'PYPIN'
+          import base64, sys
+          sys.path.insert(0, 'scripts')
+          import provision_release_keys as p
+          print(base64.b64encode(p.Store.open(p.Path(sys.argv[1]), create=False, mode='production').pin_bytes()).decode('ascii'))
+          PYPIN
+          )"
+          gn_args="$(python3 scripts/hardened_toolchain.py --profile hardened --release-root "$pin" gn-args)"
+          python3 scripts/hardened_toolchain.py --profile hardened --release-root "$pin" toolchain-security --output "$trust/toolchain_security.json"
+          {
+            echo "P4_TRUST_DIR=$trust"
+            echo "P4_TOOLCHAIN_SECURITY=$trust/toolchain_security.json"
+            echo "HARDENED_GN_ARGS=$gn_args"
+          } >> "$GITHUB_ENV"
+
       - name: Configure Linux engine
         working-directory: flutter/engine/src
         run: |
@@ -2181,7 +2203,8 @@ jobs:
             --target-dir=linux_release_x64 \
             --enable-unittests \
             --no-prebuilt-dart-sdk \
-            --gn-args='dart_dynamic_modules=false dart_enable_aot_patching=true dart_enable_shorebird_interpreter=false shorebird_enable_aot_patching=true shorebird_use_interpreter=false flutter_prebuilt_dart_sdk=false'
+            --gn-args='dart_dynamic_modules=false dart_enable_aot_patching=true dart_enable_shorebird_interpreter=false shorebird_enable_aot_patching=true shorebird_use_interpreter=false flutter_prebuilt_dart_sdk=false' \
+            --gn-args="$HARDENED_GN_ARGS"
 
       - name: Build Linux engine
         working-directory: flutter/engine/src
@@ -2213,6 +2236,8 @@ jobs:
             dart_enable_shorebird_interpreter=false \
             shorebird_enable_aot_patching=true \
             shorebird_use_interpreter=false \
+            'shorebird_security_profile="hardened"' \
+            shorebird_security_development_exceptions=false \
             flutter_prebuilt_dart_sdk=false
 
       - name: Run Linux prepared native cache engine tests
@@ -2292,40 +2317,18 @@ jobs:
             $(pkg-config --libs gtk+-3.0 libcurl) -lkeyutils \
             2>&1 | tee "$results/build.log"
 
-      - name: Run Linux encrypted native lifecycle
+      - name: Run Linux P4 Protocol 3 desktop lifecycle
         id: linux_native_lifecycle
-        timeout-minutes: 75
+        timeout-minutes: 90
         run: |
           set -euo pipefail
           engine="$GITHUB_WORKSPACE/flutter/engine/src"
           out="$engine/out/linux_release_x64"
-          work="$RUNNER_TEMP/shorebird-linux-e2e-$(python3 -c 'import uuid; print(uuid.uuid4())')"
-          results="$GITHUB_WORKSPACE/artifacts/linux-native-cache-e2e"
-          probe="$GITHUB_WORKSPACE/artifacts/linux-native-provider-tests/native_cache_contract_test"
+          work="$RUNNER_TEMP/shorebird-linux-p4-e2e-$(python3 -c 'import uuid; print(uuid.uuid4())')"
+          results="$GITHUB_WORKSPACE/artifacts/linux-p4-desktop-e2e"
           export GDK_BACKEND=x11 LIBGL_ALWAYS_SOFTWARE=1
-          dbus-run-session -- xvfb-run -a python3 testapps/license_flavor_patch_test/tool/linux_native_cache_e2e.py run --execute --engine-src "$engine" --host-engine linux_release_x64 --target-engine linux_release_x64 --tooling-dart "$out/dart-sdk/bin/dart" --patch-tool "$GITHUB_WORKSPACE/updater/target/release/patch" --pub-cache "$PUB_CACHE" --provider-probe "$probe" --work "$work" --results "$results"
-          python3 - "$results/results.json" <<'PYREPORT'
-          import json, sys
-          report = json.load(open(sys.argv[1]))
-          required = {
-              'native-probe-self-test', 'native-probe-online', 'native-probe-offline',
-              'actual-cli-release-free', 'actual-cli-patch-pro', 'ciphertext-installed',
-              'offline-cold-U', 'offline-missing-key-BASE', 'offline-missing-recovery-U',
-              'offline-wrong-key-BASE', 'offline-wrong-recovery-U',
-              'online-U-receive-signed-rollback', 'offline-cold-rollback-BASE',
-              'released-bundle-unchanged',
-          }
-          observed = {stage['name'] for stage in report.get('stages', [])}
-          if not required.issubset(observed):
-              raise SystemExit('Linux lifecycle execution evidence is incomplete')
-          if (report.get('key_storage') != 'kernel-session-keyring' or
-              report.get('key_storage_scope') != 'cold-app-processes-in-one-session'):
-              raise SystemExit('Linux lifecycle key storage contract changed')
-          if (report.get('schema') != 'linux-native-cache-e2e-v1' or
-              report.get('result') != 'passed' or
-              report.get('cleanup') != 'owned processes, ports, disposable app cache, private session removed; owned session keyring revoked'):
-              raise SystemExit('Linux lifecycle did not produce a passing cleaned execution report')
-          PYREPORT
+          dbus-run-session -- xvfb-run -a python3 testapps/license_flavor_patch_test/tool/desktop_p4_e2e.py run --execute --platform linux --arch x64 --engine-src "$engine" --host-engine linux_release_x64 --target-engine linux_release_x64 --tooling-dart "$out/dart-sdk/bin/dart" --patch-tool "$GITHUB_WORKSPACE/updater/target/release/patch" --pub-cache "$PUB_CACHE" --trust-dir "$P4_TRUST_DIR" --toolchain-security "$P4_TOOLCHAIN_SECURITY" --work "$work" --results "$results" 2>&1 | tee "$results.log"
+          python3 scripts/verify_native_desktop_arch.py --platform linux --arch x64 --require-native-host --lifecycle-report "$results/results.json"
 
       - name: Upload Linux native provider test evidence
         if: ${{ always() && steps.linux_native_provider.outcome != 'skipped' }}
@@ -2335,134 +2338,19 @@ jobs:
           path: artifacts/linux-native-provider-tests/build.log
           if-no-files-found: error
 
-      - name: Upload Linux encrypted lifecycle evidence
+      - name: Upload Linux P4 desktop lifecycle evidence
         if: ${{ always() && steps.linux_native_lifecycle.outcome != 'skipped' }}
         uses: actions/upload-artifact@v4
         with:
-          name: linux-native-cache-e2e
-          path: artifacts/linux-native-cache-e2e/results.json
-          if-no-files-found: error
-
-      - name: Run Linux native V2 variant lifecycle
-        id: linux_native_v2_variant
-        timeout-minutes: 90
-        run: |
-          set -euo pipefail
-          engine="$GITHUB_WORKSPACE/flutter/engine/src"
-          out="$engine/out/linux_release_x64"
-          work="$RUNNER_TEMP/shorebird-linux-variant-e2e-$(python3 -c 'import uuid; print(uuid.uuid4())')"
-          results="$GITHUB_WORKSPACE/artifacts/linux-native-variant-e2e"
-          probe="$GITHUB_WORKSPACE/artifacts/linux-native-provider-tests/native_cache_contract_test"
-          export GDK_BACKEND=x11 LIBGL_ALWAYS_SOFTWARE=1
-          dbus-run-session -- xvfb-run -a python3 testapps/license_flavor_patch_test/tool/linux_variant_e2e.py run --execute --arch x64 --engine-src "$engine" --host-engine linux_release_x64 --target-engine linux_release_x64 --tooling-dart "$out/dart-sdk/bin/dart" --patch-tool "$GITHUB_WORKSPACE/updater/target/release/patch" --pub-cache "$PUB_CACHE" --provider-probe "$probe" --work "$work" --results "$results" 2>&1 | tee "$results.log"
-          python3 - "$results/results.json" linux x64 <<'PYVARIANT'
-          import json, sys
-          report_path, platform, arch = sys.argv[1:]
-          report = json.load(open(report_path))
-          runtime_arch = {'x64': 'x86_64', 'arm64': 'aarch64'}[arch]
-          if (report.get('schema') != 'native-variant-e2e-v2' or
-              report.get('result') != 'passed' or report.get('runtime_acceptance') is not True or
-              report.get('platform') != platform or report.get('target_arch') != arch or
-              report.get('runtime_arch') != runtime_arch or
-              report.get('cleanup') != 'owned platform processes, services, private work, app cache and provider keys removed'):
-              raise SystemExit('Native V2 lifecycle requires real cleaned execution on the selected platform and architecture')
-          machines = report.get('binary_architectures', {})
-          if not machines or any(value.get('architecture') != arch or value.get('native_target') is not True for value in machines.values()):
-              raise SystemExit('Native V2 binary architecture receipts are incomplete')
-          required = {
-              'actual-cli-staged-native-scope', 'actual-cli-release-free',
-              'actual-cli-patch-pro_seed', 'actual-cli-patch-pro', 'actual-cli-patch-enterprise',
-              'initial-free-public-installation', 'same-content-higher-epoch', 'same-content-cold-adoption',
-              'offline-missing-key-free', 'offline-missing-key-recovery-pro',
-              'offline-wrong-key-free', 'offline-wrong-key-recovery-pro',
-              'released-bundle-unchanged', 'native-v2-final-cache',
-          }
-          previous = 'free'
-          for index, variant in enumerate(('pro', 'enterprise', 'pro', 'free', 'enterprise', 'free')):
-              required.update((f'online-{index}-{previous}-accept-{variant}', f'offline-cold-{index}-{variant}'))
-              previous = variant
-          adversarial_required = {
-              'adversarial-select-pro-check',
-              'adversarial-select-pro-cold',
-              'owned-ciphertext-flip',
-              'ciphertext-offline-free',
-              'ciphertext-signed-free-check',
-              'ciphertext-signed-free-cold',
-              'ciphertext-same-pro-redownload-check',
-              'ciphertext-same-pro-redownload-cold',
-              'ciphertext-real-redownload',
-              'untrusted-cached-signature-flip',
-              'cached-signature-still-valid-pro',
-              'server-returned-old-response-capture',
-              'actual-leased-pro-check',
-              'actual-leased-pro-cold',
-              'platform-clock-expired-free',
-              'platform-lease-expiry',
-              'old-signed-response-rejected',
-              'old-signed-response-requests',
-              'corrupt-stale-response-combined-rejected',
-              'corrupt-stale-response-combined-requests',
-              'expired-server-signed-free',
-              'expired-server-free-cold',
-              'before-enterprise-rollback-check',
-              'before-enterprise-rollback-cold',
-              'rollback-enterprise',
-              'rollback-server-signed-free',
-              'rollback-cold-free',
-              'rollforward-enterprise',
-              'rollforward-alone-still-free',
-              'rollforward-cold-free',
-              'explicit-enterprise-restored-check',
-              'explicit-enterprise-restored-cold',
-              'adversarial-final-signed-free-check',
-              'adversarial-final-signed-free-cold',
-              'adversarial-final-offline-free',
-          }
-          required.update(adversarial_required)
-          expected_cases = (
-              'owned-ciphertext-offline-content-unavailable',
-              'signed-free-same-pro-real-redownload',
-              'cached-signature-keeps-valid-pro',
-              'actual-paid-lease-platform-clock-expiry',
-              'server-returned-older-response-rejected-independent-nonce',
-              'corrupt-stale-response-combined-rejection',
-              'enterprise-rollback-signed-free',
-              'rollforward-alone-stays-free',
-              'explicit-enterprise-reauthorization',
-              'final-offline-free',
-          )
-          if report.get('adversarial_cases') != list(expected_cases):
-              raise SystemExit('Native V2 adversarial case completion is missing or changed')
-          if not required.issubset({stage['name'] for stage in report.get('stages', [])}):
-              raise SystemExit('Native V2 lifecycle publication, grants, fallback, data and cold-boot evidence is incomplete')
-          if report.get('provisioning', {}).get('accepted', 0) < 1 or not report.get('final_application_data'):
-              raise SystemExit('Native V2 lifecycle authenticated delivery or application data proof is missing')
-          stages = {stage['name']: stage.get('evidence', {}) for stage in report['stages']}
-          if stages['ciphertext-real-redownload'].get('check_status') != 'outdated':
-              raise SystemExit('Native V2 ciphertext recovery did not execute a real public download')
-          import math
-          lease = stages['platform-lease-expiry']
-          if (any(type(lease.get(field)) not in (int, float) or not math.isfinite(lease[field]) for field in ('deadline', 'wait_completed', 'launch_started')) or
-              lease['wait_completed'] <= lease['deadline'] or lease['launch_started'] <= lease['deadline']):
-              raise SystemExit('Native V2 expiry lacks an observed platform clock boundary')
-          for label in ('old-signed-response', 'corrupt-stale-response-combined'):
-              delivered = stages[label + '-requests']
-              checks = delivered.get('requests')
-              if (type(delivered.get('delivered_check_responses')) is not int or delivered['delivered_check_responses'] < 1 or
-                  not isinstance(checks, list) or len(checks) != delivered['delivered_check_responses'] or
-                  delivered.get('real_api_and_provisioning_stopped') is not True):
-                  raise SystemExit('Native V2 rejection lacks successful owned replay delivery with real services stopped')
-          PYVARIANT
-
-      - name: Upload Linux native V2 variant lifecycle evidence
-        if: ${{ always() && steps.linux_native_v2_variant.outcome != 'skipped' }}
-        uses: actions/upload-artifact@v4
-        with:
-          name: linux-native-variant-e2e
+          name: linux-p4-desktop-e2e
           path: |
-            artifacts/linux-native-variant-e2e/
-            artifacts/linux-native-variant-e2e.log
+            artifacts/linux-p4-desktop-e2e/results.json
+            artifacts/linux-p4-desktop-e2e.log
           if-no-files-found: error
+
+      - name: Clean up disposable P4 trust
+        if: ${{ always() }}
+        run: rm -rf -- "${P4_TRUST_DIR:-}"
 
       - name: Package Linux engine artifacts
         run: |
@@ -4153,6 +4041,26 @@ jobs:
       - name: Verify Dart tool SDK
         run: ./scripts/verify_dart_tool_sdk.sh
 
+      - name: Prepare disposable P4 trust for CI
+        run: |
+          set -euo pipefail
+          trust="$(cygpath -m "$RUNNER_TEMP")/shorebird-p4-trust-$(python3 -c 'import uuid; print(uuid.uuid4())')"
+          python3 scripts/provision_release_keys.py init --private-dir "$trust" --production --root-keys 2 --threshold 2 --skip-github
+          pin="$(python3 - "$trust" <<'PYPIN'
+          import base64, sys
+          sys.path.insert(0, 'scripts')
+          import provision_release_keys as p
+          print(base64.b64encode(p.Store.open(p.Path(sys.argv[1]), create=False, mode='production').pin_bytes()).decode('ascii'))
+          PYPIN
+          )"
+          gn_args="$(python3 scripts/hardened_toolchain.py --profile hardened --release-root "$pin" gn-args)"
+          python3 scripts/hardened_toolchain.py --profile hardened --release-root "$pin" toolchain-security --output "$trust/toolchain_security.json"
+          {
+            echo "P4_TRUST_DIR=$trust"
+            echo "P4_TOOLCHAIN_SECURITY=$trust/toolchain_security.json"
+            echo "HARDENED_GN_ARGS=$gn_args"
+          } >> "$GITHUB_ENV"
+
       - name: Configure Windows engine
         working-directory: flutter/engine/src
         run: |
@@ -4161,7 +4069,8 @@ jobs:
             --runtime-mode=release --target-dir=windows_release_x64 \
             --enable-unittests \
             --no-prebuilt-dart-sdk \
-            --gn-args='dart_dynamic_modules=false dart_enable_aot_patching=true dart_enable_shorebird_interpreter=false shorebird_enable_aot_patching=true shorebird_use_interpreter=false flutter_prebuilt_dart_sdk=false'
+            --gn-args='dart_dynamic_modules=false dart_enable_aot_patching=true dart_enable_shorebird_interpreter=false shorebird_enable_aot_patching=true shorebird_use_interpreter=false flutter_prebuilt_dart_sdk=false' \
+            --gn-args="$HARDENED_GN_ARGS"
 
       - name: Build Windows engine
         shell: pwsh
@@ -4194,7 +4103,10 @@ jobs:
             enable_unittests=true \
             dart_dynamic_modules=false dart_enable_aot_patching=true \
             dart_enable_shorebird_interpreter=false shorebird_enable_aot_patching=true \
-            shorebird_use_interpreter=false flutter_prebuilt_dart_sdk=false
+            shorebird_use_interpreter=false \
+            'shorebird_security_profile="hardened"' \
+            shorebird_security_development_exceptions=false \
+            flutter_prebuilt_dart_sdk=false
 
       - name: Run Windows prepared native cache engine tests
         working-directory: flutter/engine/src
@@ -4236,7 +4148,7 @@ jobs:
               f'--gtest_output=xml:{results / "windows.xml"}',
           ], cwd=out, timeout=120, check=True)
           PYWINDOWSTEST
-          python3 "$GITHUB_WORKSPACE/scripts/verify_native_cache_engine_tests.py" --platform windows \
+          python3 "$GITHUB_WORKSPACE/scripts/verify_native_cache_engine_tests.py" --platform windows --hardened \
             --shorebird-list "$results/shorebird-list.txt" \
             --shorebird-xml "$results/shorebird.xml" \
             --embedder-xml "$results/embedder.xml" \
@@ -4319,21 +4231,20 @@ jobs:
             Remove-Item -Recurse -Force $build
           }
 
-      - name: Run Windows encrypted native lifecycle
+      - name: Run Windows P4 Protocol 3 desktop lifecycle
         id: windows_native_lifecycle
         shell: pwsh
-        timeout-minutes: 75
+        timeout-minutes: 90
         run: |
+          $ErrorActionPreference = 'Stop'
           $engine = Join-Path $env:GITHUB_WORKSPACE 'flutter/engine/src'
           $out = Join-Path $engine 'out/windows_release_x64'
-          $work = Join-Path $env:RUNNER_TEMP ("shorebird-native-e2e-" + [guid]::NewGuid())
-          $results = Join-Path $env:GITHUB_WORKSPACE 'artifacts/windows-native-cache-e2e'
-          python3 testapps/license_flavor_patch_test/tool/windows_native_cache_e2e.py run --execute --engine-src $engine --host-engine windows_release_x64 --target-engine windows_release_x64 --tooling-dart "$out/dart-sdk/bin/dart.exe" --patch-tool "$env:GITHUB_WORKSPACE/updater/target/release/patch.exe" --pub-cache $env:PUB_CACHE --work $work --results $results
-          if ($LASTEXITCODE) { throw 'Windows encrypted native lifecycle failed' }
-          $report = Get-Content "$results/results.json" -Raw | ConvertFrom-Json
-          if ($report.schema -ne 'windows-native-cache-e2e-v1' -or $report.result -ne 'passed' -or $report.cleanup -ne 'owned processes, ports, disposable app cache, private session removed') {
-            throw 'Windows lifecycle did not produce a passing cleaned execution report'
-          }
+          $work = Join-Path $env:RUNNER_TEMP ("shorebird-win-p4-e2e-" + [guid]::NewGuid())
+          $results = Join-Path $env:GITHUB_WORKSPACE 'artifacts/windows-p4-desktop-e2e'
+          python3 testapps/license_flavor_patch_test/tool/desktop_p4_e2e.py run --execute --platform windows --arch x64 --engine-src $engine --host-engine windows_release_x64 --target-engine windows_release_x64 --tooling-dart "$out/dart-sdk/bin/dart.exe" --patch-tool "$env:GITHUB_WORKSPACE/updater/target/release/patch.exe" --pub-cache $env:PUB_CACHE --trust-dir $env:P4_TRUST_DIR --toolchain-security $env:P4_TOOLCHAIN_SECURITY --work $work --results $results 2>&1 | Tee-Object "$results.log"
+          if ($LASTEXITCODE) { throw 'Windows P4 Protocol 3 desktop lifecycle failed' }
+          python3 scripts/verify_native_desktop_arch.py --platform windows --arch x64 --require-native-host --lifecycle-report "$results/results.json"
+          if ($LASTEXITCODE) { throw 'Windows P4 desktop lifecycle receipt validation failed' }
 
       - name: Upload Windows native provider test evidence
         if: ${{ always() && steps.windows_native_provider.outcome != 'skipped' }}
@@ -4343,136 +4254,20 @@ jobs:
           path: artifacts/windows-native-provider-tests/
           if-no-files-found: error
 
-      - name: Upload Windows encrypted lifecycle evidence
+      - name: Upload Windows P4 desktop lifecycle evidence
         if: ${{ always() && steps.windows_native_lifecycle.outcome != 'skipped' }}
         uses: actions/upload-artifact@v4
         with:
-          name: windows-native-cache-e2e
-          path: artifacts/windows-native-cache-e2e/results.json
-          if-no-files-found: error
-
-      - name: Run Windows native V2 variant lifecycle
-        id: windows_native_v2_variant
-        shell: pwsh
-        timeout-minutes: 90
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $engine = Join-Path $env:GITHUB_WORKSPACE 'flutter/engine/src'
-          $out = Join-Path $engine 'out/windows_release_x64'
-          $work = Join-Path $env:RUNNER_TEMP ("shorebird-variant-e2e-" + [guid]::NewGuid())
-          $results = Join-Path $env:GITHUB_WORKSPACE 'artifacts/windows-native-variant-e2e'
-          python3 testapps/license_flavor_patch_test/tool/windows_variant_e2e.py run --execute --arch x64 --engine-src $engine --host-engine windows_release_x64 --target-engine windows_release_x64 --tooling-dart "$out/dart-sdk/bin/dart.exe" --patch-tool "$env:GITHUB_WORKSPACE/updater/target/release/patch.exe" --pub-cache $env:PUB_CACHE --work $work --results $results 2>&1 | Tee-Object "$results.log"
-          if ($LASTEXITCODE) { throw 'Windows native V2 variant lifecycle failed' }
-          $validate = @'
-          import json, sys
-          report_path, platform, arch = sys.argv[1:]
-          report = json.load(open(report_path))
-          runtime_arch = {'x64': 'x86_64', 'arm64': 'aarch64'}[arch]
-          if (report.get('schema') != 'native-variant-e2e-v2' or
-              report.get('result') != 'passed' or report.get('runtime_acceptance') is not True or
-              report.get('platform') != platform or report.get('target_arch') != arch or
-              report.get('runtime_arch') != runtime_arch or
-              report.get('cleanup') != 'owned platform processes, services, private work, app cache and provider keys removed'):
-              raise SystemExit('Native V2 lifecycle requires real cleaned execution on the selected platform and architecture')
-          machines = report.get('binary_architectures', {})
-          if not machines or any(value.get('architecture') != arch or value.get('native_target') is not True for value in machines.values()):
-              raise SystemExit('Native V2 binary architecture receipts are incomplete')
-          required = {
-              'actual-cli-staged-native-scope', 'actual-cli-release-free',
-              'actual-cli-patch-pro_seed', 'actual-cli-patch-pro', 'actual-cli-patch-enterprise',
-              'initial-free-public-installation', 'same-content-higher-epoch', 'same-content-cold-adoption',
-              'offline-missing-key-free', 'offline-missing-key-recovery-pro',
-              'offline-wrong-key-free', 'offline-wrong-key-recovery-pro',
-              'released-bundle-unchanged', 'native-v2-final-cache',
-          }
-          previous = 'free'
-          for index, variant in enumerate(('pro', 'enterprise', 'pro', 'free', 'enterprise', 'free')):
-              required.update((f'online-{index}-{previous}-accept-{variant}', f'offline-cold-{index}-{variant}'))
-              previous = variant
-          adversarial_required = {
-              'adversarial-select-pro-check',
-              'adversarial-select-pro-cold',
-              'owned-ciphertext-flip',
-              'ciphertext-offline-free',
-              'ciphertext-signed-free-check',
-              'ciphertext-signed-free-cold',
-              'ciphertext-same-pro-redownload-check',
-              'ciphertext-same-pro-redownload-cold',
-              'ciphertext-real-redownload',
-              'untrusted-cached-signature-flip',
-              'cached-signature-still-valid-pro',
-              'server-returned-old-response-capture',
-              'actual-leased-pro-check',
-              'actual-leased-pro-cold',
-              'platform-clock-expired-free',
-              'platform-lease-expiry',
-              'old-signed-response-rejected',
-              'old-signed-response-requests',
-              'corrupt-stale-response-combined-rejected',
-              'corrupt-stale-response-combined-requests',
-              'expired-server-signed-free',
-              'expired-server-free-cold',
-              'before-enterprise-rollback-check',
-              'before-enterprise-rollback-cold',
-              'rollback-enterprise',
-              'rollback-server-signed-free',
-              'rollback-cold-free',
-              'rollforward-enterprise',
-              'rollforward-alone-still-free',
-              'rollforward-cold-free',
-              'explicit-enterprise-restored-check',
-              'explicit-enterprise-restored-cold',
-              'adversarial-final-signed-free-check',
-              'adversarial-final-signed-free-cold',
-              'adversarial-final-offline-free',
-          }
-          required.update(adversarial_required)
-          expected_cases = (
-              'owned-ciphertext-offline-content-unavailable',
-              'signed-free-same-pro-real-redownload',
-              'cached-signature-keeps-valid-pro',
-              'actual-paid-lease-platform-clock-expiry',
-              'server-returned-older-response-rejected-independent-nonce',
-              'corrupt-stale-response-combined-rejection',
-              'enterprise-rollback-signed-free',
-              'rollforward-alone-stays-free',
-              'explicit-enterprise-reauthorization',
-              'final-offline-free',
-          )
-          if report.get('adversarial_cases') != list(expected_cases):
-              raise SystemExit('Native V2 adversarial case completion is missing or changed')
-          if not required.issubset({stage['name'] for stage in report.get('stages', [])}):
-              raise SystemExit('Native V2 lifecycle publication, grants, fallback, data and cold-boot evidence is incomplete')
-          if report.get('provisioning', {}).get('accepted', 0) < 1 or not report.get('final_application_data'):
-              raise SystemExit('Native V2 lifecycle authenticated delivery or application data proof is missing')
-          stages = {stage['name']: stage.get('evidence', {}) for stage in report['stages']}
-          if stages['ciphertext-real-redownload'].get('check_status') != 'outdated':
-              raise SystemExit('Native V2 ciphertext recovery did not execute a real public download')
-          import math
-          lease = stages['platform-lease-expiry']
-          if (any(type(lease.get(field)) not in (int, float) or not math.isfinite(lease[field]) for field in ('deadline', 'wait_completed', 'launch_started')) or
-              lease['wait_completed'] <= lease['deadline'] or lease['launch_started'] <= lease['deadline']):
-              raise SystemExit('Native V2 expiry lacks an observed platform clock boundary')
-          for label in ('old-signed-response', 'corrupt-stale-response-combined'):
-              delivered = stages[label + '-requests']
-              checks = delivered.get('requests')
-              if (type(delivered.get('delivered_check_responses')) is not int or delivered['delivered_check_responses'] < 1 or
-                  not isinstance(checks, list) or len(checks) != delivered['delivered_check_responses'] or
-                  delivered.get('real_api_and_provisioning_stopped') is not True):
-                  raise SystemExit('Native V2 rejection lacks successful owned replay delivery with real services stopped')
-          '@
-          python3 -c $validate "$results/results.json" windows x64
-          if ($LASTEXITCODE) { throw 'Windows native V2 variant execution receipt failed' }
-
-      - name: Upload Windows native V2 variant lifecycle evidence
-        if: ${{ always() && steps.windows_native_v2_variant.outcome != 'skipped' }}
-        uses: actions/upload-artifact@v4
-        with:
-          name: windows-native-variant-e2e
+          name: windows-p4-desktop-e2e
           path: |
-            artifacts/windows-native-variant-e2e/
-            artifacts/windows-native-variant-e2e.log
+            artifacts/windows-p4-desktop-e2e/results.json
+            artifacts/windows-p4-desktop-e2e.log
           if-no-files-found: error
+
+      - name: Clean up disposable P4 trust
+        if: ${{ always() }}
+        shell: pwsh
+        run: if ($env:P4_TRUST_DIR -and (Test-Path $env:P4_TRUST_DIR)) { Remove-Item -Recurse -Force $env:P4_TRUST_DIR }
 
       - name: Package Windows engine artifacts
         run: |
@@ -5366,7 +5161,7 @@ jobs:
             liblzma-dev \
             pkg-config clang cmake ninja-build \
             libcurl4-openssl-dev libkeyutils-dev keyutils \
-            xvfb xauth dbus-x11 libgl1-mesa-dri libegl1
+            xvfb xauth dbus-x11 gnome-keyring libgl1-mesa-dri libegl1
 
       - name: Verify Linux session keyring support
         run: |
@@ -5410,6 +5205,26 @@ jobs:
       - name: Verify Dart tool SDK
         run: ./scripts/verify_dart_tool_sdk.sh
 
+      - name: Prepare disposable P4 trust for CI
+        run: |
+          set -euo pipefail
+          trust="$RUNNER_TEMP/shorebird-p4-trust-$(python3 -c 'import uuid; print(uuid.uuid4())')"
+          "$NATIVE_PYTHON" scripts/provision_release_keys.py init --private-dir "$trust" --production --root-keys 2 --threshold 2 --skip-github
+          pin="$("$NATIVE_PYTHON" - "$trust" <<'PYPIN'
+          import base64, sys
+          sys.path.insert(0, 'scripts')
+          import provision_release_keys as p
+          print(base64.b64encode(p.Store.open(p.Path(sys.argv[1]), create=False, mode='production').pin_bytes()).decode('ascii'))
+          PYPIN
+          )"
+          gn_args="$("$NATIVE_PYTHON" scripts/hardened_toolchain.py --profile hardened --release-root "$pin" gn-args)"
+          "$NATIVE_PYTHON" scripts/hardened_toolchain.py --profile hardened --release-root "$pin" toolchain-security --output "$trust/toolchain_security.json"
+          {
+            echo "P4_TRUST_DIR=$trust"
+            echo "P4_TOOLCHAIN_SECURITY=$trust/toolchain_security.json"
+            echo "HARDENED_GN_ARGS=$gn_args"
+          } >> "$GITHUB_ENV"
+
       - name: Configure Linux engine
         working-directory: flutter/engine/src
         run: |
@@ -5418,7 +5233,8 @@ jobs:
             --target-dir=linux_release_arm64 \
             --enable-unittests \
             --no-prebuilt-dart-sdk \
-            --gn-args='dart_dynamic_modules=false dart_enable_aot_patching=true dart_enable_shorebird_interpreter=false shorebird_enable_aot_patching=true shorebird_use_interpreter=false flutter_prebuilt_dart_sdk=false'
+            --gn-args='dart_dynamic_modules=false dart_enable_aot_patching=true dart_enable_shorebird_interpreter=false shorebird_enable_aot_patching=true shorebird_use_interpreter=false flutter_prebuilt_dart_sdk=false' \
+            --gn-args="$HARDENED_GN_ARGS"
 
       - name: Build Linux engine
         working-directory: flutter/engine/src
@@ -5451,6 +5267,8 @@ jobs:
             dart_enable_shorebird_interpreter=false \
             shorebird_enable_aot_patching=true \
             shorebird_use_interpreter=false \
+            'shorebird_security_profile="hardened"' \
+            shorebird_security_development_exceptions=false \
             flutter_prebuilt_dart_sdk=false
 
       - name: Run Linux prepared native cache engine tests
@@ -5538,42 +5356,17 @@ jobs:
             $(pkg-config --libs gtk+-3.0 libcurl) -lkeyutils \
             2>&1 | tee "$results/build.log"
 
-      - name: Run Linux encrypted native lifecycle
+      - name: Run Linux P4 Protocol 3 desktop lifecycle
         id: linux_native_lifecycle_arm64
-        timeout-minutes: 75
+        timeout-minutes: 90
         run: |
           set -euo pipefail
           engine="$GITHUB_WORKSPACE/flutter/engine/src"
           out="$engine/out/linux_release_arm64"
-          work="$RUNNER_TEMP/shorebird-linux-e2e-$(python3 -c 'import uuid; print(uuid.uuid4())')"
-          results="$GITHUB_WORKSPACE/artifacts/linux-native-cache-e2e"
-          probe="$GITHUB_WORKSPACE/artifacts/linux-native-provider-tests/native_cache_contract_test"
+          work="$RUNNER_TEMP/shorebird-linux-p4-e2e-$(python3 -c 'import uuid; print(uuid.uuid4())')"
+          results="$GITHUB_WORKSPACE/artifacts/linux-p4-desktop-e2e"
           export GDK_BACKEND=x11 LIBGL_ALWAYS_SOFTWARE=1
-          dbus-run-session -- xvfb-run -a "$NATIVE_PYTHON" testapps/license_flavor_patch_test/tool/linux_native_cache_e2e.py run --execute --arch arm64 --engine-src "$engine" --host-engine linux_release_arm64 --target-engine linux_release_arm64 --tooling-dart "$out/dart-sdk/bin/dart" --patch-tool "$GITHUB_WORKSPACE/updater/target/release/patch" --pub-cache "$PUB_CACHE" --provider-probe "$probe" --work "$work" --results "$results"
-          python3 - "$results/results.json" <<'PYREPORT'
-          import json, sys
-          report = json.load(open(sys.argv[1]))
-          if report.get('target_arch') != 'arm64' or report.get('runtime_arch') != 'aarch64':
-              raise SystemExit('ARM64 native lifecycle architecture evidence is missing')
-          required = {
-              'native-probe-self-test', 'native-probe-online', 'native-probe-offline',
-              'actual-cli-release-free', 'actual-cli-patch-pro', 'ciphertext-installed',
-              'offline-cold-U', 'offline-missing-key-BASE', 'offline-missing-recovery-U',
-              'offline-wrong-key-BASE', 'offline-wrong-recovery-U',
-              'online-U-receive-signed-rollback', 'offline-cold-rollback-BASE',
-              'released-bundle-unchanged',
-          }
-          observed = {stage['name'] for stage in report.get('stages', [])}
-          if not required.issubset(observed):
-              raise SystemExit('Linux lifecycle execution evidence is incomplete')
-          if (report.get('key_storage') != 'kernel-session-keyring' or
-              report.get('key_storage_scope') != 'cold-app-processes-in-one-session'):
-              raise SystemExit('Linux lifecycle key storage contract changed')
-          if (report.get('schema') != 'linux-native-cache-e2e-v1' or
-              report.get('result') != 'passed' or
-              report.get('cleanup') != 'owned processes, ports, disposable app cache, private session removed; owned session keyring revoked'):
-              raise SystemExit('Linux lifecycle did not produce a passing cleaned execution report')
-          PYREPORT
+          dbus-run-session -- xvfb-run -a "$NATIVE_PYTHON" testapps/license_flavor_patch_test/tool/desktop_p4_e2e.py run --execute --platform linux --arch arm64 --engine-src "$engine" --host-engine linux_release_arm64 --target-engine linux_release_arm64 --tooling-dart "$out/dart-sdk/bin/dart" --patch-tool "$GITHUB_WORKSPACE/updater/target/release/patch" --pub-cache "$PUB_CACHE" --trust-dir "$P4_TRUST_DIR" --toolchain-security "$P4_TOOLCHAIN_SECURITY" --work "$work" --results "$results" 2>&1 | tee "$results.log"
           "$NATIVE_PYTHON" scripts/verify_native_desktop_arch.py --platform linux --arch arm64 --require-native-host --lifecycle-report "$results/results.json"
 
       - name: Upload Linux native provider test evidence
@@ -5584,134 +5377,19 @@ jobs:
           path: artifacts/linux-native-provider-tests/build.log
           if-no-files-found: error
 
-      - name: Upload Linux encrypted lifecycle evidence
+      - name: Upload Linux P4 desktop lifecycle evidence
         if: ${{ always() && steps.linux_native_lifecycle_arm64.outcome != 'skipped' }}
         uses: actions/upload-artifact@v4
         with:
-          name: linux-native-cache-e2e-arm64
-          path: artifacts/linux-native-cache-e2e/results.json
-          if-no-files-found: error
-
-      - name: Run Linux native V2 variant lifecycle
-        id: linux_native_v2_variant_arm64
-        timeout-minutes: 90
-        run: |
-          set -euo pipefail
-          engine="$GITHUB_WORKSPACE/flutter/engine/src"
-          out="$engine/out/linux_release_arm64"
-          work="$RUNNER_TEMP/shorebird-linux-variant-e2e-$(python3 -c 'import uuid; print(uuid.uuid4())')"
-          results="$GITHUB_WORKSPACE/artifacts/linux-native-variant-e2e"
-          probe="$GITHUB_WORKSPACE/artifacts/linux-native-provider-tests/native_cache_contract_test"
-          export GDK_BACKEND=x11 LIBGL_ALWAYS_SOFTWARE=1
-          dbus-run-session -- xvfb-run -a "$NATIVE_PYTHON" testapps/license_flavor_patch_test/tool/linux_variant_e2e.py run --execute --arch arm64 --engine-src "$engine" --host-engine linux_release_arm64 --target-engine linux_release_arm64 --tooling-dart "$out/dart-sdk/bin/dart" --patch-tool "$GITHUB_WORKSPACE/updater/target/release/patch" --pub-cache "$PUB_CACHE" --provider-probe "$probe" --work "$work" --results "$results" 2>&1 | tee "$results.log"
-          "$NATIVE_PYTHON" - "$results/results.json" linux arm64 <<'PYVARIANT'
-          import json, sys
-          report_path, platform, arch = sys.argv[1:]
-          report = json.load(open(report_path))
-          runtime_arch = {'x64': 'x86_64', 'arm64': 'aarch64'}[arch]
-          if (report.get('schema') != 'native-variant-e2e-v2' or
-              report.get('result') != 'passed' or report.get('runtime_acceptance') is not True or
-              report.get('platform') != platform or report.get('target_arch') != arch or
-              report.get('runtime_arch') != runtime_arch or
-              report.get('cleanup') != 'owned platform processes, services, private work, app cache and provider keys removed'):
-              raise SystemExit('Native V2 lifecycle requires real cleaned execution on the selected platform and architecture')
-          machines = report.get('binary_architectures', {})
-          if not machines or any(value.get('architecture') != arch or value.get('native_target') is not True for value in machines.values()):
-              raise SystemExit('Native V2 binary architecture receipts are incomplete')
-          required = {
-              'actual-cli-staged-native-scope', 'actual-cli-release-free',
-              'actual-cli-patch-pro_seed', 'actual-cli-patch-pro', 'actual-cli-patch-enterprise',
-              'initial-free-public-installation', 'same-content-higher-epoch', 'same-content-cold-adoption',
-              'offline-missing-key-free', 'offline-missing-key-recovery-pro',
-              'offline-wrong-key-free', 'offline-wrong-key-recovery-pro',
-              'released-bundle-unchanged', 'native-v2-final-cache',
-          }
-          previous = 'free'
-          for index, variant in enumerate(('pro', 'enterprise', 'pro', 'free', 'enterprise', 'free')):
-              required.update((f'online-{index}-{previous}-accept-{variant}', f'offline-cold-{index}-{variant}'))
-              previous = variant
-          adversarial_required = {
-              'adversarial-select-pro-check',
-              'adversarial-select-pro-cold',
-              'owned-ciphertext-flip',
-              'ciphertext-offline-free',
-              'ciphertext-signed-free-check',
-              'ciphertext-signed-free-cold',
-              'ciphertext-same-pro-redownload-check',
-              'ciphertext-same-pro-redownload-cold',
-              'ciphertext-real-redownload',
-              'untrusted-cached-signature-flip',
-              'cached-signature-still-valid-pro',
-              'server-returned-old-response-capture',
-              'actual-leased-pro-check',
-              'actual-leased-pro-cold',
-              'platform-clock-expired-free',
-              'platform-lease-expiry',
-              'old-signed-response-rejected',
-              'old-signed-response-requests',
-              'corrupt-stale-response-combined-rejected',
-              'corrupt-stale-response-combined-requests',
-              'expired-server-signed-free',
-              'expired-server-free-cold',
-              'before-enterprise-rollback-check',
-              'before-enterprise-rollback-cold',
-              'rollback-enterprise',
-              'rollback-server-signed-free',
-              'rollback-cold-free',
-              'rollforward-enterprise',
-              'rollforward-alone-still-free',
-              'rollforward-cold-free',
-              'explicit-enterprise-restored-check',
-              'explicit-enterprise-restored-cold',
-              'adversarial-final-signed-free-check',
-              'adversarial-final-signed-free-cold',
-              'adversarial-final-offline-free',
-          }
-          required.update(adversarial_required)
-          expected_cases = (
-              'owned-ciphertext-offline-content-unavailable',
-              'signed-free-same-pro-real-redownload',
-              'cached-signature-keeps-valid-pro',
-              'actual-paid-lease-platform-clock-expiry',
-              'server-returned-older-response-rejected-independent-nonce',
-              'corrupt-stale-response-combined-rejection',
-              'enterprise-rollback-signed-free',
-              'rollforward-alone-stays-free',
-              'explicit-enterprise-reauthorization',
-              'final-offline-free',
-          )
-          if report.get('adversarial_cases') != list(expected_cases):
-              raise SystemExit('Native V2 adversarial case completion is missing or changed')
-          if not required.issubset({stage['name'] for stage in report.get('stages', [])}):
-              raise SystemExit('Native V2 lifecycle publication, grants, fallback, data and cold-boot evidence is incomplete')
-          if report.get('provisioning', {}).get('accepted', 0) < 1 or not report.get('final_application_data'):
-              raise SystemExit('Native V2 lifecycle authenticated delivery or application data proof is missing')
-          stages = {stage['name']: stage.get('evidence', {}) for stage in report['stages']}
-          if stages['ciphertext-real-redownload'].get('check_status') != 'outdated':
-              raise SystemExit('Native V2 ciphertext recovery did not execute a real public download')
-          import math
-          lease = stages['platform-lease-expiry']
-          if (any(type(lease.get(field)) not in (int, float) or not math.isfinite(lease[field]) for field in ('deadline', 'wait_completed', 'launch_started')) or
-              lease['wait_completed'] <= lease['deadline'] or lease['launch_started'] <= lease['deadline']):
-              raise SystemExit('Native V2 expiry lacks an observed platform clock boundary')
-          for label in ('old-signed-response', 'corrupt-stale-response-combined'):
-              delivered = stages[label + '-requests']
-              checks = delivered.get('requests')
-              if (type(delivered.get('delivered_check_responses')) is not int or delivered['delivered_check_responses'] < 1 or
-                  not isinstance(checks, list) or len(checks) != delivered['delivered_check_responses'] or
-                  delivered.get('real_api_and_provisioning_stopped') is not True):
-                  raise SystemExit('Native V2 rejection lacks successful owned replay delivery with real services stopped')
-          PYVARIANT
-
-      - name: Upload Linux native V2 variant lifecycle evidence
-        if: ${{ always() && steps.linux_native_v2_variant_arm64.outcome != 'skipped' }}
-        uses: actions/upload-artifact@v4
-        with:
-          name: linux-native-variant-e2e-arm64
+          name: linux-p4-desktop-e2e-arm64
           path: |
-            artifacts/linux-native-variant-e2e/
-            artifacts/linux-native-variant-e2e.log
+            artifacts/linux-p4-desktop-e2e/results.json
+            artifacts/linux-p4-desktop-e2e.log
           if-no-files-found: error
+
+      - name: Clean up disposable P4 trust
+        if: ${{ always() }}
+        run: rm -rf -- "${P4_TRUST_DIR:-}"
 
       - name: Package Linux engine artifacts
         run: |
@@ -5971,6 +5649,26 @@ jobs:
       - name: Verify Dart tool SDK
         run: ./scripts/verify_dart_tool_sdk.sh
 
+      - name: Prepare disposable P4 trust for CI
+        run: |
+          set -euo pipefail
+          trust="$(cygpath -m "$RUNNER_TEMP")/shorebird-p4-trust-$("$NATIVE_PYTHON" -c 'import uuid; print(uuid.uuid4())')"
+          "$NATIVE_PYTHON" scripts/provision_release_keys.py init --private-dir "$trust" --production --root-keys 2 --threshold 2 --skip-github
+          pin="$("$NATIVE_PYTHON" - "$trust" <<'PYPIN'
+          import base64, sys
+          sys.path.insert(0, 'scripts')
+          import provision_release_keys as p
+          print(base64.b64encode(p.Store.open(p.Path(sys.argv[1]), create=False, mode='production').pin_bytes()).decode('ascii'))
+          PYPIN
+          )"
+          gn_args="$("$NATIVE_PYTHON" scripts/hardened_toolchain.py --profile hardened --release-root "$pin" gn-args)"
+          "$NATIVE_PYTHON" scripts/hardened_toolchain.py --profile hardened --release-root "$pin" toolchain-security --output "$trust/toolchain_security.json"
+          {
+            echo "P4_TRUST_DIR=$trust"
+            echo "P4_TOOLCHAIN_SECURITY=$trust/toolchain_security.json"
+            echo "HARDENED_GN_ARGS=$gn_args"
+          } >> "$GITHUB_ENV"
+
       - name: Configure Windows engine
         working-directory: flutter/engine/src
         run: |
@@ -5979,7 +5677,8 @@ jobs:
             --runtime-mode=release --target-dir=windows_release_arm64 \
             --enable-unittests \
             --no-prebuilt-dart-sdk \
-            --gn-args='dart_dynamic_modules=false dart_enable_aot_patching=true dart_enable_shorebird_interpreter=false shorebird_enable_aot_patching=true shorebird_use_interpreter=false flutter_prebuilt_dart_sdk=false'
+            --gn-args='dart_dynamic_modules=false dart_enable_aot_patching=true dart_enable_shorebird_interpreter=false shorebird_enable_aot_patching=true shorebird_use_interpreter=false flutter_prebuilt_dart_sdk=false' \
+            --gn-args="$HARDENED_GN_ARGS"
 
       - name: Build Windows engine
         shell: pwsh
@@ -6014,7 +5713,10 @@ jobs:
             enable_unittests=true \
             dart_dynamic_modules=false dart_enable_aot_patching=true \
             dart_enable_shorebird_interpreter=false shorebird_enable_aot_patching=true \
-            shorebird_use_interpreter=false flutter_prebuilt_dart_sdk=false
+            shorebird_use_interpreter=false \
+            'shorebird_security_profile="hardened"' \
+            shorebird_security_development_exceptions=false \
+            flutter_prebuilt_dart_sdk=false
 
       - name: Run Windows prepared native cache engine tests
         working-directory: flutter/engine/src
@@ -6056,7 +5758,7 @@ jobs:
               f'--gtest_output=xml:{results / "windows.xml"}',
           ], cwd=out, timeout=120, check=True)
           PYWINDOWSTEST
-          python3 "$GITHUB_WORKSPACE/scripts/verify_native_cache_engine_tests.py" --platform windows \
+          python3 "$GITHUB_WORKSPACE/scripts/verify_native_cache_engine_tests.py" --platform windows --hardened \
             --shorebird-list "$results/shorebird-list.txt" \
             --shorebird-xml "$results/shorebird.xml" \
             --embedder-xml "$results/embedder.xml" \
@@ -6150,24 +5852,20 @@ jobs:
             Remove-Item -Recurse -Force $build
           }
 
-      - name: Run Windows encrypted native lifecycle
+      - name: Run Windows P4 Protocol 3 desktop lifecycle
         id: windows_native_lifecycle_arm64
         shell: pwsh
-        timeout-minutes: 75
+        timeout-minutes: 90
         run: |
+          $ErrorActionPreference = 'Stop'
           $engine = Join-Path $env:GITHUB_WORKSPACE 'flutter/engine/src'
           $out = Join-Path $engine 'out/windows_release_arm64'
-          $work = Join-Path $env:RUNNER_TEMP ("shorebird-native-e2e-" + [guid]::NewGuid())
-          $results = Join-Path $env:GITHUB_WORKSPACE 'artifacts/windows-native-cache-e2e'
-          & $env:NATIVE_PYTHON testapps/license_flavor_patch_test/tool/windows_native_cache_e2e.py run --execute --arch arm64 --engine-src $engine --host-engine windows_release_arm64 --target-engine windows_release_arm64 --tooling-dart "$out/dart-sdk/bin/dart.exe" --patch-tool "$env:GITHUB_WORKSPACE/updater/target/release/patch.exe" --pub-cache $env:PUB_CACHE --work $work --results $results
-          if ($LASTEXITCODE) { throw 'Windows encrypted native lifecycle failed' }
+          $work = Join-Path $env:RUNNER_TEMP ("shorebird-win-p4-e2e-" + [guid]::NewGuid())
+          $results = Join-Path $env:GITHUB_WORKSPACE 'artifacts/windows-p4-desktop-e2e'
+          & $env:NATIVE_PYTHON testapps/license_flavor_patch_test/tool/desktop_p4_e2e.py run --execute --platform windows --arch arm64 --engine-src $engine --host-engine windows_release_arm64 --target-engine windows_release_arm64 --tooling-dart "$out/dart-sdk/bin/dart.exe" --patch-tool "$env:GITHUB_WORKSPACE/updater/target/release/patch.exe" --pub-cache $env:PUB_CACHE --trust-dir $env:P4_TRUST_DIR --toolchain-security $env:P4_TOOLCHAIN_SECURITY --work $work --results $results 2>&1 | Tee-Object "$results.log"
+          if ($LASTEXITCODE) { throw 'Windows P4 Protocol 3 desktop lifecycle failed' }
           & $env:NATIVE_PYTHON scripts/verify_native_desktop_arch.py --platform windows --arch arm64 --require-native-host --lifecycle-report "$results/results.json"
-          if ($LASTEXITCODE) { throw 'Windows ARM64 lifecycle receipt inventory failed' }
-          $report = Get-Content "$results/results.json" -Raw | ConvertFrom-Json
-          if ($report.target_arch -ne 'arm64' -or $report.runtime_arch -ne 'aarch64') { throw 'ARM64 native lifecycle architecture evidence is missing' }
-          if ($report.schema -ne 'windows-native-cache-e2e-v1' -or $report.result -ne 'passed' -or $report.cleanup -ne 'owned processes, ports, disposable app cache, private session removed') {
-            throw 'Windows lifecycle did not produce a passing cleaned execution report'
-          }
+          if ($LASTEXITCODE) { throw 'Windows ARM64 P4 desktop lifecycle receipt validation failed' }
 
       - name: Upload Windows native provider test evidence
         if: ${{ always() && steps.windows_native_provider_arm64.outcome != 'skipped' }}
@@ -6177,136 +5875,20 @@ jobs:
           path: artifacts/windows-native-provider-tests/
           if-no-files-found: error
 
-      - name: Upload Windows encrypted lifecycle evidence
+      - name: Upload Windows P4 desktop lifecycle evidence
         if: ${{ always() && steps.windows_native_lifecycle_arm64.outcome != 'skipped' }}
         uses: actions/upload-artifact@v4
         with:
-          name: windows-native-cache-e2e-arm64
-          path: artifacts/windows-native-cache-e2e/results.json
-          if-no-files-found: error
-
-      - name: Run Windows native V2 variant lifecycle
-        id: windows_native_v2_variant_arm64
-        shell: pwsh
-        timeout-minutes: 90
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $engine = Join-Path $env:GITHUB_WORKSPACE 'flutter/engine/src'
-          $out = Join-Path $engine 'out/windows_release_arm64'
-          $work = Join-Path $env:RUNNER_TEMP ("shorebird-variant-e2e-" + [guid]::NewGuid())
-          $results = Join-Path $env:GITHUB_WORKSPACE 'artifacts/windows-native-variant-e2e'
-          & $env:NATIVE_PYTHON testapps/license_flavor_patch_test/tool/windows_variant_e2e.py run --execute --arch arm64 --engine-src $engine --host-engine windows_release_arm64 --target-engine windows_release_arm64 --tooling-dart "$out/dart-sdk/bin/dart.exe" --patch-tool "$env:GITHUB_WORKSPACE/updater/target/release/patch.exe" --pub-cache $env:PUB_CACHE --work $work --results $results 2>&1 | Tee-Object "$results.log"
-          if ($LASTEXITCODE) { throw 'Windows native V2 variant lifecycle failed' }
-          $validate = @'
-          import json, sys
-          report_path, platform, arch = sys.argv[1:]
-          report = json.load(open(report_path))
-          runtime_arch = {'x64': 'x86_64', 'arm64': 'aarch64'}[arch]
-          if (report.get('schema') != 'native-variant-e2e-v2' or
-              report.get('result') != 'passed' or report.get('runtime_acceptance') is not True or
-              report.get('platform') != platform or report.get('target_arch') != arch or
-              report.get('runtime_arch') != runtime_arch or
-              report.get('cleanup') != 'owned platform processes, services, private work, app cache and provider keys removed'):
-              raise SystemExit('Native V2 lifecycle requires real cleaned execution on the selected platform and architecture')
-          machines = report.get('binary_architectures', {})
-          if not machines or any(value.get('architecture') != arch or value.get('native_target') is not True for value in machines.values()):
-              raise SystemExit('Native V2 binary architecture receipts are incomplete')
-          required = {
-              'actual-cli-staged-native-scope', 'actual-cli-release-free',
-              'actual-cli-patch-pro_seed', 'actual-cli-patch-pro', 'actual-cli-patch-enterprise',
-              'initial-free-public-installation', 'same-content-higher-epoch', 'same-content-cold-adoption',
-              'offline-missing-key-free', 'offline-missing-key-recovery-pro',
-              'offline-wrong-key-free', 'offline-wrong-key-recovery-pro',
-              'released-bundle-unchanged', 'native-v2-final-cache',
-          }
-          previous = 'free'
-          for index, variant in enumerate(('pro', 'enterprise', 'pro', 'free', 'enterprise', 'free')):
-              required.update((f'online-{index}-{previous}-accept-{variant}', f'offline-cold-{index}-{variant}'))
-              previous = variant
-          adversarial_required = {
-              'adversarial-select-pro-check',
-              'adversarial-select-pro-cold',
-              'owned-ciphertext-flip',
-              'ciphertext-offline-free',
-              'ciphertext-signed-free-check',
-              'ciphertext-signed-free-cold',
-              'ciphertext-same-pro-redownload-check',
-              'ciphertext-same-pro-redownload-cold',
-              'ciphertext-real-redownload',
-              'untrusted-cached-signature-flip',
-              'cached-signature-still-valid-pro',
-              'server-returned-old-response-capture',
-              'actual-leased-pro-check',
-              'actual-leased-pro-cold',
-              'platform-clock-expired-free',
-              'platform-lease-expiry',
-              'old-signed-response-rejected',
-              'old-signed-response-requests',
-              'corrupt-stale-response-combined-rejected',
-              'corrupt-stale-response-combined-requests',
-              'expired-server-signed-free',
-              'expired-server-free-cold',
-              'before-enterprise-rollback-check',
-              'before-enterprise-rollback-cold',
-              'rollback-enterprise',
-              'rollback-server-signed-free',
-              'rollback-cold-free',
-              'rollforward-enterprise',
-              'rollforward-alone-still-free',
-              'rollforward-cold-free',
-              'explicit-enterprise-restored-check',
-              'explicit-enterprise-restored-cold',
-              'adversarial-final-signed-free-check',
-              'adversarial-final-signed-free-cold',
-              'adversarial-final-offline-free',
-          }
-          required.update(adversarial_required)
-          expected_cases = (
-              'owned-ciphertext-offline-content-unavailable',
-              'signed-free-same-pro-real-redownload',
-              'cached-signature-keeps-valid-pro',
-              'actual-paid-lease-platform-clock-expiry',
-              'server-returned-older-response-rejected-independent-nonce',
-              'corrupt-stale-response-combined-rejection',
-              'enterprise-rollback-signed-free',
-              'rollforward-alone-stays-free',
-              'explicit-enterprise-reauthorization',
-              'final-offline-free',
-          )
-          if report.get('adversarial_cases') != list(expected_cases):
-              raise SystemExit('Native V2 adversarial case completion is missing or changed')
-          if not required.issubset({stage['name'] for stage in report.get('stages', [])}):
-              raise SystemExit('Native V2 lifecycle publication, grants, fallback, data and cold-boot evidence is incomplete')
-          if report.get('provisioning', {}).get('accepted', 0) < 1 or not report.get('final_application_data'):
-              raise SystemExit('Native V2 lifecycle authenticated delivery or application data proof is missing')
-          stages = {stage['name']: stage.get('evidence', {}) for stage in report['stages']}
-          if stages['ciphertext-real-redownload'].get('check_status') != 'outdated':
-              raise SystemExit('Native V2 ciphertext recovery did not execute a real public download')
-          import math
-          lease = stages['platform-lease-expiry']
-          if (any(type(lease.get(field)) not in (int, float) or not math.isfinite(lease[field]) for field in ('deadline', 'wait_completed', 'launch_started')) or
-              lease['wait_completed'] <= lease['deadline'] or lease['launch_started'] <= lease['deadline']):
-              raise SystemExit('Native V2 expiry lacks an observed platform clock boundary')
-          for label in ('old-signed-response', 'corrupt-stale-response-combined'):
-              delivered = stages[label + '-requests']
-              checks = delivered.get('requests')
-              if (type(delivered.get('delivered_check_responses')) is not int or delivered['delivered_check_responses'] < 1 or
-                  not isinstance(checks, list) or len(checks) != delivered['delivered_check_responses'] or
-                  delivered.get('real_api_and_provisioning_stopped') is not True):
-                  raise SystemExit('Native V2 rejection lacks successful owned replay delivery with real services stopped')
-          '@
-          & $env:NATIVE_PYTHON -c $validate "$results/results.json" windows arm64
-          if ($LASTEXITCODE) { throw 'Windows native V2 variant execution receipt failed' }
-
-      - name: Upload Windows native V2 variant lifecycle evidence
-        if: ${{ always() && steps.windows_native_v2_variant_arm64.outcome != 'skipped' }}
-        uses: actions/upload-artifact@v4
-        with:
-          name: windows-native-variant-e2e-arm64
+          name: windows-p4-desktop-e2e-arm64
           path: |
-            artifacts/windows-native-variant-e2e/
-            artifacts/windows-native-variant-e2e.log
+            artifacts/windows-p4-desktop-e2e/results.json
+            artifacts/windows-p4-desktop-e2e.log
           if-no-files-found: error
+
+      - name: Clean up disposable P4 trust
+        if: ${{ always() }}
+        shell: pwsh
+        run: if ($env:P4_TRUST_DIR -and (Test-Path $env:P4_TRUST_DIR)) { Remove-Item -Recurse -Force $env:P4_TRUST_DIR }
 
       - name: Package Windows engine artifacts
         run: |
