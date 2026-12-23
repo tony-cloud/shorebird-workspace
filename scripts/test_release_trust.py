@@ -116,6 +116,24 @@ class VerifyTest(unittest.TestCase):
         self.assertCode('trust_unverified', verify, trust([gap], moved, ('next_root',)))
         # Delegations of the old root after the chain moved on.
         self.assertCode('trust_unverified', verify, trust(chain[1:], delegations(), ('root',)))
+        # Same-version forks, unsigned/repeated anchors, out-of-order entries, and historical root role reuse.
+        fork_v1 = signed(root(1, ('next_root',)), rt.ROOT_DOMAIN, ('next_root',))
+        bad_anchor = signed(root(), rt.ROOT_DOMAIN, ('stranger',))
+        fork_v2 = signed(root(2, ('stranger',)), rt.ROOT_DOMAIN, ('stranger',))
+        for bad_chain in (
+            [fork_v1],
+            [bad_anchor],
+            [chain[0], chain[0]],
+            [chain[1], fork_v2],
+            [chain[1], chain[0]],
+        ):
+            self.assertCode('trust_unverified', verify, trust(bad_chain, moved if len(bad_chain) > 1 and bad_chain[0] == chain[1] else delegations(), ('next_root',) if len(bad_chain) > 1 and bad_chain[0] == chain[1] else ('root',)))
+        # Pre-pin fork when pinned at v2: [v1_a, v1_b] must fail; single [v1, v2_pin] succeeds.
+        pin_v2 = canonical_json(next_root)
+        verify(trust([chain[0], chain[1]], moved, ('next_root',)), pin=pin_v2)
+        self.assertCode('trust_unverified', verify, trust([chain[0], fork_v1, chain[1]], moved, ('next_root',)), pin=pin_v2)
+        # Historical rotated-out root key cannot be delegated a role.
+        self.assertCode('trust_malformed', verify, trust(chain, delegations(root_version=2, manifest=('root',), catalog=()), ('next_root',)))
 
     def test_role_separation_and_malformed_documents(self):
         bad_payloads = [

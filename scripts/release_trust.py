@@ -367,17 +367,26 @@ def verify_bundle(bundle: Any, pinned_root: bytes, min_delegations_version: int 
         raise TrustError('trust_malformed', 'release-trust: ' + '; '.join(errors))
     if len(bundle['root_chain']) > MAX_ROOT_CHAIN:
         raise TrustError('trust_malformed', f'at most {MAX_ROOT_CHAIN} root versions')
+    pinned_version = root['version']
+    seen_anchor = False
+    last_pre_pin_version = 0
     for index, item in enumerate(bundle['root_chain']):
         payload, signatures = open_envelope(item, f'root_chain[{index}]')
         candidate = parse_payload(payload, 'release-root')
         chain_root_key_ids.update(key['key_id'] for key in candidate['keys'])
-        if candidate['version'] <= root['version']:
-            if strict_history and (
-                index != 0 or payload != pinned_root
-                or count_valid(ROOT_DOMAIN, payload, signatures, _keys(root['keys'], 'root'),
-                               strict=True) < root['threshold']
-            ):
-                raise TrustError('trust_unverified', 'invalid pinned root envelope or repeated root version')
+        if candidate['version'] < pinned_version:
+            if strict_history or seen_anchor or root['version'] != pinned_version or candidate['version'] <= last_pre_pin_version:
+                raise TrustError('trust_unverified', 'invalid or out-of-order pre-pin root version')
+            last_pre_pin_version = candidate['version']
+            continue
+        if candidate['version'] == pinned_version:
+            if (seen_anchor or root['version'] != pinned_version
+                    or (strict_history and index != 0)
+                    or payload != pinned_root
+                    or count_valid(ROOT_DOMAIN, payload, signatures, _keys(root['keys'], 'root'),
+                                   strict=strict_history) < root['threshold']):
+                raise TrustError('trust_unverified', 'invalid pinned root envelope or root chain fork')
+            seen_anchor = True
             continue
         if candidate['version'] != root['version'] + 1:
             raise TrustError('trust_unverified', f'root version {candidate["version"]} does not follow '
@@ -402,7 +411,7 @@ def verify_bundle(bundle: Any, pinned_root: bytes, min_delegations_version: int 
     if delegations['version'] < min_delegations_version:
         raise TrustError('trust_rollback', f'delegations version {delegations["version"]} is below the '
                                            f'compiled minimum {min_delegations_version}')
-    root_ids = chain_root_key_ids if strict_history else {key['key_id'] for key in root['keys']}
+    root_ids = chain_root_key_ids
     for role in ROLES:
         for entry in delegations['roles'][role]:
             if entry['key_id'] in root_ids:
