@@ -1463,14 +1463,18 @@ Implementation decisions recorded here (not in the plan):
   `bytecode_profile_test.dart` + `bytecode_reader.cc` patch opcode/section-table
   bounds hardening, `flutter_tools` `shorebird_release_trust.dart` BOM/32-key/revocation
   parity + ZIP CD/LFH & macOS symlink + ELF64 bit-63 guards +
-  `shorebird_manifest_fuzz_test.dart`, `updater` `selection_v3::fuzz_tests` +
+  `shorebird_manifest_fuzz_test.dart`, Flutter engine C++ `mixed_patch.cc`/
+  `snapshots_data_handle.cc`/`shorebird_config.cc`/`shorebird.cc`/Android-Windows
+  key-provider/`patch_cache.cc` hardening, `updater` `selection_v3::fuzz_tests` +
   `release_trust` 600-case fuzz & root-fork/canonical-JSON guards +
-  `journal_recovery_tests` + `module_measurement::tests::fuzz_module_measurement_elf_macho_pe_never_panics`,
+  `journal_recovery_tests` + `module_measurement` ELF/Mach-O/PE fuzzing +
+  `network.rs`/`cache/*`/`native_boot.rs` `O_NOFOLLOW`/redirect/bound/wipe hardening,
   `shorebird-server` Go `Fuzz*` + 39-subtest `TestV3SecurityEdgeCases` [SQLite + PG15] +
   `LocalStore` `os.OpenRoot`/symlink/prefix confinement + `auth` JWT/OIDC & self-updater
   anti-downgrade/ZIP-slip hardening, `shorebird_cli` `selection_v3_fuzz_and_spki_test.dart` +
-  `open_aot_patch_tools`/`shorebird_code_push_client` canonical-base64/overflow/redirect/redaction
-  hardening, and Python `release_trust.py` 3-way root-chain parity).
+  ZIP/TAR/AAB/cache/preview/token-redaction + `open_aot_patch_tools`/`shorebird_code_push_client`
+  canonical-base64/overflow/redirect/redaction hardening, and Python
+  `release_trust.py`/`safe_extract_tar.py`/`artifact_catalog.py` hardening).
 - **P4b.** Server storage and enforcement of the release record, which
   now includes `diversification_profile_id`.
 - **P6.** `hardened_toolchain.py --profile hardened-diversified` produces the

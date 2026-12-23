@@ -217,6 +217,8 @@ jobs:
           python3 -m py_compile scripts/validate_artifact_mirror.py
           python3 -m py_compile scripts/validate_release_manifest.py
           python3 -m py_compile scripts/safe_extract_tar.py
+          python3 -m py_compile scripts/test_safe_extract_tar.py
+          python3 scripts/test_safe_extract_tar.py -v
           python3 -m py_compile scripts/write_artifact_manifest.py
           python3 -m py_compile scripts/write_cli_toolchain_pins.py scripts/test_cli_toolchain_pins.py
           python3 scripts/test_cli_toolchain_pins.py -v

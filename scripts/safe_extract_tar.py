@@ -2,10 +2,13 @@
 from __future__ import annotations
 
 import argparse
+import os
 from pathlib import Path, PurePosixPath
-import shutil
 import sys
 import tarfile
+
+DEFAULT_MAX_TOTAL_BYTES = 8 * 1024 * 1024 * 1024  # 8 GiB
+_CHUNK_SIZE = 65536
 
 
 def fail(message: str) -> None:
@@ -21,39 +24,66 @@ def safe_member_name(member: tarfile.TarInfo) -> str | None:
         return None
     if "\\" in name or "\x00" in name:
         return None
-    if any(ord(character) < 32 for character in name):
+    if any(ord(character) < 32 or ord(character) == 127 for character in name):
+        return None
+
+    # Conventional tar root-directory markers are inert. Do not extend this
+    # allowance to other dot aliases or empty segments, which PurePosixPath
+    # would otherwise normalize away.
+    if name == ".":
+        return "." if member.isdir() else None
+    if name.startswith("/"):
+        return None
+    raw_parts = name.split("/")
+    if any(part in ("", ".", "..") for part in raw_parts):
+        return None
+    if ":" in raw_parts[0]:
         return None
 
     candidate = PurePosixPath(name)
-    if candidate.is_absolute():
-        return None
-    # Conventional tar root-directory markers are inert. Do not extend this
-    # allowance to other dot aliases, which PurePosixPath also normalizes away.
-    if not candidate.parts:
-        return "." if member.isdir() and name == "." else None
-    if any(part in ("", ".", "..") for part in candidate.parts):
-        return None
-    if candidate.parts and ":" in candidate.parts[0]:
+    if candidate.is_absolute() or list(candidate.parts) != raw_parts:
         return None
     return candidate.as_posix()
 
 
-def validate_members(archive_path: Path, members: list[tarfile.TarInfo]) -> None:
+def validate_members(archive_path: Path, members: list[tarfile.TarInfo], max_total_bytes: int = DEFAULT_MAX_TOTAL_BYTES) -> None:
     member_types: dict[str, str] = {}
+    file_paths: set[str] = set()
+    dir_paths: set[str] = set()
+    declared_bytes = 0
     for member in members:
         safe_name = safe_member_name(member)
         if safe_name is None:
             fail(f"{archive_path}: unsafe archive member path {member.name!r}")
         if not (member.isdir() or member.isfile()):
             fail(f"{archive_path}: unsupported archive member type {member.name!r}")
+        if member.size < 0:
+            fail(f"{archive_path}: negative archive member size {member.name!r}")
 
         member_type = "dir" if member.isdir() else "file"
         previous_type = member_types.get(safe_name)
         if previous_type is None:
             member_types[safe_name] = member_type
-            continue
-        if previous_type != "dir" or member_type != "dir":
+        elif previous_type != "dir" or member_type != "dir":
             fail(f"{archive_path}: duplicate archive member path {member.name!r}")
+
+        if safe_name == ".":
+            continue
+        if member_type == "file":
+            declared_bytes += member.size
+            if declared_bytes > max_total_bytes:
+                fail(f"{archive_path}: archive exceeds maximum extracted size ({max_total_bytes} bytes)")
+            file_paths.add(safe_name)
+        else:
+            dir_paths.add(safe_name)
+
+    # Reject file-vs-directory ancestor collisions before writing anything to disk.
+    for path_str in file_paths | dir_paths:
+        parts = path_str.split("/")
+        for depth in range(1, len(parts)):
+            ancestor = "/".join(parts[:depth])
+            if ancestor in file_paths:
+                fail(f"{archive_path}: file parent collides with file {path_str!r}")
 
 
 def ensure_within_root(archive_path: Path, extract_root: Path, target: Path, name: str) -> None:
@@ -63,14 +93,33 @@ def ensure_within_root(archive_path: Path, extract_root: Path, target: Path, nam
         fail(f"{archive_path}: archive member escapes extraction root {name!r}")
 
 
-def extract_safe_tar_archive(archive_path: Path, extract_dir: Path) -> None:
+def _reject_symlink_ancestors(archive_path: Path, extract_root: Path, safe_name: str, raw_name: str) -> Path:
+    cursor = extract_root
+    for part in safe_name.split("/"):
+        cursor = cursor / part
+        if cursor.is_symlink():
+            fail(f"{archive_path}: archive member escapes extraction root {raw_name!r}")
+    resolved = cursor.resolve()
+    ensure_within_root(archive_path, extract_root, resolved, raw_name)
+    return cursor
+
+
+def extract_safe_tar_archive(
+    archive_path: Path,
+    extract_dir: Path,
+    *,
+    max_total_bytes: int = DEFAULT_MAX_TOTAL_BYTES,
+) -> None:
+    if extract_dir.is_symlink():
+        fail(f"{archive_path}: extraction directory must not be a symlink")
     extract_root = extract_dir.resolve()
     extracted_files: set[Path] = set()
+    written_bytes = 0
 
     try:
         with tarfile.open(archive_path, "r:*") as archive:
             members = archive.getmembers()
-            validate_members(archive_path, members)
+            validate_members(archive_path, members, max_total_bytes=max_total_bytes)
 
             for member in members:
                 safe_name = safe_member_name(member)
@@ -78,11 +127,10 @@ def extract_safe_tar_archive(archive_path: Path, extract_dir: Path) -> None:
                 if safe_name == ".":
                     # Do not apply archive metadata to the extraction root.
                     continue
-                target = (extract_root / safe_name).resolve()
-                ensure_within_root(archive_path, extract_root, target, member.name)
+                target = _reject_symlink_ancestors(archive_path, extract_root, safe_name, member.name)
 
                 if member.isdir():
-                    if target in extracted_files:
+                    if target in extracted_files or (target.exists() and not target.is_dir()):
                         fail(f"{archive_path}: directory collides with file {member.name!r}")
                     target.mkdir(parents=True, exist_ok=True)
                     continue
@@ -96,12 +144,26 @@ def extract_safe_tar_archive(archive_path: Path, extract_dir: Path) -> None:
                 if target.exists() and not target.is_file():
                     fail(f"{archive_path}: file collides with directory {member.name!r}")
                 target.parent.mkdir(parents=True, exist_ok=True)
+                _reject_symlink_ancestors(archive_path, extract_root, safe_name, member.name)
                 source = archive.extractfile(member)
                 if source is None:
                     fail(f"{archive_path}: unable to read archive member {member.name!r}")
-                with source, target.open("wb") as output:
-                    shutil.copyfileobj(source, output)
-                target.chmod(member.mode & 0o777)
+                flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
+                if hasattr(os, "O_NOFOLLOW"):
+                    flags |= os.O_NOFOLLOW
+                if target.exists():
+                    target.unlink()
+                fd = os.open(target, flags, 0o600)
+                with source, os.fdopen(fd, "wb") as output:
+                    while True:
+                        chunk = source.read(_CHUNK_SIZE)
+                        if not chunk:
+                            break
+                        written_bytes += len(chunk)
+                        if written_bytes > max_total_bytes:
+                            fail(f"{archive_path}: archive exceeds maximum extracted size ({max_total_bytes} bytes)")
+                        output.write(chunk)
+                os.chmod(target, member.mode & 0o777)
                 extracted_files.add(target)
     except tarfile.TarError as error:
         fail(f"{archive_path}: invalid tar archive: {error}")
@@ -113,10 +175,11 @@ def main() -> int:
     )
     parser.add_argument("archive", type=Path)
     parser.add_argument("extract_dir", type=Path)
+    parser.add_argument("--max-total-bytes", type=int, default=DEFAULT_MAX_TOTAL_BYTES)
     args = parser.parse_args()
 
     args.extract_dir.mkdir(parents=True, exist_ok=True)
-    extract_safe_tar_archive(args.archive, args.extract_dir)
+    extract_safe_tar_archive(args.archive, args.extract_dir, max_total_bytes=args.max_total_bytes)
     return 0
 
 

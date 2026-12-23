@@ -245,6 +245,18 @@ def _schema(name: str) -> dict:
     return json.loads((SCHEMA_DIR / name).read_text(encoding='utf-8'))
 
 
+def _canonical_b64decode(value: Any, expected_len: int) -> bytes | None:
+    if not isinstance(value, str) or not value.isascii():
+        return None
+    try:
+        raw = base64.b64decode(value, validate=True)
+    except ValueError:
+        return None
+    if len(raw) != expected_len or base64.b64encode(raw).decode('ascii') != value:
+        return None
+    return raw
+
+
 def validate_trust(trust: Any) -> list[str]:
     schema = _schema('artifact-catalog-trust.v1.schema.json')
     errors = schema_errors(trust, schema, schema)
@@ -253,8 +265,8 @@ def validate_trust(trust: Any) -> list[str]:
     seen = set()
     for index, key in enumerate(trust['keys']):
         where = f'$.keys[{index}]'
-        public = base64.b64decode(key['public_key'])
-        if len(public) != 32 or _decompress(public) is None:
+        public = _canonical_b64decode(key['public_key'], 32)
+        if public is None or _decompress(public) is None:
             errors.append(f'{where}.public_key: not a valid Ed25519 public key')
             continue
         if key['key_id'] != key_id(public):
@@ -268,7 +280,7 @@ def validate_trust(trust: Any) -> list[str]:
 def validate_signature_document(signature: Any) -> list[str]:
     schema = _schema('artifact-catalog-signature.v1.schema.json')
     errors = schema_errors(signature, schema, schema)
-    if not errors and len(base64.b64decode(signature['signature'])) != 64:
+    if not errors and _canonical_b64decode(signature['signature'], 64) is None:
         errors.append('$.signature: an Ed25519 signature is 64 bytes')
     return errors
 
