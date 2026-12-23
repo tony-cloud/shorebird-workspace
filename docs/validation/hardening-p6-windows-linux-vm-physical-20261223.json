@@ -1,0 +1,135 @@
+{
+  "schema": "open-shorebird.vm-physical-style-verification-receipt",
+  "version": 1,
+  "date": "2026-12-23",
+  "evidence_class": "vm-physical-style-dev-keys",
+  "root_commit_tested": "65a63af1c63c903647f161b61d14b9e6c1c4e419",
+  "source_commits": {
+    "dart-sdk": "0527e36d43b591fa90dbfaa6693bc3960e04c395",
+    "updater": "6f5e0cf",
+    "shorebird-server": "a50b2022ac16cea99a5dede0f7bf72e1c18f4c6a",
+    "flutter": "b9abe9a9af5",
+    "shorebird": "eb08aa57"
+  },
+  "ci_run_reference": {
+    "workflow_run_id": 51304085179,
+    "workflow_run_url": "https://github.com/tony-cloud/shorebird-workspace/actions/runs/51304085179",
+    "verified_highlights": [
+      "Build Windows engine artifacts (native ARM64): Build Windows engine, Verify Windows engine args, Run Windows prepared native cache engine tests, Run Windows updater tests, Verify native ARM64 engine and SDK machine types, and Run Windows DPAPI provider contract ALL PASSED (confirming Milestone N line_geometry.cc MSVC 14.52 [[nodiscard]] fix).",
+      "Build Windows engine artifacts (x64): Build Windows engine, Run Windows prepared native cache engine tests, Run Windows updater tests, and Run Windows DPAPI provider contract ALL PASSED.",
+      "Build Linux engine artifacts (x64 & native ARM64): Build Linux engine, Run Linux prepared native cache engine tests, and Compile Linux session keyring provider contract ALL PASSED.",
+      "All 6/6 Build CLI artifacts, all 5/5 Build server artifacts, all 3/3 Build Android engine artifacts, Build hardened-diversified Dart SDK (P5), Build custom Dart SDK (Linux x64 / Linux ARM64 / Windows x64 / Windows ARM64), and Test macOS engine (x64, runtime / shorebird / cocoa) ALL PASSED.",
+      "All 4 desktop engine jobs failed only at the legacy pre-P4 V1 lifecycle step (Run Linux/Windows encrypted native lifecycle), where shorebird_cli intentionally refuses plaintext HTTP without Protocol 3 / toolchain_security.json (exit_code=78)."
+    ]
+  },
+  "linux_arm64_vm": {
+    "guest": "Ubuntu 22.04.2 ARM64 (Parallels Desktop on Apple Silicon, Linux 5.15 aarch64)",
+    "checks": {
+      "kernel_session_keyring_cpp_contract": {
+        "source": "testapps/license_flavor_patch_test/tool/linux_native/native_cache_contract_test.cpp",
+        "compiler_flags": "-std=c++17 -Wall -Wextra -Werror (linked against real GTK3 + libcurl + libkeyutils)",
+        "kernel_keyring": "Real Linux 5.15 inherited session keyring (keyctl session)",
+        "result": "PASSED (LINUX_KEYRING_CONTRACT_PASSED)",
+        "note": "Ubuntu 22.04 <keyutils.h> required a local extern \"C\" include_next wrapper (unlike Ubuntu 24.04 on CI)."
+      },
+      "ci_built_server_and_patch_live_https": {
+        "ci_artifacts": [
+          "shorebird-server-linux-arm64 (v0.1.1-dev.20261223065953.ga50b2022ac16, static aarch64 ELF)",
+          "cli-linux-arm64",
+          "mirror-patch-linux-arm64.zip"
+        ],
+        "checks": [
+          "Booted CI-built shorebird-server-linux-arm64 over real loopback HTTPS (testdata/first-party-tls)",
+          "Verified HTTPS 200 /health and /auth/token",
+          "Verified CI-built aarch64 patch binary execution"
+        ],
+        "result": "PASSED (LINUX_ARM64_CI_LIVE_E2E_PASSED)"
+      },
+      "hardened_lifecycle_in_place_repair": {
+        "command": "scripts/hardened_lifecycle.py --runs 5 --in-place-repair --data-sentinel-file ... --measure-surface desktop --platform linux",
+        "subject": "Native aarch64 ELF libflutter_linux_gtk.so (.rodata measured) + executable runner + JWS shorebird_build_manifest",
+        "accepted": true,
+        "in_place_repair": true,
+        "data_preserved": true,
+        "failures": [],
+        "variants": {
+          "baseline": "5/5 passed",
+          "tampered-config": "1/1 refused (config_digest_mismatch)",
+          "replaced-engine": "1/1 refused (module_mismatch after real ELF .rodata byte flip)",
+          "reinstalled": "5/5 passed"
+        },
+        "startup_cost_us": {
+          "min_us": 96,
+          "p50_us": 117,
+          "p95_us": 135,
+          "max_us": 135
+        }
+      }
+    }
+  },
+  "windows_arm64_vm": {
+    "guest": "CWindows 11 (Windows 11 ARM64, Parallels Desktop on Apple Silicon, NTFS)",
+    "checks": {
+      "win32_dpapi_cpp_contract": {
+        "source": "testapps/license_flavor_patch_test/tool/windows_native/native_cache_contract_test.cpp",
+        "compiler_flags": "MSVC ARM64 cl /std:c++17 /EHsc /W4 /WX /utf-8 /link winhttp.lib crypt32.lib bcrypt.lib",
+        "result": "PASSED (WIN_DPAPI_CONTRACT_PASSED)"
+      },
+      "native_engine_shorebird_unittests": {
+        "binary": "windows_release_arm64/shorebird_unittests.exe (aarch64 PE)",
+        "result": "146/146 PASSED in 423 ms"
+      },
+      "authenticode_signing_and_tamper_detection": {
+        "target_binary": "windows_release_arm64/flutter_windows.dll (21,789,184 B, PE_machine=0xaa64, sha256=72fd9c8ea735beb363f75e611314c503e2f2b1b92173d3bbfd55a2e0d7931f32)",
+        "tool": "Windows Kits 10.0.26100.0 arm64 signtool.exe + ephemeral LocalMachine dev code-signing cert (cleaned up in finally)",
+        "signed_verification": "Get-AuthenticodeSignature = Valid, signtool verify /pa rc=0",
+        "tampered_1byte_verification": "Get-AuthenticodeSignature = HashMismatch, signtool verify /pa rc=1",
+        "result": "PASSED (WIN_AUTHENTICODE_SIGN_AND_TAMPER_PASSED)"
+      },
+      "native_arm64_server_and_patch_live_https": {
+        "server_binary": "shorebird-server.exe (28,767,744 B, PE_machine=0xaa64)",
+        "patch_binary": "patch.exe (530,432 B, PE_machine=0xaa64)",
+        "checks": [
+          "Booted native ARM64 shorebird-server.exe over real loopback HTTPS (testdata/first-party-tls)",
+          "Verified HTTPS 200 /health, 200 /auth/token, 204 PATCH /api/v1/users/me/password, POST /api/v1/organizations, POST /api/v1/apps",
+          "Verified wrong CA (provider-ca.pem) rejected by TLS client (URLError)",
+          "Verified native ARM64 patch.exe execution"
+        ],
+        "result": "PASSED"
+      },
+      "hardened_lifecycle_real_engine_pe_in_place_repair": {
+        "command": "scripts/hardened_lifecycle.py --runs 5 --in-place-repair --data-sentinel-file ... desktop --platform windows",
+        "subject": "Real 21.79 MB ARM64 PE flutter_windows.dll (.rdata measured) + native MSVC ARM64 CNG bcrypt.dll runner (252,928 B, 0xaa64) + JWS shorebird_build_manifest",
+        "accepted": true,
+        "in_place_repair": true,
+        "data_preserved": true,
+        "failures": [],
+        "variants": {
+          "baseline": "5/5 passed",
+          "tampered-config": "1/1 refused (config_digest_mismatch)",
+          "replaced-engine": "1/1 refused (module_mismatch after real PE .rdata byte flip on 21.79 MB flutter_windows.dll)",
+          "reinstalled": "5/5 passed"
+        },
+        "startup_cost_us": {
+          "min_us": 20973,
+          "p50_us": 22575,
+          "p95_us": 23190,
+          "max_us": 23190
+        }
+      },
+      "real_engine_pe_export_surface": {
+        "binary": "flutter_windows.dll (21,789,184 B, PE_machine=0xaa64)",
+        "tool": "MSVC ARM64 dumpbin /EXPORTS",
+        "export_count": 149,
+        "shorebird_exports": 20,
+        "boringssl_exports": 0,
+        "dart_api_exports": 0
+      }
+    }
+  },
+  "limitations": [
+    "All runs executed inside Parallels ARM64 VMs on Apple Silicon using development/ephemeral test keys; not physical Windows/Linux ARM64 hardware or production release certification.",
+    "hardened_lifecycle.py exercises real ELF .rodata / real 21.79 MB ARM64 PE flutter_windows.dll .rdata byte-flip mutations, config-digest mutations, in-place repair, and data-sentinel preservation using harness runners rather than a full production-signed end-user Flutter GUI app.",
+    "Legacy V1 CI desktop E2E harnesses (linux_native_cache_e2e.py / windows_native_cache_e2e.py) still require migration to P4 HTTPS + Protocol 3."
+  ]
+}
