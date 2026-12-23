@@ -299,6 +299,16 @@ def zip_files(files: dict[str, Path], dest: Path) -> None:
             archive.writestr(info, source.read_bytes(), zipfile.ZIP_DEFLATED)
 
 
+ALL_SDK_HOSTS = (
+    'darwin-arm64',
+    'darwin-x64',
+    'linux-arm64',
+    'linux-x64',
+    'windows-arm64',
+    'windows-x64',
+)
+
+
 def build_signed_desktop_catalog(
     *,
     mirror_root: Path,
@@ -315,15 +325,28 @@ def build_signed_desktop_catalog(
     """Assemble and sign an artifact-catalog.v4.json + .sig + sdk pins for a single desktop host.
 
     `route_files` maps route template -> (zip_path, host, platform).
+    Contract v2 `shorebird_dart_sdk.pins` requires all 6 host SDK entries; any
+    inactive host missing from `route_files` receives a minimal deterministic
+    placeholder ZIP so `ShorebirdArtifactPins.load` + `checkSdk` validate every
+    pinned host while the active host uses its real built `dart-sdk-<host>.zip`.
     Returns (catalog_doc, catalog_bytes, signature_doc, pins_text).
     """
     toolchain_id = toolchain_security['toolchain_id']
     tbase = toolchain_base(toolchain_id)
     artifacts: list[dict] = []
-    sdk_zip_info: tuple[str, int, str, int] | None = None
-    expected_sdk_route = sdk_route(target_host(target_os, arch))
+    sdk_zip_infos: dict[str, tuple[str, int, str, int]] = {}
+    all_routes = dict(route_files)
+    placeholder_dir = mirror_root / '_sdk_placeholders'
+    for host_name in ALL_SDK_HOSTS:
+        route = sdk_route(host_name)
+        if route not in all_routes:
+            placeholder_dir.mkdir(parents=True, exist_ok=True)
+            placeholder_zip = placeholder_dir / f'dart-sdk-{host_name}.zip'
+            with zipfile.ZipFile(placeholder_zip, 'w', compression=zipfile.ZIP_DEFLATED) as zf:
+                zf.writestr('dart-sdk/version', f'3.11.0-p4-ci-placeholder-{host_name}\n')
+            all_routes[route] = (placeholder_zip, host_name, host_name)
 
-    for route, (src_path, host, plat) in sorted(route_files.items()):
+    for route, (src_path, host, plat) in sorted(all_routes.items()):
         require(src_path.is_file(), f'Missing staged artifact for route {route}')
         rel = materialize_route(route, engine_revision, toolchain_id)
         dst = mirror_root / tbase / rel
@@ -341,8 +364,8 @@ def build_signed_desktop_catalog(
             index_dst.parent.mkdir(parents=True, exist_ok=True)
             index_dst.write_bytes(index_bytes)
             member_pin = {'sha256': idx_sha, 'size': idx_size}
-            if route == expected_sdk_route:
-                sdk_zip_info = (raw_sha, raw_size, idx_sha, idx_size)
+            if is_sdk:
+                sdk_zip_infos[host] = (raw_sha, raw_size, idx_sha, idx_size)
         artifacts.append({
             'path': route,
             'class': 'custom-toolchain',
@@ -392,7 +415,6 @@ def build_signed_desktop_catalog(
     (mirror_root / tbase / CATALOG_V4).write_bytes(doc_bytes)
     (mirror_root / tbase / (CATALOG_V4 + '.sig')).write_bytes(canonical_json(sig_doc) + b'\n')
 
-    host_name = target_host(target_os, arch)
     pins_lines = [
         'schema open-shorebird.dart-sdk-lock',
         'contract_version 2',
@@ -404,8 +426,8 @@ def build_signed_desktop_catalog(
         f'security_profile {toolchain_security["security_profile"]}',
         f'diversification_profile_id {toolchain_security.get("diversification_profile_id") or "none"}',
     ]
-    if sdk_zip_info is not None:
-        raw_sha, raw_size, idx_sha, idx_size = sdk_zip_info
+    for host_name in sorted(sdk_zip_infos):
+        raw_sha, raw_size, idx_sha, idx_size = sdk_zip_infos[host_name]
         pins_lines.append(f'asset dart-sdk-{host_name}.zip {raw_sha} {raw_size} {idx_sha} {idx_size}')
     pins_text = '\n'.join(pins_lines) + '\n'
     return doc, doc_bytes, sig_doc, pins_text
@@ -1285,9 +1307,15 @@ Write-Output ("SHA256=" + $digest)
         out = self.args.engine_src / 'out' / self.args.host_engine
         exe = '.exe' if self.platform == 'windows' else ''
         engine_rev = (ROOT / 'flutter/bin/internal/engine.version').read_text(encoding='utf-8').strip()
-        upstream_rev = (ROOT / 'flutter/bin/internal/upstream_engine.version').read_text(encoding='utf-8').strip() \
-            if (ROOT / 'flutter/bin/internal/upstream_engine.version').is_file() else engine_rev
+        upstream_rev = os.environ.get('BASE_FLUTTER_ENGINE_REVISION', '').strip() or (
+            (ROOT / 'flutter/bin/internal/upstream_engine.version').read_text(encoding='utf-8').strip()
+            if (ROOT / 'flutter/bin/internal/upstream_engine.version').is_file()
+            else 'cf636b1dfb818dd6a3ff16e390e93b1a036969c8'
+        )
         dart_rev = subprocess.check_output(['git', '-C', str(ROOT / 'dart-sdk'), 'rev-parse', 'HEAD'], text=True).strip()
+        flutter_commit_date = subprocess.check_output(
+            ['git', '-C', str(ROOT / 'flutter'), 'show', '-s', '--format=%ci', 'HEAD'], text=True,
+        ).strip()
 
         # Package staged custom ZIPs from job-built outputs into the loopback mirror.
         zips_dir = self.work / 'staged-zips'
@@ -1311,6 +1339,11 @@ Write-Output ("SHA256=" + $digest)
             }
             zip_files({k: v for k, v in host_members.items() if v.is_file()}, host_artifacts_zip)
 
+        font_subset_zip = out / f'zip_archives/{self.host}/font-subset.zip'
+        if not font_subset_zip.is_file():
+            font_subset_zip = zips_dir / f'{self.host}-font-subset.zip'
+            zip_files({f'font-subset{exe}': out / f'font-subset{exe}'}, font_subset_zip)
+
         route_files: dict[str, tuple[Path, str, str]] = {
             sdk_route(self.host): (dart_sdk_zip, self.host, self.host),
             f'tools/patch-{self.host}.zip': (patch_zip, self.host, self.host),
@@ -1318,9 +1351,7 @@ Write-Output ("SHA256=" + $digest)
                 out / 'zip_archives/flutter_patched_sdk_product.zip', 'any', 'any',
             ),
             f'{ENGINE_PREFIX}{self.host}/artifacts.zip': (host_artifacts_zip, self.host, self.host),
-            f'{ENGINE_PREFIX}{self.host}/font-subset.zip': (
-                out / f'zip_archives/{self.host}/font-subset.zip', self.host, self.host,
-            ),
+            f'{ENGINE_PREFIX}{self.host}/font-subset.zip': (font_subset_zip, self.host, self.host),
         }
         patched_sdk_zip = out / 'zip_archives/flutter_patched_sdk.zip'
         if not patched_sdk_zip.is_file():
@@ -1336,15 +1367,33 @@ Write-Output ("SHA256=" + $digest)
                 zip_files({'gen_snapshot': gen_snap}, rel_art)
             route_files[f'{ENGINE_PREFIX}{self.host}-release/artifacts.zip'] = (rel_art, self.host, self.host)
         else:
+            # `shorebird release windows --stage-only` verifies `final-host`
+            # Authenticode signing on `flutter_windows.dll` immediately after
+            # `flutter build windows --release`, so sign `flutter_windows.dll`
+            # inside the staged Windows release engine archive before catalog
+            # hashing (Authenticode regions are excluded from PE measurement).
+            src_win_zip = out / f'zip_archives/{self.host}-release/{self.host}-flutter.zip'
+            win_unpack = self.work / 'signed-win-engine'
+            with zipfile.ZipFile(src_win_zip, 'r') as zf:
+                zf.extractall(win_unpack)
+            win_dll = win_unpack / 'flutter_windows.dll'
+            require(win_dll.is_file(), 'Missing flutter_windows.dll inside staged Windows engine zip')
+            signtool = find_windows_signtool()
+            require(self.win_cert_thumbprint is not None, 'Windows Authenticode certificate not provisioned')
+            self.run_cmd('signtool-staged-flutter_windows.dll', [
+                str(signtool), 'sign', '/fd', 'SHA256', '/sm', '/sha1', self.win_cert_thumbprint, str(win_dll),
+            ])
+            signed_win_zip = zips_dir / f'{self.host}-flutter.zip'
+            zip_directory(win_unpack, signed_win_zip)
             route_files[f'{ENGINE_PREFIX}{self.host}-release/{self.host}-flutter.zip'] = (
-                out / f'zip_archives/{self.host}-release/{self.host}-flutter.zip', self.host, self.host,
+                signed_win_zip, self.host, self.host,
             )
 
         cat_key_meta = self.store.key('artifact-catalog')
         cat_seed = catalog.load_private_seed(self.store.dir / cat_key_meta['file'])
         cat_pub = catalog.ed25519_public_key(cat_seed)
         self.mirror_root = self.work / 'staged-mirror'
-        self.catalog_doc, _, _, pins_text = build_signed_desktop_catalog(
+        self.catalog_doc, cat_bytes, sig_doc, pins_text = build_signed_desktop_catalog(
             mirror_root=self.mirror_root,
             toolchain_security=self.toolchain_security,
             engine_revision=engine_rev,
@@ -1357,16 +1406,45 @@ Write-Output ("SHA256=" + $digest)
             route_files=route_files,
         )
         trust_doc = build_artifact_trust_json(cat_key_meta['key_id'], cat_pub)
+        sig_bytes = canonical_json(sig_doc) + b'\n'
+        flutter_versions = {
+            'frameworkVersion': '3.47.8',
+            'flutterVersion': '3.47.8',
+            'frameworkRevision': flutter_ref,
+            'engineRevision': engine_rev,
+            'frameworkCommitDate': flutter_commit_date,
+            'channel': 'stable',
+            'repositoryUrl': 'https://github.com/tony-cloud/flutter.git',
+            'dartSdkVersion': '3.11.0',
+            'devToolsVersion': '2.52.0',
+        }
+        engine_stamp_meta = {
+            'git_revision': engine_rev,
+            'git_revision_date': flutter_commit_date,
+            'build_date': flutter_commit_date,
+            'content_hash': engine_rev,
+            'build_time_ms': 0,
+        }
 
-        # Stage prebuilt Dart SDK and pinned metadata into isolated flutter & cli trees.
+        # Stage prebuilt Dart SDK, Flutter cache stamps, and complete P2/P4
+        # `bin/internal/` trust overlay into both isolated flutter & cli trees
+        # (matching scripts/install_toolchain.py).
         shutil.copytree(out / 'dart-sdk', self.flutter_root / 'bin/cache/dart-sdk')
-        (self.flutter_root / 'bin/internal/engine.version').write_text(engine_rev + '\n', encoding='utf-8')
-        (self.flutter_root / 'bin/internal/shorebird_dart_sdk.pins').write_text(pins_text, encoding='utf-8')
-        write_json(self.flutter_root / 'bin/internal/shorebird_artifact_trust.json', trust_doc)
-        write_json(self.cli_root / 'bin/internal/toolchain_security.json', self.toolchain_security)
-        (self.cli_root / 'bin/internal/shorebird_dart_sdk.pins').write_text(pins_text, encoding='utf-8')
+        (self.flutter_root / 'bin/cache/engine.stamp').write_text(engine_rev + '\n', encoding='utf-8')
+        (self.flutter_root / 'bin/cache/engine.realm').write_text('\n', encoding='utf-8')
+        (self.flutter_root / 'bin/cache/flutter.version.json').write_bytes(canonical_json(flutter_versions))
+        (self.flutter_root / 'bin/cache/engine_stamp.json').write_bytes(canonical_json(engine_stamp_meta))
+        (self.flutter_root / 'version').write_text('3.47.8\n', encoding='utf-8')
+        for internal_dir in (self.flutter_root / 'bin/internal', self.cli_root / 'bin/internal'):
+            internal_dir.mkdir(parents=True, exist_ok=True)
+            (internal_dir / 'engine.version').write_text(engine_rev + '\n', encoding='utf-8')
+            (internal_dir / 'shorebird_dart_sdk.pins').write_text(pins_text, encoding='utf-8')
+            write_json(internal_dir / 'shorebird_artifact_trust.json', trust_doc)
+            write_json(internal_dir / 'toolchain_security.json', self.toolchain_security)
+            (internal_dir / 'shorebird_release_trust.json').write_bytes(self.release_trust_bytes)
+            (internal_dir / CATALOG_V4).write_bytes(cat_bytes)
+            (internal_dir / f'{CATALOG_V4}.sig').write_bytes(sig_bytes)
         (self.cli_root / 'bin/internal/flutter.version').write_text(flutter_ref + '\n', encoding='utf-8')
-        (self.cli_root / 'bin/internal/engine.version').write_text(engine_rev + '\n', encoding='utf-8')
 
         mappings = [(ROOT / 'shorebird', self.cli_root), (ROOT / 'flutter', self.flutter_root),
                     (self.args.pub_cache, self.pub_cache)]
@@ -1526,7 +1604,7 @@ Write-Output ("SHA256=" + $digest)
             'SERVER_SELF_UPDATE': 'off',
             'SERVER_TLS_CERT_FILE': str(self.tls['ip-leaf.pem']),
             'SERVER_TLS_KEY_FILE': str(self.tls['ip-leaf-key.pem']),
-            'SELECTION_V3_CONFIG_FILE': str(self.v3_cfg_path),
+            'SHOREBIRD_SELECTION_V3_CONFIG': str(self.v3_cfg_path),
             'JWT_SECRET': self.jwt_secret,
             'DEFAULT_ADMIN_EMAIL': self.admin_email,
             'DEFAULT_ADMIN_PASSWORD': self.admin_password,

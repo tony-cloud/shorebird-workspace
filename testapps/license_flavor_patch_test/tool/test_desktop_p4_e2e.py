@@ -130,7 +130,8 @@ class DesktopP4PureTests(unittest.TestCase):
         self.assertEqual(sig_doc['catalog_sha256'], e2e.sha256_bytes(doc_bytes))
         self.assertIn('contract_version 2', pins_text)
         self.assertIn(f'catalog_sha256 {sig_doc["catalog_sha256"]}', pins_text)
-        self.assertIn('asset dart-sdk-linux-arm64.zip ', pins_text)
+        for host_name in e2e.ALL_SDK_HOSTS:
+            self.assertIn(f'asset dart-sdk-{host_name}.zip ', pins_text)
 
         # Verify signature + full P4 release-trust chain using scripts/artifact_catalog.py!
         trust_doc = e2e.build_artifact_trust_json(cat_meta['key_id'], cat_pub)
