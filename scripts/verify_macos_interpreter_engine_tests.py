@@ -14,7 +14,8 @@ from verify_native_cache_engine_tests import listed_tests, validate_report
 
 REQUIRED = {
     "shorebird": frozenset({
-        "Shorebird.V2ScopeNeverDowngradesWhenMissingOrAmbiguous",
+        "Shorebird.PreparedScopeNeverDowngradesWhenMissingOrAmbiguous",
+        "Shorebird.V3InterpreterUsesCompiledReleaseTrustWithoutLegacyRsa",
         "Shorebird.V2OriginalBytecodeStreamIsIndependentOwnedAndFreshOnEveryOpen",
         "InterpreterSelectionV2Test.BeginsSameTokenBeforeSelectionAwareKeyRelease",
         "InterpreterSelectionV2Test.V2NeverFallsBackToLegacyProvider",
