@@ -1,0 +1,124 @@
+{
+  "schema": "open-shorebird.vm-verification-receipt",
+  "version": 1,
+  "date": "2026-12-23",
+  "evidence_class": "vm-unit-and-integration-dev-keys",
+  "scope": "Native Windows 11 ARM64 Parallels VM verification of Rust updater (real WinVerifyTrust Authenticode, PE module measurement, VirtualAlloc/VirtualProtect data-only mappings, selection_v3 runtime & journal recovery), Go shorebird-server (full 13-package suite on NTFS), and Python 3.13 P4-P6 suites. Discovered and fixed 3 real Windows production bugs and 5 Windows test/tooling issues. Not full hardened Flutter app lifecycle or physical-hardware/production certification.",
+  "guest_environment": {
+    "vm_name": "CWindows 11",
+    "os": "Windows 11 ARM64 (zh-CN locale, NTFS)",
+    "target_triple": "aarch64-pc-windows-msvc",
+    "toolchains": {
+      "visual_studio": "Visual Studio 2026 Community v18.11.3 (MSVC 14.51.36231 HostARM64/arm64 + LLVM ARM64 clang)",
+      "rustc": "1.99.1",
+      "go": "1.26.10",
+      "python": "3.13.9"
+    }
+  },
+  "source_commits": {
+    "dart-sdk": "0527e36d43b591fa90dbfaa6693bc3960e04c395",
+    "updater": "082c76e37d7f82063ec938d29d3e5986274a5c16",
+    "shorebird-server": "a50b2022ac16cea99a5dede0f7bf72e1c18f4c6a",
+    "flutter": "cccb9a00da1acb3a934b1f1d8032eaf2caa42bed",
+    "shorebird": "4e830378b227b16b77ac33a1798d2572db7b89a3"
+  },
+  "defects_found_and_fixed": [
+    {
+      "repo": "updater",
+      "file": "library/src/selection_v3/runtime.rs",
+      "severity": "production-windows-bug",
+      "summary": "install() opened the staging file read-only before calling File::sync_all() (Win32 FlushFileBuffers), which always failed with ERROR_ACCESS_DENIED (os error 5) on Windows and broke every selection-v3 install. Fixed by adding options.write(true) on #[cfg(windows)]."
+    },
+    {
+      "repo": "shorebird-server",
+      "file": "internal/storage/immutable.go",
+      "severity": "production-windows-bug",
+      "summary": "syncDir called File.Sync() (FlushFileBuffers) on a directory handle, which fails with ERROR_ACCESS_DENIED on Windows and broke PutImmutable and v3 admission. Fixed to validate os.Stat(path).IsDir() on Windows (file bytes remain tmp.Sync()'d prior to Link)."
+    },
+    {
+      "repo": "shorebird-server",
+      "file": "internal/api/handlers/v3_config.go",
+      "severity": "production-windows-bug",
+      "summary": "LoadV3Config rejected every valid v3 config on Windows because Go reports 0666 mode bits on NTFS (Perm()&0077 != 0). Guarded POSIX mode-bit check to non-Windows while preserving strict 0600 enforcement on Unix."
+    },
+    {
+      "repo": "shorebird-server",
+      "file": ".gitattributes",
+      "severity": "windows-checkout-integrity",
+      "summary": "Pinned LF line endings for **/testdata/**/*.{json,yaml,txt,pem} and binary for {bin,zst,der,patch} so byte-hashed v3/TLS/interpreter-transport fixtures do not break under Windows autocrlf."
+    },
+    {
+      "repo": "root",
+      "file": "scripts/p4_matrix.py",
+      "severity": "windows-tooling-bug",
+      "summary": "Comparing transferred POSIX guest receipt work directories via pathlib.Path on Windows converted '/' to '\\' and falsely rejected valid POSIX receipts. Fixed with PurePosixPath when cwd is POSIX-formatted."
+    },
+    {
+      "repo": "updater",
+      "file": "library/src/android.rs, library/src/selection_v3/journal_recovery_tests.rs",
+      "severity": "windows-test-portability",
+      "summary": "Replaced English-only Windows NotFound substring check with locale-independent io::ErrorKind::NotFound, and removed NTFS-illegal '>' from temporary test directory slug."
+    },
+    {
+      "repo": "shorebird-server",
+      "file": "internal/maintenance/maintenance_test.go, internal/updater/service_test.go, internal/api/handlers/release_download_test.go",
+      "severity": "windows-test-portability",
+      "summary": "Guarded POSIX 0o600 mode assertions to non-Windows and substituted NTFS-illegal '?' with '!' in Windows local storage key filename test."
+    }
+  ],
+  "results": {
+    "rust_updater": {
+      "status": "passed",
+      "command": "cargo test -p updater --locked",
+      "passed": 551,
+      "failed": 0,
+      "ignored": 1,
+      "native_windows_controls_verified": [
+        "integrity::tests::windows_adapter_verifies_authenticode_on_the_open_file (WinVerifyTrust)",
+        "module_measurement::tests::running_module_measurement_equals_its_file_measurement (Windows PE)",
+        "module_measurement::tests::fuzz_module_measurement_elf_macho_pe_never_panics",
+        "native_cache::windows_memory::tests::staging_is_private_rw_and_final_mapping_is_ro_without_execute_permissions (VirtualAlloc/VirtualProtect/VirtualQuery)",
+        "selection_v3::runtime::tests::* (all 12 previously failing tests now pass)",
+        "selection_v3::journal_recovery_tests::*"
+      ]
+    },
+    "go_shorebird_server": {
+      "status": "passed",
+      "command": "go test ./...",
+      "packages_passed": 13,
+      "packages_failed": 0,
+      "packages": [
+        "cmd/server",
+        "internal/api/handlers",
+        "internal/api/middleware",
+        "internal/artifactgateway",
+        "internal/auth",
+        "internal/config",
+        "internal/db",
+        "internal/firstpartytls",
+        "internal/maintenance",
+        "internal/selection",
+        "internal/selection/v3",
+        "internal/storage",
+        "internal/updater"
+      ]
+    },
+    "python_p4_p6_suites": {
+      "status": "passed",
+      "cross_platform_suites_passed": 13,
+      "cross_platform_suites_total": 13,
+      "tests_passed": 140,
+      "tests_skipped": 1,
+      "tests_failed": 0,
+      "note": "Ran with Git for Windows openssl in PATH; scripts/test_artifact_catalog.py contains 5 POSIX direct-.sh-exec tests that raise WinError 193 on native Win32 CreateProcess and are verified on macOS and Linux."
+    }
+  },
+  "cleanup": {
+    "host_scratch_removed": true,
+    "vm_stopped": true
+  },
+  "limitations": [
+    "Parallels Windows 11 ARM64 VM verification with development-only keys; not physical Windows ARM64 hardware certification.",
+    "Does not execute a full packaged hardened Flutter Windows ARM64 app lifecycle; full hardened Windows app lifecycle remains pending."
+  ]
+}

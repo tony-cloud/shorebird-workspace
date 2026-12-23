@@ -27,11 +27,16 @@ def safe_member_name(member: tarfile.TarInfo) -> str | None:
     if any(ord(character) < 32 or ord(character) == 127 for character in name):
         return None
 
-    # Conventional tar root-directory markers are inert. Do not extend this
-    # allowance to other dot aliases or empty segments, which PurePosixPath
-    # would otherwise normalize away.
+    # Conventional tar root-directory markers ('.' / './') and a single
+    # leading './' prefix emitted by `tar -C dir .` are normalized away here.
+    # Reject repeated/interior dot segments or empty segments, which
+    # PurePosixPath would otherwise normalize away silently.
     if name == ".":
         return "." if member.isdir() else None
+    if name.startswith("./"):
+        name = name[2:]
+        if not name:
+            return None
     if name.startswith("/"):
         return None
     raw_parts = name.split("/")
@@ -49,7 +54,7 @@ def safe_member_name(member: tarfile.TarInfo) -> str | None:
 def validate_members(archive_path: Path, members: list[tarfile.TarInfo], max_total_bytes: int = DEFAULT_MAX_TOTAL_BYTES) -> None:
     member_types: dict[str, str] = {}
     file_paths: set[str] = set()
-    dir_paths: set[str] = set()
+    implied_dir_paths: set[str] = set()
     declared_bytes = 0
     for member in members:
         safe_name = safe_member_name(member)
@@ -69,21 +74,26 @@ def validate_members(archive_path: Path, members: list[tarfile.TarInfo], max_tot
 
         if safe_name == ".":
             continue
+
+        parts = safe_name.split("/")
+        ancestors = ["/".join(parts[:depth]) for depth in range(1, len(parts))]
+        for ancestor in ancestors:
+            if ancestor in file_paths:
+                fail(f"{archive_path}: file parent collides with file {member.name!r}")
+
         if member_type == "file":
+            if safe_name in implied_dir_paths:
+                fail(f"{archive_path}: file collides with directory {member.name!r}")
             declared_bytes += member.size
             if declared_bytes > max_total_bytes:
                 fail(f"{archive_path}: archive exceeds maximum extracted size ({max_total_bytes} bytes)")
             file_paths.add(safe_name)
+            implied_dir_paths.update(ancestors)
         else:
-            dir_paths.add(safe_name)
-
-    # Reject file-vs-directory ancestor collisions before writing anything to disk.
-    for path_str in file_paths | dir_paths:
-        parts = path_str.split("/")
-        for depth in range(1, len(parts)):
-            ancestor = "/".join(parts[:depth])
-            if ancestor in file_paths:
-                fail(f"{archive_path}: file parent collides with file {path_str!r}")
+            if safe_name in file_paths:
+                fail(f"{archive_path}: directory collides with file {member.name!r}")
+            implied_dir_paths.add(safe_name)
+            implied_dir_paths.update(ancestors)
 
 
 def ensure_within_root(archive_path: Path, extract_root: Path, target: Path, name: str) -> None:

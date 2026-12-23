@@ -53,9 +53,9 @@ class SafeExtractTarTest(unittest.TestCase):
             out = root / "out"
             out.mkdir()
             _make_tar(archive, [
-                ("dir", ".", b""),
-                ("dir", "bin/", b""),
-                ("file", "bin/tool", b"hello"),
+                ("dir", "./", b""),
+                ("dir", "./bin/", b""),
+                ("file", "./bin/tool", b"hello"),
             ])
             sat.extract_safe_tar_archive(archive, out)
             self.assertEqual((out / "bin" / "tool").read_bytes(), b"hello")
@@ -63,9 +63,12 @@ class SafeExtractTarTest(unittest.TestCase):
     def test_rejects_traversal_dot_smuggling_empty_segments_del_and_windows_paths(self):
         bad_names = [
             "../escape",
+            "./../escape",
             "a/../escape",
             "/etc/passwd",
-            "./sneaky",
+            "././sneaky",
+            ".//sneaky",
+            "./C:evil",
             "a/./b",
             "a//b",
             "a\\b",
@@ -83,6 +86,14 @@ class SafeExtractTarTest(unittest.TestCase):
                 _make_tar(archive, [("file", bad, b"x")])
                 with self.assertRaises(SystemExit, msg=f"expected {bad!r} to be rejected"):
                     sat.extract_safe_tar_archive(archive, out)
+
+            # Duplicate member via leading './' alias must be rejected.
+            dup = root / "dup-dot.tar.gz"
+            out_dup = root / "out-dup"
+            out_dup.mkdir()
+            _make_tar(dup, [("file", "bin/tool", b"a"), ("file", "./bin/tool", b"b")])
+            with self.assertRaises(SystemExit):
+                sat.extract_safe_tar_archive(dup, out_dup)
 
     def test_rejects_symlinks_hardlinks_fifos_and_preexisting_symlink_escapes(self):
         with tempfile.TemporaryDirectory() as td:

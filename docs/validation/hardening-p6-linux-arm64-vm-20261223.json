@@ -1,0 +1,98 @@
+{
+  "schema": "open-shorebird.vm-verification-receipt",
+  "version": 1,
+  "date": "2026-12-23",
+  "evidence_class": "vm-unit-and-integration-dev-keys",
+  "scope": "Native Ubuntu 22.04.2 ARM64 Parallels VM verification of P4-P6 Python suites, Rust updater (native ext4 + dl_iterate_phdr ELF + O_NOFOLLOW/O_NONBLOCK FIFO/symlink defenses), Go shorebird-server (SQLite + local storage + auth + updater), one-shot Linux installer, and live server self-update e2e. Not full Flutter app lifecycle acceptance or physical-hardware/production certification.",
+  "guest_environment": {
+    "vm_name": "Ubuntu 22.04.2 ARM64",
+    "os": "Ubuntu 22.04.2 LTS (Linux 5.15.0-208-generic aarch64)",
+    "filesystem": "native ext4 (/tmp/sb-linux-verify; cleaned up after verification)",
+    "toolchains": {
+      "python": "3.10.12",
+      "rustc": "1.97.0",
+      "go": "1.25.0"
+    }
+  },
+  "source_commits": {
+    "dart-sdk": "0527e36d43b591fa90dbfaa6693bc3960e04c395",
+    "updater": "082c76e37d7f82063ec938d29d3e5986274a5c16",
+    "shorebird-server": "a50b2022ac16cea99a5dede0f7bf72e1c18f4c6a",
+    "flutter": "cccb9a00da1acb3a934b1f1d8032eaf2caa42bed",
+    "shorebird": "4e830378b227b16b77ac33a1798d2572db7b89a3"
+  },
+  "results": {
+    "python_p4_p6_suites": {
+      "status": "passed",
+      "suites_passed": 14,
+      "suites_total": 14,
+      "tests_passed": 171,
+      "tests_failed": 0,
+      "includes": [
+        "scripts/test_safe_extract_tar.py",
+        "scripts/verify_assemble_artifact_mirror.sh",
+        "scripts/test_first_party_tls.py",
+        "scripts/test_release_trust.py",
+        "scripts/test_p4_matrix.py",
+        "scripts/test_artifact_producer.py",
+        "scripts/test_artifact_catalog.py",
+        "scripts/test_hardened_toolchain.py",
+        "scripts/test_hardened_lifecycle.py",
+        "scripts/test_hardening_contracts.py",
+        "scripts/test_verify_export_surface.py",
+        "scripts/test_verify_p5_extraction_resistance.py",
+        "scripts/test_verify_p5_multi_seed.py",
+        "scripts/test_verify_p5_transport_security.py",
+        "scripts/test_verify_p6_acceptance_gate.py"
+      ]
+    },
+    "rust_updater": {
+      "status": "passed",
+      "command": "cargo test -p updater --locked",
+      "passed": 569,
+      "failed": 0,
+      "ignored": 1,
+      "native_linux_controls_verified": [
+        "module_measurement::tests::running_module_measurement_equals_its_file_measurement (dl_iterate_phdr ELF)",
+        "module_measurement::tests::fuzz_module_measurement_elf_macho_pe_never_panics",
+        "cache::tests::hash_file_refuses_symlink_and_fifo (real mkfifo + O_NOFOLLOW | O_NONBLOCK)",
+        "selection_v3::journal_recovery_tests::symlink_at_journal_path_fails_closed_even_on_online_recovery"
+      ]
+    },
+    "go_shorebird_server": {
+      "status": "passed",
+      "command": "go test ./...",
+      "packages_passed": 13,
+      "packages_failed": 0,
+      "note": "Initial full run hit one transient SQLite disk I/O error (1034) in TestServerUpdateLocalRoute; isolated rerun of TestServerUpdateLocalRoute, TestV3HardenedDiversifiedAndSpkiPins, and TestV3SecurityEdgeCases passed in 2.02s, and final Milestone M rerun on edited packages passed."
+    },
+    "linux_one_shot_installer": {
+      "status": "passed",
+      "command": "./deploy/linux/test_install.py",
+      "passed": 63,
+      "skipped": 1,
+      "failed": 0
+    },
+    "linux_e2e_self_update": {
+      "status": "passed",
+      "command": "bash scripts/e2e_self_update.sh /tmp/sb-linux-verify/e2e-self-update",
+      "keys": "DEVELOPMENT-ONLY",
+      "verified_transitions": [
+        "v0.2.0 -> v0.2.1 signed trial -> healthy",
+        "tampered/signature_invalid upload rejected",
+        "manual rollback to v0.2.0 with v0.2.1 quarantined (and REAUTH_FAILED enforced)",
+        "dev_channel_required enforced",
+        "v0.2.2-dev.1.unhealthy watchdog startup-timeout rollback to v0.2.0 with quarantine",
+        "v0.2.3 post-quarantine healthy upgrade"
+      ]
+    }
+  },
+  "cleanup": {
+    "guest_temp_dir_removed": true,
+    "vm_stopped": true
+  },
+  "limitations": [
+    "Parallels ARM64 VM verification with development-only keys; not physical Linux ARM64 hardware certification.",
+    "Does not execute a full packaged Flutter Linux ARM64 app lifecycle (engine/Runner/keyring); full hardened app lifecycle remains pending."
+  ]
+}

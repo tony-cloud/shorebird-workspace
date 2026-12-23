@@ -4,7 +4,7 @@
 import argparse
 from hashlib import sha256
 import json
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import re
 import sys
 
@@ -296,7 +296,13 @@ def check_events(receipt, data):
             current = None
         elif kind == 'service-start' and row['step'] == 'go-service':
             # Transferred guest files retain the source work directory in both records.
-            require(str(Path(row['cwd']) / 'events.ndjson') == receipt['observations'],
+            cwd_raw = row['cwd']
+            expected_obs = (
+                str(PurePosixPath(cwd_raw) / 'events.ndjson')
+                if isinstance(cwd_raw, str) and '/' in cwd_raw and '\\' not in cwd_raw
+                else str(Path(cwd_raw) / 'events.ndjson')
+            )
+            require(expected_obs == receipt['observations'],
                     'different work directory')
         elif kind == 'go-health':
             require(row['database'] == database and row['status'] == 'ready'

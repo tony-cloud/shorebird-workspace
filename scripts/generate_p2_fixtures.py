@@ -72,6 +72,8 @@ def _zip(path: Path, entries: dict[str, tuple[int, bytes]]) -> None:
     with zipfile.ZipFile(path, 'w', compression=zipfile.ZIP_STORED) as archive:
         for name, (mode, data) in sorted(entries.items()):
             info = zipfile.ZipInfo(name)
+            # Preserve literal backslashes on Windows so unsafe-path tests write the exact entry name.
+            info.filename = name
             info.create_system = 3
             info.external_attr = mode << 16
             archive.writestr(info, data)

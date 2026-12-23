@@ -493,7 +493,7 @@ class MemberIndexTest(unittest.TestCase):
         link = stat.S_IFLNK | 0o777
         cases = (
             ({'../outside': regular}, 'unsafe member'), ({'/outside': regular}, 'unsafe member'),
-            ({'C:/outside': regular}, 'unsafe member'), ({'windows\\abs': regular}, 'unsafe member'),
+            ({'C:/outside': regular}, 'unsafe member'), ({'windows\\abs': regular}, 'unsafe member|ambiguous or encrypted'),
             ({'COM1.txt': regular}, 'unsafe member'), ({'dot.': regular}, 'unsafe member'),
             ({'A/a': regular, 'a/b': regular}, 'host-colliding'),
             ({'é/file': regular, 'e\u0301/file': regular}, 'portable ASCII'),
