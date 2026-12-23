@@ -57,6 +57,15 @@ REQUIRED_P5_TRANSPORT_CHECKS: tuple[str, ...] = (
     'dart_https_untrusted_ca_rejected',
 )
 
+REQUIRED_P5_SPKI_CHECKS: tuple[str, ...] = (
+    'spki_pin_valid_current_and_backup',
+    'spki_pin_zero_downtime_rotation_overlap',
+    'spki_pin_broken_rotation_rejected',
+    'spki_pin_missing_active_cert_rejected',
+)
+
+MIN_MULTISEED_COUNT = 16
+
 
 def evaluate_acceptance(
     *,
@@ -64,6 +73,7 @@ def evaluate_acceptance(
     p5_benchmark: dict | None = None,
     p5_transport: dict | None = None,
     p5_extraction: dict | None = None,
+    p5_multiseed: dict | None = None,
     lifecycles: list[tuple[str, dict, bool, bool]] | None = None,
     surfaces: list[tuple[str, dict]] | None = None,
     p4_matrix: dict | None = None,
@@ -128,8 +138,15 @@ def evaluate_acceptance(
         else:
             checks = set(p5_transport.get('dart_https_checks') or ())
             missing_checks = [c for c in REQUIRED_P5_TRANSPORT_CHECKS if c not in checks]
-            if missing_checks:
-                errors.append(f'P5 transport evidence missing checks: {missing_checks}')
+            spki_missing: list[str] = []
+            if 'spki_pin_checks' in p5_transport:
+                spki_seen = set(p5_transport.get('spki_pin_checks') or ())
+                spki_missing = [c for c in REQUIRED_P5_SPKI_CHECKS if c not in spki_seen]
+            if missing_checks or spki_missing:
+                if missing_checks:
+                    errors.append(f'P5 transport evidence missing checks: {missing_checks}')
+                if spki_missing:
+                    errors.append(f'P5 transport evidence missing SPKI checks: {spki_missing}')
                 p5_transport_status = 'incomplete'
             else:
                 p5_transport_status = 'passed'
@@ -144,6 +161,40 @@ def evaluate_acceptance(
             p5_extraction_status = 'failed'
         else:
             p5_extraction_status = 'passed'
+
+    p5_multiseed_status = 'missing'
+    if p5_multiseed is not None:
+        if p5_multiseed.get('schema') != 'open-shorebird.p5-multiseed-verification':
+            errors.append(f"unexpected P5 multi-seed schema: {p5_multiseed.get('schema')!r}")
+            p5_multiseed_status = 'invalid'
+        else:
+            profiles = p5_multiseed.get('profiles') or {}
+            compiler = p5_multiseed.get('compiler')
+            seed_count = int(profiles.get('seed_count', 0))
+            unique_profiles = int(profiles.get('unique_profile_ids', 0))
+            profiles_ok = (
+                profiles.get('all_production_valid') is True
+                and seed_count >= MIN_MULTISEED_COUNT
+                and unique_profiles == seed_count
+            )
+            compiler_ok = True
+            if isinstance(compiler, dict):
+                compiler_ok = (
+                    compiler.get('same_seed_byte_identical') is True
+                    and int(compiler.get('seeds_compiled', 0)) == seed_count
+                    and int(compiler.get('unique_component_hashes', 0)) == seed_count
+                    and int(compiler.get('unique_body_hashes', 0)) == seed_count
+                    and compiler.get('cross_profile_patch_base_refused') is True
+                    and compiler.get('canonical_patch_base_in_profiled_refused') is True
+                )
+            if p5_multiseed.get('accepted') is not True or not profiles_ok or not compiler_ok:
+                errors.append(
+                    f"P5 multi-seed gate failed: seed_count={seed_count}, unique_profile_ids={unique_profiles}, "
+                    f"failures={p5_multiseed.get('failures')}"
+                )
+                p5_multiseed_status = 'failed'
+            else:
+                p5_multiseed_status = 'passed_compiler' if isinstance(compiler, dict) else 'passed_profiles'
 
     p4_status = 'missing'
     if p4_matrix is not None:
@@ -238,6 +289,7 @@ def evaluate_acceptance(
         'p5_benchmark_status': p5_benchmark_status,
         'p5_transport_status': p5_transport_status,
         'p5_extraction_status': p5_extraction_status,
+        'p5_multiseed_status': p5_multiseed_status,
         'production_ready_targets': sorted(production_ready_targets),
         'unadvertised_targets': sorted(unadvertised_targets),
         'targets': targets,
@@ -257,6 +309,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument('--p5-benchmark', type=Path)
     parser.add_argument('--p5-transport', type=Path)
     parser.add_argument('--p5-extraction', type=Path)
+    parser.add_argument('--p5-multiseed', type=Path)
     parser.add_argument('--p4-matrix', type=Path)
     parser.add_argument('--surface', action='append', default=[], help='TARGET=SURFACE_VERDICT_JSON')
     parser.add_argument('--lifecycle', action='append', default=[], help='TARGET=LIFECYCLE_JSON (emulator/VM/dev-keys)')
@@ -271,6 +324,7 @@ def main(argv: list[str] | None = None) -> int:
     p5_bench = json.loads(args.p5_benchmark.read_text(encoding='utf-8')) if args.p5_benchmark else None
     p5_trans = json.loads(args.p5_transport.read_text(encoding='utf-8')) if args.p5_transport else None
     p5_ext = json.loads(args.p5_extraction.read_text(encoding='utf-8')) if args.p5_extraction else None
+    p5_multi = json.loads(args.p5_multiseed.read_text(encoding='utf-8')) if args.p5_multiseed else None
     p4 = json.loads(args.p4_matrix.read_text(encoding='utf-8')) if args.p4_matrix else None
     surfaces = [(t, json.loads(p.read_text(encoding='utf-8'))) for t, p in (_parse_spec(s) for s in args.surface)]
     lifecycles = []
@@ -287,6 +341,7 @@ def main(argv: list[str] | None = None) -> int:
         p5_benchmark=p5_bench,
         p5_transport=p5_trans,
         p5_extraction=p5_ext,
+        p5_multiseed=p5_multi,
         lifecycles=lifecycles,
         surfaces=surfaces,
         p4_matrix=p4,

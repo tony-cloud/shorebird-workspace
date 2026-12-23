@@ -176,6 +176,51 @@ class AcceptanceGateTest(unittest.TestCase):
         self.assertFalse(bad['valid'])
         self.assertEqual(bad['p4_matrix_status'], 'incomplete')
 
+    def test_validates_p5_multiseed_and_spki_transport_checks(self) -> None:
+        multi_ok = {
+            'schema': 'open-shorebird.p5-multiseed-verification',
+            'version': 1,
+            'accepted': True,
+            'mode': 'profiles-and-compiler',
+            'profiles': {
+                'all_production_valid': True,
+                'seed_count': 16,
+                'unique_profile_ids': 16,
+                'failures': [],
+            },
+            'compiler': {
+                'seeds_compiled': 16,
+                'same_seed_byte_identical': True,
+                'unique_component_hashes': 16,
+                'unique_body_hashes': 16,
+                'cross_profile_patch_base_refused': True,
+                'canonical_patch_base_in_profiled_refused': True,
+                'failures': [],
+            },
+            'failures': [],
+        }
+        trans_v2 = {
+            'schema': 'open-shorebird.p5-transport-evidence',
+            'version': 2,
+            'dart_https_checks': list(gate.REQUIRED_P5_TRANSPORT_CHECKS),
+            'spki_pin_checks': list(gate.REQUIRED_P5_SPKI_CHECKS),
+        }
+        report = gate.evaluate_acceptance(p5_multiseed=multi_ok, p5_transport=trans_v2)
+        self.assertTrue(report['valid'], report['errors'])
+        self.assertEqual(report['p5_multiseed_status'], 'passed_compiler')
+        self.assertEqual(report['p5_transport_status'], 'passed')
+
+        multi_too_few = {
+            **multi_ok,
+            'profiles': {**multi_ok['profiles'], 'seed_count': 8, 'unique_profile_ids': 8},
+            'compiler': {**multi_ok['compiler'], 'seeds_compiled': 8, 'unique_component_hashes': 8, 'unique_body_hashes': 8},
+        }
+        trans_missing_spki = {**trans_v2, 'spki_pin_checks': ['spki_pin_valid_current_and_backup']}
+        bad = gate.evaluate_acceptance(p5_multiseed=multi_too_few, p5_transport=trans_missing_spki)
+        self.assertFalse(bad['valid'])
+        self.assertEqual(bad['p5_multiseed_status'], 'failed')
+        self.assertEqual(bad['p5_transport_status'], 'incomplete')
+
 
 if __name__ == '__main__':
     unittest.main()

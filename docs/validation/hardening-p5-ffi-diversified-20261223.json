@@ -1,0 +1,26 @@
+{
+  "schema": "open-shorebird.p5-ffi-diversified-host-receipt",
+  "version": 1,
+  "recorded_at_utc": "2026-12-23T03:08:53Z",
+  "host": "darwin-arm64",
+  "evidence_class": "host-runtime-development-profile",
+  "profile": {
+    "path": "scripts/testdata/diversification/profile.DEVELOPMENT-ONLY.json",
+    "id": "sha256:832856d0bed27833434e3f26b65d03cedc313f9850c2577ca7565c4dc644f46d",
+    "development_only": true
+  },
+  "command": "python3 scripts/verify_encrypted_aot_runtime.py --build-dir dart-sdk/xcodebuild/DiversifiedReleaseARM64 --tooling-dart dart-sdk/xcodebuild/ReleaseARM64/dart --full-replacement-ffi --bytecode-profile scripts/testdata/diversification/profile.DEVELOPMENT-ONLY.json",
+  "exit_code": 0,
+  "result": "passed",
+  "verified_controls": [
+    "DBP3 diversified base and update full-replacement FFI bytecode compiled with matching profile",
+    "Encrypted open-aot-vmcode-encrypted-v1 envelopes bound to bytecode_profile_id",
+    "Mismatched/unbound bytecode_profile_id envelope rejected before key callback",
+    "Negative admission mutations rejected with fresh-B recovery and unchanged released native binary",
+    "Full FFI callbacks, cache isolation, and cleanup markers passed across fresh isolate groups in PRODUCT no-JIT runtime"
+  ],
+  "scope_limits": [
+    "Host ARM64 PRODUCT fixture only; physical iOS device acceptance, CLI archive comparison, and server signature gates remain separate.",
+    "Uses DEVELOPMENT-ONLY diversification profile; production lineages require private seeds."
+  ]
+}

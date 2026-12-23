@@ -341,6 +341,58 @@ def start_https(cert_pem: Path, key_pem: Path, tampered_bytes: bytes, http_port:
     return server
 
 
+def verify_spki_pin_lifecycle(valid_pem: Path, backup_pem: Path, third_pem: Path) -> list[str]:
+    """Verify P5 SPKI pin computation, active cert coverage, and zero-downtime rotation."""
+    scripts_dir = str(Path(__file__).resolve().parent)
+    if scripts_dir not in sys.path:
+        sys.path.insert(0, scripts_dir)
+    import first_party_tls  # noqa: E402
+
+    pin_current = first_party_tls.spki_pins_from_path(valid_pem)[0]
+    pin_backup = first_party_tls.spki_pins_from_path(backup_pem)[0]
+    pin_next = first_party_tls.spki_pins_from_path(third_pem)[0]
+    if len({pin_current, pin_backup, pin_next}) != 3:
+        raise RuntimeError('ephemeral test certificates did not yield 3 distinct SPKI pins')
+
+    passed: list[str] = []
+
+    # 1. Active current + backup pin set covers valid_pem.
+    active_pins = f'{pin_current},{pin_backup}'
+    res1 = first_party_tls.check_spki_pin_rotation(active_pins, cert_paths=[valid_pem])
+    if not res1.get('valid') or res1.get('pin_count') != 2:
+        raise RuntimeError(f'valid current+backup SPKI pin check failed: {res1}')
+    passed.append('spki_pin_valid_current_and_backup')
+
+    # 2. Zero-downtime rotation: backup promoted + new backup added preserves overlap.
+    rotated_pins = f'{pin_backup},{pin_next}'
+    res2 = first_party_tls.check_spki_pin_rotation(
+        rotated_pins, previous_pins_raw=active_pins, cert_paths=[backup_pem],
+    )
+    if not res2.get('valid') or res2.get('rotation_overlap') != [pin_backup]:
+        raise RuntimeError(f'zero-downtime SPKI pin rotation check failed: {res2}')
+    passed.append('spki_pin_zero_downtime_rotation_overlap')
+
+    # 3. Broken rotation with zero overlap MUST be rejected.
+    try:
+        first_party_tls.check_spki_pin_rotation(
+            f'{pin_current},{pin_next}', previous_pins_raw=f'{pin_backup},sha256/{"A" * 43}=',
+        )
+    except first_party_tls.TLSConfigurationError:
+        passed.append('spki_pin_broken_rotation_rejected')
+    else:
+        raise RuntimeError('broken zero-overlap SPKI rotation was unexpectedly accepted')
+
+    # 4. Active certificate not covered by configured pins MUST be rejected.
+    try:
+        first_party_tls.check_spki_pin_rotation(rotated_pins, cert_paths=[valid_pem])
+    except first_party_tls.TLSConfigurationError:
+        passed.append('spki_pin_missing_active_cert_rejected')
+    else:
+        raise RuntimeError('pin set missing active certificate was unexpectedly accepted')
+
+    return passed
+
+
 def inventory_transports(workspace: Path, dalimaster_root: Path | None) -> dict:
     inventory = {
         'core_components': [
@@ -408,6 +460,9 @@ def main():
         tampered_sha = hashlib.sha256(tampered_bytes).hexdigest()
 
         generate_test_pki(tmp)
+        spki_checks = verify_spki_pin_lifecycle(tmp / 'valid.pem', tmp / 'wrong.pem', tmp / 'untrusted.pem')
+        for check_name in spki_checks:
+            print(f'PASS: {check_name}')
 
         s_valid = start_https(tmp / 'valid.pem', tmp / 'valid.key', tampered_bytes, 18080)
         s_wrong = start_https(tmp / 'wrong.pem', tmp / 'wrong.key', tampered_bytes, 18080)
@@ -435,12 +490,13 @@ def main():
 
     report = {
         'schema': 'open-shorebird.p5-transport-evidence',
-        'version': 1,
+        'version': 2,
         'dart_https_checks': [
             line.removeprefix('PASS: ').strip()
             for line in res.stdout.splitlines()
             if line.startswith('PASS: ')
         ],
+        'spki_pin_checks': spki_checks,
         'inventory': inventory_transports(workspace, args.dalimaster if args.dalimaster.is_dir() else None),
     }
     if args.output:

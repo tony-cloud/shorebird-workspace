@@ -4,6 +4,7 @@
   "p5_benchmark_status": "passed_idle",
   "p5_extraction_status": "passed",
   "p5_gate_status": "passed_host_and_unit_gate",
+  "p5_multiseed_status": "passed_compiler",
   "p5_transport_status": "passed",
   "production_ready_targets": [],
   "schema": "open-shorebird.p6-acceptance-report",

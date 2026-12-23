@@ -51,5 +51,11 @@
     ]
   },
   "schema": "open-shorebird.p5-transport-evidence",
-  "version": 1
+  "spki_pin_checks": [
+    "spki_pin_valid_current_and_backup",
+    "spki_pin_zero_downtime_rotation_overlap",
+    "spki_pin_broken_rotation_rejected",
+    "spki_pin_missing_active_cert_rejected"
+  ],
+  "version": 2
 }

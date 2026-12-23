@@ -49,8 +49,45 @@ FORBIDDEN_EXPORT_PATTERNS: tuple[str, ...] = (
     'shorebird_disable_integrity',
 )
 
+# Private P3/P4 engine-linked admission & key-resolution bridges that MUST stay
+# hidden from the public dynamic export surface (mirrors
+# flutter/engine/src/flutter/shell/common/shorebird/check_installation_provider_exports.py).
+PRIVATE_ADMISSION_EXPORTS: frozenset[str] = frozenset({
+    'shorebird_admit_installed_yaml',
+    'shorebird_admission_open',
+    'shorebird_commit_load_source',
+    'shorebird_dynamic_operation_allowed',
+    'shorebird_has_installation_key_provider_v3',
+    'shorebird_init_selection_v3_with_host',
+    'shorebird_init_with_host',
+    'shorebird_open_admitted_linux_base',
+    'shorebird_open_linux_bundled_base',
+    'shorebird_record_configuration_refusal',
+    'shorebird_reject_staged_patch',
+    'shorebird_resolve_interpreter_key_v3',
+    'shorebird_validate_patch_source',
+})
 
-def evaluate_inventory(inventory: dict, *, platform: str | None = None) -> dict:
+PRIVATE_ADMISSION_PREFIXES: tuple[str, ...] = (
+    'shorebird_bind_',
+    'shorebird_last_admission_',
+)
+
+V3_PROVIDER_REQUIRED_EXPORTS: tuple[str, ...] = (
+    'shorebird_begin_installation_enrollment_v3',
+    'shorebird_complete_installation_enrollment_v3',
+    'shorebird_free_string',
+    'shorebird_init_selection_v3',
+    'shorebird_set_installation_key_provider_v3',
+)
+
+
+def evaluate_inventory(
+    inventory: dict,
+    *,
+    platform: str | None = None,
+    require_v3_provider_exports: bool = False,
+) -> dict:
     """Evaluate an `inventory_release_binaries.py` JSON dict against P6 budgets."""
     failures: list[str] = []
     if inventory.get('errors'):
@@ -102,13 +139,20 @@ def evaluate_inventory(inventory: dict, *, platform: str | None = None) -> dict:
         shorebird_syms = list(by_cat.get('shorebird') or [])
         if shorebird_syms:
             normalized = [s.lstrip('_') for s in shorebird_syms]
-            for req in budget.required_shorebird_substrings:
+            required = list(budget.required_shorebird_substrings)
+            if require_v3_provider_exports:
+                for sym in V3_PROVIDER_REQUIRED_EXPORTS:
+                    if sym not in required:
+                        required.append(sym)
+            for req in required:
                 if req not in normalized:
                     rec_failures.append(f'missing required Shorebird ABI export {req!r}')
             for sym in normalized:
                 for forbidden in FORBIDDEN_EXPORT_PATTERNS:
                     if forbidden in sym:
                         rec_failures.append(f'forbidden export {sym!r}')
+                if sym in PRIVATE_ADMISSION_EXPORTS or sym.startswith(PRIVATE_ADMISSION_PREFIXES):
+                    rec_failures.append(f'leaked private admission export {sym!r}')
 
         for f in rec_failures:
             failures.append(f'{name} ({rec_os}/{rec.get("arch", "?")}): {f}')
@@ -144,6 +188,8 @@ def main(argv: list[str] | None = None) -> int:
                         help='treat the single input as an existing inventory_release_binaries.py JSON')
     parser.add_argument('--platform', choices=tuple(sorted(PLATFORM_BUDGETS)),
                         help='override target platform budget')
+    parser.add_argument('--require-v3-provider-exports', action='store_true',
+                        help='also require P4 v3 installation key provider & enrollment public ABI symbols')
     parser.add_argument('--output', type=Path, help='optional output JSON verdict path')
     args = parser.parse_args(argv)
 
@@ -161,7 +207,11 @@ def main(argv: list[str] | None = None) -> int:
             )
             inventory = json.loads(inv_out.read_text(encoding='utf-8'))
 
-    verdict = evaluate_inventory(inventory, platform=args.platform)
+    verdict = evaluate_inventory(
+        inventory,
+        platform=args.platform,
+        require_v3_provider_exports=args.require_v3_provider_exports,
+    )
     rendered = json.dumps(verdict, indent=2, sort_keys=True) + '\n'
     if args.output:
         args.output.parent.mkdir(parents=True, exist_ok=True)

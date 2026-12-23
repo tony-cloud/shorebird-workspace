@@ -1448,13 +1448,19 @@ Implementation decisions recorded here (not in the plan):
 
 - **P5b.** Native layout subprofile and its measurement (§11.8); extraction
   and TLS-hook tool assessment on control versus diversified builds (plan §9
-  "Extraction resistance"); device performance against the ≤5% CPU / ≤10% RSS
-  budgets; the native ARM64 FFI full-replacement fixture
-  (`verify_encrypted_aot_runtime.py --full-replacement-ffi` refuses
-  `--bytecode-profile` until it is wired). The CI job
-  `custom-dart-sdk-diversified` (Linux x64) covers body, structural and full
-  replacement, plain and encrypted, and PRODUCT structural and full
-  replacement; macOS arm64 was checked locally (§11.9).
+  "Extraction resistance"); physical-device performance against the ≤5% CPU /
+  ≤10% RSS budgets (idle-host macOS arm64 interleaved 25-iteration A/B/B/A
+  receipts are recorded in `docs/validation/hardening-p5-benchmark-20261223.json`).
+  The native ARM64 PRODUCT FFI full-replacement fixture
+  (`verify_encrypted_aot_runtime.py --full-replacement-ffi --bytecode-profile`)
+  is now wired and verified on `DiversifiedReleaseARM64` (`DBP3` +
+  `bytecode_profile_id`). The CI job `custom-dart-sdk-diversified` (Linux x64)
+  covers body, structural and full replacement, plain and encrypted, and
+  PRODUCT structural and full replacement; macOS arm64 was checked locally
+  (§11.9), including 16-seed diversification verification
+  (`scripts/verify_p5_multi_seed.py`, `docs/validation/hardening-p5-multiseed-20261223.json`)
+  and cross-stack boundary fuzzing (`updater` `selection_v3::fuzz_tests`,
+  `shorebird-server` Go `Fuzz*`, `open_aot_patch_tools` `envelope_fuzz_test.dart`).
 - **P4b.** Server storage and enforcement of the release record, which
   now includes `diversification_profile_id`.
 - **P6.** `hardened_toolchain.py --profile hardened-diversified` produces the
@@ -1474,6 +1480,8 @@ Implementation decisions recorded here (not in the plan):
 | Reproduce or recover | `scripts/diversification_profile.py derive PRIVATE/diversification-seed.json` re-creates the profile byte for byte; a lost seed and profile mean a new native release with a new profile, never a guessed map |
 | Check | `scripts/diversification_profile.py verify PROFILE --production --expect-id ID` |
 | Extraction-resistance check | `scripts/verify_p5_extraction_resistance.py --profile PROFILE [--production] [--canonical-bytecode DBC3 --diversified-bytecode DBP3] [--scan DIR] [--export-surface VERDICT]` |
+| Multi-seed verification | `scripts/verify_p5_multi_seed.py --seeds 16 [--dart DART --platform-dill DILL]` (verifies 16 distinct production-valid profiles, pairwise Hamming distance, same-seed byte identity, unique `DBP3` hashes, and cross-profile/canonical `--patch-base` refusal) |
+| Transport & SPKI check | `scripts/verify_p5_transport_security.py --dart DART --packages PKG` (exercises independent `dart:io` HTTPS + tampered-envelope checks plus live `first_party_tls.py` SPKI pin & zero-downtime rotation checks) |
 | Interleaved benchmark | `scripts/benchmark_p5_diversification.py` (interleaved A/B/B/A cold-start/CPU/RSS benchmark with host-idle check against 5% CPU/startup and 10% RSS budgets) |
 
 ### 11.12 Operator SPKI pinning (P5 transport hardening)
@@ -1663,13 +1671,13 @@ lineage profile, it prints or writes:
 - `verify-surface`: checks packaged engine binaries against P6 export-surface
   budgets (`scripts/verify_export_surface.py`: `debug_info == false`,
   `boringssl == 0`, `dart_api == 0`, bounded `rust_internal`, required
-  Shorebird C ABI exports);
+  Shorebird C ABI exports, and zero leaked private P3/P4 admission exports);
 - `github-env`: the same values for a CI job.
 
 Cross-phase receipt aggregation is enforced by
 `scripts/verify_p6_acceptance_gate.py`, which validates P4 matrix, P5
-runtime/benchmark/transport/extraction receipts, P6 export-surface verdicts,
-and P6 lifecycle receipts (`--in-place-repair` + `--data-sentinel-file` ->
+runtime/benchmark/transport/extraction/multi-seed receipts, P6 export-surface
+verdicts, and P6 lifecycle receipts (`--in-place-repair` + `--data-sentinel-file` ->
 `data_preserved`), separating host/emulator/VM/dev-key tiers from physical-device
 production certification and marking unexercised targets as `unadvertised`.
 

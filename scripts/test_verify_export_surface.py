@@ -119,6 +119,36 @@ class ExportSurfaceTest(unittest.TestCase):
         self.assertFalse(empty['accepted'])
         self.assertIn('no runtime engine binaries', '\n'.join(empty['failures']))
 
+    def test_rejects_leaked_private_admission_exports_and_enforces_v3_provider_abi(self) -> None:
+        inv = _good_android_inventory()
+        inv['records'][0]['exports_by_category']['shorebird'].extend([
+            'shorebird_resolve_interpreter_key_v3',
+            'shorebird_has_installation_key_provider_v3',
+            'shorebird_bind_test_target',
+            'shorebird_last_admission_error',
+        ])
+        verdict = surface.evaluate_inventory(inv)
+        self.assertFalse(verdict['accepted'])
+        joined = '\n'.join(verdict['failures'])
+        self.assertIn('shorebird_resolve_interpreter_key_v3', joined)
+        self.assertIn('shorebird_has_installation_key_provider_v3', joined)
+        self.assertIn('shorebird_bind_test_target', joined)
+        self.assertIn('shorebird_last_admission_error', joined)
+
+        clean = _good_macos_inventory()
+        missing_v3 = surface.evaluate_inventory(clean, require_v3_provider_exports=True)
+        self.assertFalse(missing_v3['accepted'])
+        self.assertIn('shorebird_set_installation_key_provider_v3', '\n'.join(missing_v3['failures']))
+
+        clean['records'][0]['exports_by_category']['shorebird'].extend([
+            '_shorebird_begin_installation_enrollment_v3',
+            '_shorebird_complete_installation_enrollment_v3',
+            '_shorebird_free_string',
+            '_shorebird_set_installation_key_provider_v3',
+        ])
+        with_v3 = surface.evaluate_inventory(clean, require_v3_provider_exports=True)
+        self.assertTrue(with_v3['accepted'], with_v3['failures'])
+
     def test_cli_from_inventory(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             inp = Path(td) / 'inv.json'
