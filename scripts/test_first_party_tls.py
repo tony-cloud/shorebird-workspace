@@ -147,6 +147,61 @@ class FirstPartyTlsSpkiCliTest(unittest.TestCase):
             self.assertEqual(rc, 1)
             self.assertIn('development exceptions disabled', err)
 
+            # hardened-diversified with 8 distinct pins (upper bound) succeeds.
+            eight_pins = ','.join(
+                'sha256/' + __import__('base64').b64encode(bytes([i]) * 32).decode('ascii')
+                for i in range(1, 9)
+            )
+            good_div = Path(td) / 'good_div.yaml'
+            good_div.write_text(
+                'app_id: app\n'
+                'base_url: https://updates.example.com\n'
+                'security_profile: hardened-diversified\n'
+                'selection_protocol: 3\n'
+                'security_development_exceptions: false\n'
+                f'update_service_spki_pins: {eight_pins}\n',
+                encoding='utf-8',
+            )
+            rc, out, err = run_cli('check-yaml', str(good_div), '--at', '2030-01-01T00:00:00Z')
+            self.assertEqual(rc, 0, err)
+            self.assertEqual(json.loads(out)['spki_pin_count'], 8)
+
+            # Negative boundary matrix: 9 pins, non-canonical base64, quoted scalar, nested key,
+            # duplicate key, legacy profile, protocol 2, HTTP base_url.
+            nine_pins = eight_pins + ',sha256/' + __import__('base64').b64encode(bytes([9]) * 32).decode('ascii')
+            noncanon_pin = 'sha256/' + 'A' * 42 + 'B='  # non-zero unused padding bits
+            bad_cases = [
+                ('nine_pins', f'security_profile: hardened\nselection_protocol: 3\nsecurity_development_exceptions: false\nbase_url: https://updates.example.com\nupdate_service_spki_pins: {nine_pins}\n'),
+                ('noncanon_b64', f'security_profile: hardened\nselection_protocol: 3\nsecurity_development_exceptions: false\nbase_url: https://updates.example.com\nupdate_service_spki_pins: {noncanon_pin},{pin_b}\n'),
+                ('quoted', f'security_profile: hardened\nselection_protocol: 3\nsecurity_development_exceptions: false\nbase_url: https://updates.example.com\nupdate_service_spki_pins: "{pin_a},{pin_b}"\n'),
+                ('nested', f'security_profile: hardened\nselection_protocol: 3\nsecurity_development_exceptions: false\nbase_url: https://updates.example.com\nnested:\n  update_service_spki_pins: {pin_a},{pin_b}\n'),
+                ('duplicate', f'security_profile: hardened\nselection_protocol: 3\nsecurity_development_exceptions: false\nbase_url: https://updates.example.com\nupdate_service_spki_pins: {pin_a},{pin_b}\nupdate_service_spki_pins: {pin_a},{pin_b}\n'),
+                ('legacy', f'security_profile: legacy\nselection_protocol: 3\nsecurity_development_exceptions: false\nbase_url: https://updates.example.com\nupdate_service_spki_pins: {pin_a},{pin_b}\n'),
+                ('proto2', f'security_profile: hardened\nselection_protocol: 2\nsecurity_development_exceptions: false\nbase_url: https://updates.example.com\nupdate_service_spki_pins: {pin_a},{pin_b}\n'),
+                ('http', f'security_profile: hardened\nselection_protocol: 3\nsecurity_development_exceptions: false\nbase_url: http://updates.example.com\nupdate_service_spki_pins: {pin_a},{pin_b}\n'),
+            ]
+            for name, content in bad_cases:
+                p = Path(td) / f'{name}.yaml'
+                p.write_text('app_id: app\n' + content, encoding='utf-8')
+                rc, _, _ = run_cli('check-yaml', str(p), '--at', '2030-01-01T00:00:00Z')
+                self.assertEqual(rc, 1, f'expected {name} to fail closed')
+
+    def test_der_parser_rejects_non_minimal_lengths_and_truncations(self):
+        # Non-minimal long-form length 0x81 0x05 (value < 128)
+        with self.assertRaises(fpt.TLSConfigurationError):
+            fpt._der_read_tlv(b'\x30\x81\x05' + b'\x00' * 5, 0)
+        # Leading zero in multi-byte length 0x82 0x00 0x80
+        with self.assertRaises(fpt.TLSConfigurationError):
+            fpt._der_read_tlv(b'\x30\x82\x00\x80' + b'\x00' * 128, 0)
+        # Indefinite length 0x80
+        with self.assertRaises(fpt.TLSConfigurationError):
+            fpt._der_read_tlv(b'\x30\x80\x00\x00', 0)
+        # Truncated real DER certificate fails cleanly
+        real_der = (TLS_CERTS / 'dns-leaf.der').read_bytes()
+        for cut in (0, 1, 2, 10, len(real_der) // 2, len(real_der) - 1):
+            with self.assertRaises(fpt.TLSConfigurationError):
+                fpt._extract_spki_der_stdlib(real_der[:cut])
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -215,7 +215,11 @@ def _der_read_tlv(data: bytes, offset: int) -> tuple[int, int, int, int]:
         num_bytes = first & 0x7F
         if num_bytes == 0 or offset + num_bytes > len(data):
             raise TLSConfigurationError('invalid DER length encoding')
+        if data[offset] == 0:
+            raise TLSConfigurationError('non-minimal DER length encoding')
         length = int.from_bytes(data[offset:offset + num_bytes], 'big')
+        if length < 0x80:
+            raise TLSConfigurationError('non-minimal DER length encoding')
         offset += num_bytes
     end = offset + length
     if end > len(data):
@@ -341,7 +345,27 @@ def _parse_yaml_mapping(raw: bytes) -> dict:
     """Parse YAML mapping via PyYAML when available, or a strict flat-mapping fallback."""
     try:
         import yaml as pyyaml
-        decoded = pyyaml.safe_load(raw)
+
+        class _UniqueKeyLoader(pyyaml.SafeLoader):
+            pass
+
+        def _construct_mapping(loader, node, deep=False):
+            mapping = {}
+            for key_node, value_node in node.value:
+                key = loader.construct_object(key_node, deep=deep)
+                if key in mapping:
+                    raise TLSConfigurationError(f'duplicate YAML key {key!r}')
+                mapping[key] = loader.construct_object(value_node, deep=deep)
+            return mapping
+
+        _UniqueKeyLoader.add_constructor(
+            pyyaml.resolver.BaseResolver.DEFAULT_MAPPING_TAG,
+            _construct_mapping,
+        )
+        try:
+            decoded = pyyaml.load(raw, Loader=_UniqueKeyLoader)
+        except pyyaml.YAMLError as err:
+            raise TLSConfigurationError(f'malformed YAML: {err}') from None
         if not isinstance(decoded, dict):
             raise TLSConfigurationError('YAML root must be a mapping')
         return decoded
