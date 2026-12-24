@@ -960,10 +960,26 @@ def _win_ps_env(extra: dict[str, str] | None = None) -> dict[str, str]:
     return env
 
 
-def find_windows_signtool() -> Path:
+def _rmtree_safe(path: Path) -> None:
+    def _on_error(func, p, _exc_info):
+        try:
+            os.chmod(p, stat.S_IWRITE | stat.S_IREAD | stat.S_IEXEC)
+            func(p)
+        except OSError:
+            pass
+
+    if sys.version_info >= (3, 12):
+        shutil.rmtree(path, onexc=_on_error)
+    else:
+        shutil.rmtree(path, onerror=_on_error)
+
+
+def find_windows_signtool(arch: str | None = None) -> Path:
     kits = Path(r'C:\Program Files (x86)\Windows Kits\10\bin')
     if kits.is_dir():
-        for arch_dir in ('arm64', 'x64'):
+        is_arm64 = (arch == 'arm64') if arch is not None else (platform.machine().lower() in ('arm64', 'aarch64'))
+        order = ('arm64', 'x64') if is_arm64 else ('x64', 'arm64')
+        for arch_dir in order:
             matches = sorted(kits.glob(f'10.*/{arch_dir}/signtool.exe'), reverse=True)
             if matches:
                 return matches[0]
@@ -1123,7 +1139,7 @@ class DesktopP4Lifecycle:
         else:
             for tool in ('git', 'go'):
                 require(shutil.which(tool) is not None, f'Required Windows tool missing: {tool}')
-            find_windows_signtool()
+            find_windows_signtool(self.arch)
 
         engine_lib = out / ('libflutter_linux_gtk.so' if self.platform == 'linux' else 'flutter_windows.dll')
         gen_snap = next((out / d / f'gen_snapshot{exe}' for d in ('.', 'gen_snapshot', 'clang_x64', 'clang_arm64')
@@ -1244,7 +1260,7 @@ Write-Output ("SHA256=" + $digest)
         )
 
     def _sign_windows_bundle(self, bundle: Path) -> None:
-        signtool = find_windows_signtool()
+        signtool = find_windows_signtool(self.arch)
         require(self.win_cert_thumbprint is not None, 'Windows Authenticode certificate not provisioned')
         for rel in ('flutter_windows.dll', f'{PROJECT_NAME}.exe'):
             target = bundle / rel
@@ -1253,16 +1269,41 @@ Write-Output ("SHA256=" + $digest)
                 str(signtool), 'sign', '/fd', 'SHA256', '/sm', '/sha1', self.win_cert_thumbprint, str(target),
             ])
 
+    def _pick_linux_protected_parent(self) -> Path:
+        for candidate in (Path('/opt'), Path('/usr/local/share'), Path('/usr/local/lib')):
+            if not candidate.is_dir() or candidate.is_symlink():
+                continue
+            ok = True
+            cur = candidate
+            while True:
+                info = cur.lstat()
+                if (not stat.S_ISDIR(info.st_mode) or info.st_uid != 0
+                        or (info.st_mode & 0o022) != 0 or os.access(cur, os.W_OK)):
+                    ok = False
+                    break
+                if cur == cur.parent:
+                    break
+                cur = cur.parent
+            if ok:
+                return candidate
+        raise FixtureError('No root-owned 0755 Linux protected parent directory found (/opt, /usr/local/share, /usr/local/lib)')
+
     def _install_linux_protected_bundle(self, built_bundle: Path) -> Path:
         manifest_sha = extract_manifest_sha256((built_bundle / 'data/flutter_assets/shorebird.yaml').read_bytes())
-        install_root = Path(f'/opt/shorebird-p4-e2e-{uuid.uuid4().hex}')
+        parent = self._pick_linux_protected_parent()
+        install_root = parent / f'shorebird-p4-e2e-{uuid.uuid4().hex}'
         receipt_path = Path(f'/etc/shorebird/deployments.d/{manifest_sha}.json')
         receipt_tmp = self.work / f'receipt-{manifest_sha}.json'
         write_json(receipt_tmp, {'install_root': str(install_root), 'manifest_sha256': manifest_sha})
-        # Copy bundle into root-owned /opt tree and write root-owned deployment receipt.
+        # Copy bundle into root-owned protected tree and write root-owned 0755
+        # deployment receipt (force umask 0022 + explicit chmod 0755 on
+        # /etc/shorebird and deployments.d so group-write bits are never set).
         script = (
             'set -euo pipefail\n'
-            'mkdir -p /etc/shorebird/deployments.d\n'
+            'umask 0022\n'
+            'install -d -o root -g root -m 0755 /etc/shorebird /etc/shorebird/deployments.d\n'
+            'chown root:root /etc/shorebird /etc/shorebird/deployments.d\n'
+            'chmod 0755 /etc/shorebird /etc/shorebird/deployments.d\n'
             'rm -rf "$1"\n'
             'cp -a "$2" "$1"\n'
             'chown -R root:root "$1"\n'
@@ -1427,7 +1468,7 @@ Write-Output ("SHA256=" + $digest)
                 zf.extractall(win_unpack)
             win_dll = win_unpack / 'flutter_windows.dll'
             require(win_dll.is_file(), 'Missing flutter_windows.dll inside staged Windows engine zip')
-            signtool = find_windows_signtool()
+            signtool = find_windows_signtool(self.arch)
             require(self.win_cert_thumbprint is not None, 'Windows Authenticode certificate not provisioned')
             self.run_cmd('signtool-staged-flutter_windows.dll', [
                 str(signtool), 'sign', '/fd', 'SHA256', '/sm', '/sha1', self.win_cert_thumbprint, str(win_dll),
@@ -1846,6 +1887,33 @@ Write-Output ("SHA256=" + $digest)
             verify_binary(b, self.arch)
         self.bundle_hashes = tree_hashes(self.distribution)
 
+        # Pre-verify the final-host bundle directly with `flutter shorebird-verify-artifact`
+        # so any platform deployment-trust diagnostic is captured verbatim before
+        # `shorebird release-finalize` invokes the same check.
+        manifest_sha = extract_manifest_sha256(
+            (self.distribution / 'data/flutter_assets/shorebird.yaml').read_bytes()
+        )
+        flutter_bin = self.flutter_root / ('bin/flutter.bat' if self.platform == 'windows' else 'bin/flutter')
+        verify_env = {
+            **self.cli_env,
+            'SHOREBIRD_SECURITY_PROFILE': self.toolchain_security['security_profile'],
+            'SHOREBIRD_TOOLCHAIN_ID': self.toolchain_security['toolchain_id'],
+            'SHOREBIRD_RELEASE_ROOT': self.toolchain_security['release_root'],
+            'SHOREBIRD_RELEASE_MIN_DELEGATIONS_VERSION': str(
+                self.toolchain_security.get('min_delegations_version', 1)
+            ),
+            'SHOREBIRD_SECURITY_DEVELOPMENT_EXCEPTIONS': 'false',
+            'SHOREBIRD_SELECTION_PROTOCOL': '3',
+        }
+        self.run_cmd('verify-final-host', [
+            str(flutter_bin), '--no-version-check', 'shorebird-verify-artifact',
+            f'--artifact={self.distribution}',
+            f'--platform={self.platform}',
+            '--stage=final-host',
+            f'--target-arch={self.wire_arch}',
+            f'--record-manifest={manifest_sha}',
+        ], cwd=self.project, env=verify_env)
+
         req_dir = self.work / 'release-approval'
         req_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
         finalize_base = [
@@ -2191,9 +2259,9 @@ Write-Output ("SHA256=" + $digest)
                 if local_app_data:
                     updater_cache = Path(local_app_data) / 'shorebird_updater' / self.app_id
                     if updater_cache.exists():
-                        shutil.rmtree(updater_cache, ignore_errors=False)
+                        _rmtree_safe(updater_cache)
         if self.work_owned and self.work.exists():
-            shutil.rmtree(self.work, ignore_errors=False)
+            _rmtree_safe(self.work)
 
 
 def build_parser() -> argparse.ArgumentParser:
