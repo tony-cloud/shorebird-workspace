@@ -2178,6 +2178,7 @@ jobs:
       - name: Prepare disposable P4 trust for CI
         run: |
           set -euo pipefail
+          python3 -c 'import yaml, cryptography' 2>/dev/null || python3 -m pip install --quiet PyYAML cryptography || python3 -m pip install --quiet --break-system-packages PyYAML cryptography
           trust="$RUNNER_TEMP/shorebird-p4-trust-$(python3 -c 'import uuid; print(uuid.uuid4())')"
           python3 scripts/provision_release_keys.py init --private-dir "$trust" --production --root-keys 2 --threshold 2 --skip-github
           pin="$(python3 - "$trust" <<'PYPIN'
@@ -4045,6 +4046,7 @@ jobs:
       - name: Prepare disposable P4 trust for CI
         run: |
           set -euo pipefail
+          python3 -c 'import yaml, cryptography' 2>/dev/null || python3 -m pip install --quiet PyYAML cryptography
           trust="$(cygpath -m "$RUNNER_TEMP")/shorebird-p4-trust-$(python3 -c 'import uuid; print(uuid.uuid4())')"
           python3 scripts/provision_release_keys.py init --private-dir "$trust" --production --root-keys 2 --threshold 2 --skip-github
           pin="$(python3 - "$trust" <<'PYPIN'
@@ -4238,6 +4240,8 @@ jobs:
         timeout-minutes: 90
         run: |
           $ErrorActionPreference = 'Stop'
+          python3 -c "import yaml, cryptography" 2>$null
+          if ($LASTEXITCODE -ne 0) { python3 -m pip install --quiet PyYAML cryptography }
           $engine = Join-Path $env:GITHUB_WORKSPACE 'flutter/engine/src'
           $out = Join-Path $engine 'out/windows_release_x64'
           $work = (Split-Path $env:RUNNER_TEMP -Qualifier) + "\p4-" + [guid]::NewGuid().ToString('N').Substring(0, 6)
@@ -5209,6 +5213,7 @@ jobs:
       - name: Prepare disposable P4 trust for CI
         run: |
           set -euo pipefail
+          "$NATIVE_PYTHON" -c 'import yaml, cryptography' 2>/dev/null || "$NATIVE_PYTHON" -m pip install --quiet PyYAML cryptography || "$NATIVE_PYTHON" -m pip install --quiet --break-system-packages PyYAML cryptography
           trust="$RUNNER_TEMP/shorebird-p4-trust-$(python3 -c 'import uuid; print(uuid.uuid4())')"
           "$NATIVE_PYTHON" scripts/provision_release_keys.py init --private-dir "$trust" --production --root-keys 2 --threshold 2 --skip-github
           pin="$("$NATIVE_PYTHON" - "$trust" <<'PYPIN'
@@ -5653,6 +5658,7 @@ jobs:
       - name: Prepare disposable P4 trust for CI
         run: |
           set -euo pipefail
+          "$NATIVE_PYTHON" -c 'import yaml, cryptography' 2>/dev/null || "$NATIVE_PYTHON" -m pip install --quiet PyYAML cryptography
           trust="$(cygpath -m "$RUNNER_TEMP")/shorebird-p4-trust-$("$NATIVE_PYTHON" -c 'import uuid; print(uuid.uuid4())')"
           "$NATIVE_PYTHON" scripts/provision_release_keys.py init --private-dir "$trust" --production --root-keys 2 --threshold 2 --skip-github
           pin="$("$NATIVE_PYTHON" - "$trust" <<'PYPIN'
@@ -5859,6 +5865,8 @@ jobs:
         timeout-minutes: 90
         run: |
           $ErrorActionPreference = 'Stop'
+          & $env:NATIVE_PYTHON -c "import yaml, cryptography" 2>$null
+          if ($LASTEXITCODE -ne 0) { & $env:NATIVE_PYTHON -m pip install --quiet PyYAML cryptography }
           $engine = Join-Path $env:GITHUB_WORKSPACE 'flutter/engine/src'
           $out = Join-Path $engine 'out/windows_release_arm64'
           $work = (Split-Path $env:RUNNER_TEMP -Qualifier) + "\p4-" + [guid]::NewGuid().ToString('N').Substring(0, 6)
