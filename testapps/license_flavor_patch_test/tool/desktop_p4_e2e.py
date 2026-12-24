@@ -1300,8 +1300,10 @@ Write-Output ("SHA256=" + $digest)
             self._provision_windows_authenticode_cert()
 
         # Build isolated snapshots of shorebird & flutter + signed v4 artifact catalog.
+        # Hardened Shorebird CLI resolves its vended Flutter checkout directly at
+        # `<shorebirdRoot>/flutter` (shorebird_env.dart:flutterDirectoryForRevision).
         self.cli_root = self.work / 'cli'
-        self.flutter_root = self.work / 'flutter'
+        self.flutter_root = self.cli_root / 'flutter'
         self.pub_cache = self.work / 'pub-cache'
         self._snapshot_repo(ROOT / 'shorebird', self.cli_root)
         flutter_ref = self._snapshot_repo(ROOT / 'flutter', self.flutter_root)
@@ -1456,25 +1458,23 @@ Write-Output ("SHA256=" + $digest)
         self._remap_package_config(ROOT / 'flutter/packages/flutter_tools/.dart_tool/package_config.json',
                                    self.flutter_root / 'packages/flutter_tools/.dart_tool/package_config.json', mappings)
 
-        vended = self.cli_root / 'bin/cache/flutter' / flutter_ref
-        shutil.copytree(self.flutter_root, vended)
         if self.platform == 'windows':
-            bat = ('@echo off\r\n"%~dp0cache\\dart-sdk\\bin\\dart.exe" '
-                   '"--packages=%~dp0..\\packages\\flutter_tools\\.dart_tool\\package_config.json" '
-                   '"%~dp0..\\packages\\flutter_tools\\bin\\flutter_tools.dart" %*\r\n')
-            for base in (self.flutter_root, vended):
-                (base / 'bin/flutter.bat').write_text(bat, encoding='ascii')
+            bat_fl = ('@echo off\r\n"%~dp0cache\\dart-sdk\\bin\\dart.exe" '
+                      '"--packages=%~dp0..\\packages\\flutter_tools\\.dart_tool\\package_config.json" '
+                      '"%~dp0..\\packages\\flutter_tools\\bin\\flutter_tools.dart" %*\r\n')
+            bat_da = '@echo off\r\n"%~dp0cache\\dart-sdk\\bin\\dart.exe" %*\r\n'
+            (self.flutter_root / 'bin/flutter.bat').write_text(bat_fl, encoding='ascii')
+            (self.flutter_root / 'bin/dart.bat').write_text(bat_da, encoding='ascii')
         else:
             sh_fl = ('#!/bin/sh\nexec "$(dirname "$0")/cache/dart-sdk/bin/dart" '
                      '"--packages=$(dirname "$0")/../packages/flutter_tools/.dart_tool/package_config.json" '
                      '"$(dirname "$0")/../packages/flutter_tools/bin/flutter_tools.dart" "$@"\n')
             sh_da = '#!/bin/sh\nexec "$(dirname "$0")/cache/dart-sdk/bin/dart" "$@"\n'
-            for base in (self.flutter_root, vended):
-                for nm, body in (('flutter', sh_fl), ('dart', sh_da)):
-                    w = base / 'bin' / nm
-                    w.write_text(body, encoding='ascii')
-                    w.chmod(0o700)
-        (vended / '.shorebird_precache').write_text('desktop-p4-e2e: staged signed catalog\n', encoding='utf-8')
+            for nm, body in (('flutter', sh_fl), ('dart', sh_da)):
+                w = self.flutter_root / 'bin' / nm
+                w.write_text(body, encoding='ascii')
+                w.chmod(0o700)
+        (self.flutter_root / '.shorebird_precache').write_text('desktop-p4-e2e: staged signed catalog\n', encoding='utf-8')
 
         self.cli_bin = self.cli_root / f'bin/shorebird-p4{exe}'
         self.run_cmd('compile-cli', [
