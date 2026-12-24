@@ -4240,7 +4240,7 @@ jobs:
           $ErrorActionPreference = 'Stop'
           $engine = Join-Path $env:GITHUB_WORKSPACE 'flutter/engine/src'
           $out = Join-Path $engine 'out/windows_release_x64'
-          $work = Join-Path $env:RUNNER_TEMP ("shorebird-win-p4-e2e-" + [guid]::NewGuid())
+          $work = (Split-Path $env:RUNNER_TEMP -Qualifier) + "\p4-" + [guid]::NewGuid().ToString('N').Substring(0, 6)
           $results = Join-Path $env:GITHUB_WORKSPACE 'artifacts/windows-p4-desktop-e2e'
           python3 testapps/license_flavor_patch_test/tool/desktop_p4_e2e.py run --execute --platform windows --arch x64 --engine-src $engine --host-engine windows_release_x64 --target-engine windows_release_x64 --tooling-dart "$out/dart-sdk/bin/dart.exe" --patch-tool "$env:GITHUB_WORKSPACE/updater/target/release/patch.exe" --pub-cache $env:PUB_CACHE --trust-dir $env:P4_TRUST_DIR --toolchain-security $env:P4_TOOLCHAIN_SECURITY --work $work --results $results 2>&1 | Tee-Object "$results.log"
           if ($LASTEXITCODE) { throw 'Windows P4 Protocol 3 desktop lifecycle failed' }
@@ -5861,7 +5861,7 @@ jobs:
           $ErrorActionPreference = 'Stop'
           $engine = Join-Path $env:GITHUB_WORKSPACE 'flutter/engine/src'
           $out = Join-Path $engine 'out/windows_release_arm64'
-          $work = Join-Path $env:RUNNER_TEMP ("shorebird-win-p4-e2e-" + [guid]::NewGuid())
+          $work = (Split-Path $env:RUNNER_TEMP -Qualifier) + "\p4-" + [guid]::NewGuid().ToString('N').Substring(0, 6)
           $results = Join-Path $env:GITHUB_WORKSPACE 'artifacts/windows-p4-desktop-e2e'
           & $env:NATIVE_PYTHON testapps/license_flavor_patch_test/tool/desktop_p4_e2e.py run --execute --platform windows --arch arm64 --engine-src $engine --host-engine windows_release_arm64 --target-engine windows_release_arm64 --tooling-dart "$out/dart-sdk/bin/dart.exe" --patch-tool "$env:GITHUB_WORKSPACE/updater/target/release/patch.exe" --pub-cache $env:PUB_CACHE --trust-dir $env:P4_TRUST_DIR --toolchain-security $env:P4_TOOLCHAIN_SECURITY --work $work --results $results 2>&1 | Tee-Object "$results.log"
           if ($LASTEXITCODE) { throw 'Windows P4 Protocol 3 desktop lifecycle failed' }

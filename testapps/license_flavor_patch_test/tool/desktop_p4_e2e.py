@@ -1336,7 +1336,7 @@ Write-Output ("SHA256=" + $digest)
         # Build isolated snapshots of shorebird & flutter + signed v4 artifact catalog.
         # Hardened Shorebird CLI resolves its vended Flutter checkout directly at
         # `<shorebirdRoot>/flutter` (shorebird_env.dart:flutterDirectoryForRevision).
-        self.cli_root = self.work / 'cli'
+        self.cli_root = self.work / 'c'
         self.flutter_root = self.cli_root / 'flutter'
         self.pub_cache = self.work / 'pub-cache'
         self._snapshot_repo(ROOT / 'shorebird', self.cli_root)
@@ -1381,6 +1381,11 @@ Write-Output ("SHA256=" + $digest)
                 'icudtl.dat': out / 'icudtl.dat',
                 f'impellerc{exe}': out / f'impellerc{exe}',
             }
+            shader_lib = self.args.engine_src / 'flutter/impeller/compiler/shader_lib'
+            require(shader_lib.is_dir(), 'Missing impeller compiler shader_lib directory')
+            for shader_file in sorted(shader_lib.rglob('*')):
+                if shader_file.is_file():
+                    host_members['shader_lib/' + shader_file.relative_to(shader_lib).as_posix()] = shader_file
             zip_files({k: v for k, v in host_members.items() if v.is_file()}, host_artifacts_zip)
 
         font_subset_zip = out / f'zip_archives/{self.host}/font-subset.zip'
