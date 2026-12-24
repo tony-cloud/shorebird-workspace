@@ -67,6 +67,7 @@ if str(SCRIPTS) not in sys.path:
 
 import artifact_catalog as catalog  # noqa: E402
 import artifact_members as members  # noqa: E402
+import artifact_producer as producer  # noqa: E402
 from artifact_routes import (  # noqa: E402
     CATALOG_V4,
     ENGINE_PREFIX,
@@ -313,6 +314,16 @@ ALL_SDK_HOSTS = (
 )
 
 
+def desktop_official_companion_routes(target_os: str, arch: str) -> tuple[str, ...]:
+    host = target_host(target_os, arch)
+    if target_os == 'linux':
+        return (f'{ENGINE_PREFIX}{host}-debug/{host}-flutter-gtk.zip',)
+    return (
+        f'{ENGINE_PREFIX}{host}-debug/{host}-flutter.zip',
+        f'{ENGINE_PREFIX}{host}/flutter-cpp-client-wrapper.zip',
+    )
+
+
 def build_signed_desktop_catalog(
     *,
     mirror_root: Path,
@@ -325,6 +336,7 @@ def build_signed_desktop_catalog(
     catalog_seed: bytes,
     catalog_key_id: str,
     route_files: dict[str, tuple[Path, str, str]],
+    official_companions: list[dict] | tuple[dict, ...] = (),
 ) -> tuple[dict, bytes, dict, str]:
     """Assemble and sign an artifact-catalog.v4.json + .sig + sdk pins for a single desktop host.
 
@@ -382,6 +394,7 @@ def build_signed_desktop_catalog(
             'required': True,
             'members': member_pin,
         })
+    artifacts.extend(official_companions)
 
     doc = {
         'schema': 'open-shorebird.artifact-catalog',
@@ -1175,6 +1188,11 @@ class DesktopP4Lifecycle:
         """Create an ephemeral self-signed Authenticode cert in LocalMachine\\My + Root."""
         ps = r'''
 $ErrorActionPreference = 'Stop'
+Import-Module Microsoft.PowerShell.Security -ErrorAction Stop
+Import-Module PKI -ErrorAction Stop
+if (-not (Get-PSDrive -Name Cert -ErrorAction SilentlyContinue)) {
+  New-PSDrive -Name Cert -PSProvider Certificate -Root '\' | Out-Null
+}
 $cert = New-SelfSignedCertificate -Type CodeSigningCert -Subject "CN=Shorebird Desktop P4 CI Ephemeral" -CertStoreLocation "Cert:\LocalMachine\My" -NotAfter (Get-Date).AddHours(4)
 $cerPath = Join-Path $env:SB_CERT_WORK "ephemeral-code-sign.cer"
 Export-Certificate -Cert $cert -FilePath $cerPath | Out-Null
@@ -1203,6 +1221,9 @@ Write-Output ("SHA256=" + $digest)
         thumb = self.win_cert_thumbprint
         self.win_cert_thumbprint = None
         ps = (
+            'Import-Module Microsoft.PowerShell.Security -ErrorAction SilentlyContinue; '
+            'if (-not (Get-PSDrive -Name Cert -ErrorAction SilentlyContinue)) { '
+            'New-PSDrive -Name Cert -PSProvider Certificate -Root "\\" | Out-Null }; '
             f'Remove-Item -LiteralPath "Cert:\\LocalMachine\\My\\{thumb}" -Force -ErrorAction SilentlyContinue; '
             f'Remove-Item -LiteralPath "Cert:\\LocalMachine\\Root\\{thumb}" -Force -ErrorAction SilentlyContinue'
         )
@@ -1400,6 +1421,16 @@ Write-Output ("SHA256=" + $digest)
         cat_seed = catalog.load_private_seed(self.store.dir / cat_key_meta['file'])
         cat_pub = catalog.ed25519_public_key(cat_seed)
         self.mirror_root = self.work / 'staged-mirror'
+        companion_routes = desktop_official_companion_routes(self.platform, self.arch)
+        official_companions = producer._measure_official_companions(
+            self.work / 'official-companions',
+            {
+                'upstream_engine_revision': upstream_rev,
+                'toolchain_id': self.toolchain_security['toolchain_id'],
+            },
+            PUBLIC_FLUTTER_STORAGE,
+            routes=companion_routes,
+        )
         self.catalog_doc, cat_bytes, sig_doc, pins_text = build_signed_desktop_catalog(
             mirror_root=self.mirror_root,
             toolchain_security=self.toolchain_security,
@@ -1411,6 +1442,7 @@ Write-Output ("SHA256=" + $digest)
             catalog_seed=cat_seed,
             catalog_key_id=cat_key_meta['key_id'],
             route_files=route_files,
+            official_companions=official_companions,
         )
         trust_doc = build_artifact_trust_json(cat_key_meta['key_id'], cat_pub)
         sig_bytes = canonical_json(sig_doc)

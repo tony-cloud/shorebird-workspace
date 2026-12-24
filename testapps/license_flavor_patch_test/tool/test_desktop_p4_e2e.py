@@ -122,6 +122,30 @@ class DesktopP4PureTests(unittest.TestCase):
             'min_delegations_version': 1,
         }
         mirror = self.work / 'mirror'
+        companion_routes = e2e.desktop_official_companion_routes('linux', 'arm64')
+        self.assertEqual(
+            companion_routes,
+            (f'{e2e.ENGINE_PREFIX}linux-arm64-debug/linux-arm64-flutter-gtk.zip',),
+        )
+        self.assertEqual(
+            e2e.desktop_official_companion_routes('windows', 'x64'),
+            (
+                f'{e2e.ENGINE_PREFIX}windows-x64-debug/windows-x64-flutter.zip',
+                f'{e2e.ENGINE_PREFIX}windows-x64/flutter-cpp-client-wrapper.zip',
+            ),
+        )
+        official_companions = [{
+            'path': companion_routes[0],
+            'host': 'any',
+            'platform': e2e.catalog.route_platform(companion_routes[0]),
+            'sha256': 'd' * 64,
+            'size': 12345,
+            'members': None,
+            'required': True,
+            'origin': 'flutter-official',
+            'class': 'official-unchanged',
+            'revision': engine_rev,
+        }]
         doc, doc_bytes, sig_doc, pins_text = e2e.build_signed_desktop_catalog(
             mirror_root=mirror,
             toolchain_security=tc_sec,
@@ -139,6 +163,7 @@ class DesktopP4PureTests(unittest.TestCase):
                     gtk_zip, 'linux-arm64', 'linux-arm64',
                 ),
             },
+            official_companions=official_companions,
         )
         self.assertEqual(doc['contract_version'], 4)
         self.assertEqual(sig_doc['key_id'], cat_meta['key_id'])
