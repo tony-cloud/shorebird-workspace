@@ -950,6 +950,16 @@ def extract_p4_observation(output: str, nonce: str) -> dict | None:
     return None
 
 
+def _win_ps_env(extra: dict[str, str] | None = None) -> dict[str, str]:
+    """Return an env whose PSModulePath points strictly to Windows PowerShell 5.1."""
+    env = {k: v for k, v in os.environ.items() if k.lower() != 'psmodulepath'}
+    sysroot = os.environ.get('SystemRoot', r'C:\Windows')
+    env['PSModulePath'] = str(Path(sysroot) / 'System32' / 'WindowsPowerShell' / 'v1.0' / 'Modules')
+    if extra:
+        env.update(extra)
+    return env
+
+
 def find_windows_signtool() -> Path:
     kits = Path(r'C:\Program Files (x86)\Windows Kits\10\bin')
     if kits.is_dir():
@@ -1204,7 +1214,7 @@ try {
 Write-Output ("THUMBPRINT=" + $cert.Thumbprint)
 Write-Output ("SHA256=" + $digest)
 '''
-        env = {**os.environ, 'SB_CERT_WORK': str(self.work)}
+        env = _win_ps_env({'SB_CERT_WORK': str(self.work)})
         out = self.run_cmd('provision-win-authenticode', [
             'powershell.exe', '-NoLogo', '-NoProfile', '-NonInteractive', '-Command', ps,
         ], env=env, capture=True)
@@ -1229,6 +1239,7 @@ Write-Output ("SHA256=" + $digest)
         )
         subprocess.run(
             ['powershell.exe', '-NoLogo', '-NoProfile', '-NonInteractive', '-Command', ps],
+            env=_win_ps_env(),
             capture_output=True, timeout=30,
         )
 
@@ -1358,12 +1369,17 @@ Write-Output ("SHA256=" + $digest)
         host_artifacts_zip = out / 'zip_archives' / self.host / 'artifacts.zip'
         if not host_artifacts_zip.is_file():
             host_artifacts_zip = zips_dir / f'{self.host}-artifacts.zip'
+            # Official debug companion zips (`<host>-debug/<host>-flutter*.zip`)
+            # also unpack into `bin/cache/artifacts/engine/<host>/` and supply
+            # the upstream debug `gen_snapshot`. Omit `gen_snapshot` here so
+            # `shorebirdMergeMembers` has no conflicting bytes in the shared
+            # `<host>/` directory; our custom release `gen_snapshot` is staged
+            # in `<host>-release/` (the directory used by `--release` builds).
             host_members = {
                 'frontend_server_aot.dart.snapshot': out / 'dart-sdk/bin/snapshots/frontend_server_aot.dart.snapshot',
                 'const_finder.dart.snapshot': out / 'gen/const_finder.dart.snapshot',
                 'icudtl.dat': out / 'icudtl.dat',
                 f'impellerc{exe}': out / f'impellerc{exe}',
-                f'gen_snapshot{exe}': gen_snap,
             }
             zip_files({k: v for k, v in host_members.items() if v.is_file()}, host_artifacts_zip)
 
@@ -1558,6 +1574,11 @@ Write-Output ("SHA256=" + $digest)
         if self.platform == 'windows':
             cfg_dir = self.work / 'config'
             cfg_dir.mkdir(parents=True, exist_ok=True)
+            for key in tuple(env):
+                if key.lower() == 'psmodulepath':
+                    del env[key]
+            sysroot = os.environ.get('SystemRoot', r'C:\Windows')
+            env['PSModulePath'] = str(Path(sysroot) / 'System32' / 'WindowsPowerShell' / 'v1.0' / 'Modules')
             env['APPDATA'] = str(cfg_dir)
         else:
             env['HOME'] = str(self.work / 'cli-home')
