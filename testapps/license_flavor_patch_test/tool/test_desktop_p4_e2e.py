@@ -152,6 +152,13 @@ class DesktopP4PureTests(unittest.TestCase):
 
         # Serve over loopback StagedArtifactOrigin and verify path-traversal refusal + download + member TSV.
         tbase = e2e.toolchain_base(toolchain_id)
+        # On-disk catalog signature and write_json outputs must be strict canonical JSON (no trailing newline).
+        sig_file_bytes = (mirror / tbase / (e2e.CATALOG_V4 + '.sig')).read_bytes()
+        self.assertEqual(sig_file_bytes, e2e.canonical_json(sig_doc))
+        self.assertFalse(sig_file_bytes.endswith(b'\n'))
+        wj_probe = self.work / 'canonical-probe.json'
+        e2e.write_json(wj_probe, {'b': 1, 'a': 2})
+        self.assertEqual(wj_probe.read_bytes(), b'{"a":2,"b":1}')
         member_sha = parsed_cat['artifacts'][0]['members']['sha256']
         with e2e.staged_artifact_origin(mirror) as (origin, srv):
             with urllib.request.urlopen(f'{origin}/{tbase}/{e2e.CATALOG_V4}', timeout=5) as r:

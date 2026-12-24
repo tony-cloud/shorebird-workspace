@@ -161,7 +161,7 @@ def write_private(path: Path, data: bytes) -> None:
 
 
 def write_json(path: Path, doc: dict) -> None:
-    write_private(path, canonical_json(doc) + b'\n')
+    write_private(path, canonical_json(doc))
 
 
 def tree_hashes(root: Path) -> dict[str, str]:
@@ -415,7 +415,7 @@ def build_signed_desktop_catalog(
         'signature': b64(sig_bytes),
     }
     (mirror_root / tbase / CATALOG_V4).write_bytes(doc_bytes)
-    (mirror_root / tbase / (CATALOG_V4 + '.sig')).write_bytes(canonical_json(sig_doc) + b'\n')
+    (mirror_root / tbase / (CATALOG_V4 + '.sig')).write_bytes(canonical_json(sig_doc))
 
     pins_lines = [
         'schema open-shorebird.dart-sdk-lock',
@@ -1409,7 +1409,7 @@ Write-Output ("SHA256=" + $digest)
             route_files=route_files,
         )
         trust_doc = build_artifact_trust_json(cat_key_meta['key_id'], cat_pub)
-        sig_bytes = canonical_json(sig_doc) + b'\n'
+        sig_bytes = canonical_json(sig_doc)
         flutter_versions = {
             'frameworkVersion': '3.47.8',
             'flutterVersion': '3.47.8',

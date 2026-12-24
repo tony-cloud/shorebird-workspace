@@ -34,7 +34,7 @@
       "toolchain_id": null
     },
     "macos-arm64:hardened": {
-      "export_surface_passed": false,
+      "export_surface_passed": true,
       "in_place_repair_data_preserved": null,
       "lifecycle_passed": false,
       "notes": [],

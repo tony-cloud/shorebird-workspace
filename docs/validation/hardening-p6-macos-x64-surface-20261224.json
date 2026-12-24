@@ -1,0 +1,55 @@
+{
+  "accepted": true,
+  "binaries": [
+    {
+      "arch": "x64",
+      "basename": "FlutterMacOS",
+      "debug_info": false,
+      "export_count": 292,
+      "export_counts": {
+        "boringssl": 0,
+        "cxx_mangled": 12,
+        "dart_api": 0,
+        "flutter_embedder": 135,
+        "jni": 0,
+        "objc": 2,
+        "other": 105,
+        "rust_internal": 2,
+        "shorebird": 36,
+        "unwind": 0
+      },
+      "failures": [],
+      "os": "macos",
+      "passed": true,
+      "sha256": "f201365bc18fa7b40454dafdc53c7178f47fdbd75aa2156bcdd048126e512df4",
+      "size": 26442216
+    },
+    {
+      "arch": "x64",
+      "basename": "FlutterMacOS",
+      "debug_info": false,
+      "export_count": 292,
+      "export_counts": {
+        "boringssl": 0,
+        "cxx_mangled": 12,
+        "dart_api": 0,
+        "flutter_embedder": 135,
+        "jni": 0,
+        "objc": 2,
+        "other": 105,
+        "rust_internal": 2,
+        "shorebird": 36,
+        "unwind": 0
+      },
+      "failures": [],
+      "os": "macos",
+      "passed": true,
+      "sha256": "f201365bc18fa7b40454dafdc53c7178f47fdbd75aa2156bcdd048126e512df4",
+      "size": 26442216
+    }
+  ],
+  "failures": [],
+  "runtime_binary_count": 2,
+  "schema": "open-shorebird.export-surface-verdict",
+  "version": 1
+}
