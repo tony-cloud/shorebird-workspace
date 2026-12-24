@@ -1,0 +1,355 @@
+{
+  "accepted": true,
+  "failures": [],
+  "in_place_repair": true,
+  "launches": [
+    {
+      "app_outcome": null,
+      "code": null,
+      "data_sentinel_sha256": null,
+      "lines": [
+        "12-24 05:24:32.270  4526  4526 I flutter : updater::admission: [shorebird] Integrity check passed (180505 us)",
+        "12-24 05:24:32.278  4526  4526 I flutter : updater::admission: [shorebird] Integrity check passed (3473 us)",
+        "12-24 05:24:32.281  4526  4526 I flutter : updater::admission: [shorebird] Integrity check passed (2529 us)",
+        "12-24 05:24:32.283  4526  4526 I flutter : updater::admission: [shorebird] Integrity check passed (2297 us)"
+      ],
+      "micros": 2297,
+      "outcome": "passed",
+      "run": 1,
+      "variant": "baseline"
+    },
+    {
+      "app_outcome": null,
+      "code": null,
+      "data_sentinel_sha256": null,
+      "lines": [
+        "12-24 05:25:00.141  4834  4834 I flutter : updater::admission: [shorebird] Integrity check passed (63114 us)",
+        "12-24 05:25:00.161  4834  4834 I flutter : updater::admission: [shorebird] Integrity check passed (7935 us)",
+        "12-24 05:25:00.166  4834  4834 I flutter : updater::admission: [shorebird] Integrity check passed (5111 us)",
+        "12-24 05:25:00.173  4834  4834 I flutter : updater::admission: [shorebird] Integrity check passed (5726 us)"
+      ],
+      "micros": 5726,
+      "outcome": "passed",
+      "run": 2,
+      "variant": "baseline"
+    },
+    {
+      "app_outcome": null,
+      "code": null,
+      "data_sentinel_sha256": null,
+      "lines": [
+        "12-24 05:25:14.139  5392  5392 I flutter : updater::admission: [shorebird] Integrity check passed (21110 us)",
+        "12-24 05:25:14.143  5392  5392 I flutter : updater::admission: [shorebird] Integrity check passed (2108 us)",
+        "12-24 05:25:14.149  5392  5392 I flutter : updater::admission: [shorebird] Integrity check passed (5774 us)",
+        "12-24 05:25:14.155  5392  5392 I flutter : updater::admission: [shorebird] Integrity check passed (5287 us)"
+      ],
+      "micros": 5287,
+      "outcome": "passed",
+      "run": 3,
+      "variant": "baseline"
+    },
+    {
+      "app_outcome": null,
+      "code": null,
+      "data_sentinel_sha256": null,
+      "lines": [
+        "12-24 05:25:22.987  5818  5818 I flutter : updater::admission: [shorebird] Integrity check passed (29994 us)",
+        "12-24 05:25:22.993  5818  5818 I flutter : updater::admission: [shorebird] Integrity check passed (3604 us)",
+        "12-24 05:25:22.995  5818  5818 I flutter : updater::admission: [shorebird] Integrity check passed (2031 us)",
+        "12-24 05:25:22.998  5818  5818 I flutter : updater::admission: [shorebird] Integrity check passed (2304 us)"
+      ],
+      "micros": 2304,
+      "outcome": "passed",
+      "run": 4,
+      "variant": "baseline"
+    },
+    {
+      "app_outcome": null,
+      "code": null,
+      "data_sentinel_sha256": null,
+      "lines": [
+        "12-24 05:25:32.134  6020  6020 I flutter : updater::admission: [shorebird] Integrity check passed (28510 us)",
+        "12-24 05:25:32.139  6020  6020 I flutter : updater::admission: [shorebird] Integrity check passed (2254 us)",
+        "12-24 05:25:32.142  6020  6020 I flutter : updater::admission: [shorebird] Integrity check passed (2636 us)",
+        "12-24 05:25:32.144  6020  6020 I flutter : updater::admission: [shorebird] Integrity check passed (2646 us)"
+      ],
+      "micros": 2646,
+      "outcome": "passed",
+      "run": 5,
+      "variant": "baseline"
+    },
+    {
+      "app_outcome": null,
+      "code": "config_digest_mismatch",
+      "data_sentinel_sha256": null,
+      "lines": [
+        "12-24 05:25:46.822  6150  6150 E flutter : updater::admission: [shorebird] integrity check failed: config_digest_mismatch (1573 us)",
+        "12-24 05:25:46.823  6150  6150 E flutter : updater::admission: [shorebird] integrity check failed: config_digest_mismatch (0 us)"
+      ],
+      "micros": null,
+      "outcome": "refused",
+      "run": 1,
+      "variant": "tampered-config"
+    },
+    {
+      "app_outcome": null,
+      "code": "module_mismatch",
+      "data_sentinel_sha256": null,
+      "lines": [
+        "12-24 05:25:57.594  6245  6245 E flutter : updater::admission: [shorebird] integrity check failed: module_mismatch (33570 us)",
+        "12-24 05:25:57.596  6245  6245 E flutter : updater::admission: [shorebird] integrity check failed: module_mismatch (2 us)"
+      ],
+      "micros": null,
+      "outcome": "refused",
+      "run": 1,
+      "variant": "replaced-engine"
+    },
+    {
+      "app_outcome": null,
+      "code": null,
+      "data_sentinel_sha256": null,
+      "lines": [
+        "12-24 05:26:09.387  6363  6363 I flutter : updater::admission: [shorebird] Integrity check passed (19618 us)",
+        "12-24 05:26:09.390  6363  6363 I flutter : updater::admission: [shorebird] Integrity check passed (1942 us)",
+        "12-24 05:26:09.392  6363  6363 I flutter : updater::admission: [shorebird] Integrity check passed (1934 us)",
+        "12-24 05:26:09.394  6363  6363 I flutter : updater::admission: [shorebird] Integrity check passed (1966 us)"
+      ],
+      "micros": 1966,
+      "outcome": "passed",
+      "run": 1,
+      "variant": "reinstalled"
+    },
+    {
+      "app_outcome": null,
+      "code": null,
+      "data_sentinel_sha256": null,
+      "lines": [
+        "12-24 05:26:18.014  6458  6458 I flutter : updater::admission: [shorebird] Integrity check passed (17249 us)",
+        "12-24 05:26:18.018  6458  6458 I flutter : updater::admission: [shorebird] Integrity check passed (2226 us)",
+        "12-24 05:26:18.020  6458  6458 I flutter : updater::admission: [shorebird] Integrity check passed (1923 us)",
+        "12-24 05:26:18.022  6458  6458 I flutter : updater::admission: [shorebird] Integrity check passed (2046 us)"
+      ],
+      "micros": 2046,
+      "outcome": "passed",
+      "run": 2,
+      "variant": "reinstalled"
+    },
+    {
+      "app_outcome": null,
+      "code": null,
+      "data_sentinel_sha256": null,
+      "lines": [
+        "12-24 05:26:26.665  6525  6525 I flutter : updater::admission: [shorebird] Integrity check passed (19368 us)",
+        "12-24 05:26:26.669  6525  6525 I flutter : updater::admission: [shorebird] Integrity check passed (2244 us)",
+        "12-24 05:26:26.672  6525  6525 I flutter : updater::admission: [shorebird] Integrity check passed (2037 us)",
+        "12-24 05:26:26.674  6525  6525 I flutter : updater::admission: [shorebird] Integrity check passed (2070 us)"
+      ],
+      "micros": 2070,
+      "outcome": "passed",
+      "run": 3,
+      "variant": "reinstalled"
+    },
+    {
+      "app_outcome": null,
+      "code": null,
+      "data_sentinel_sha256": null,
+      "lines": [
+        "12-24 05:26:35.300  6614  6614 I flutter : updater::admission: [shorebird] Integrity check passed (21271 us)",
+        "12-24 05:26:35.303  6614  6614 I flutter : updater::admission: [shorebird] Integrity check passed (1924 us)",
+        "12-24 05:26:35.305  6614  6614 I flutter : updater::admission: [shorebird] Integrity check passed (1738 us)",
+        "12-24 05:26:35.306  6614  6614 I flutter : updater::admission: [shorebird] Integrity check passed (1775 us)"
+      ],
+      "micros": 1775,
+      "outcome": "passed",
+      "run": 4,
+      "variant": "reinstalled"
+    },
+    {
+      "app_outcome": null,
+      "code": null,
+      "data_sentinel_sha256": null,
+      "lines": [
+        "12-24 05:26:43.951  6687  6687 I flutter : updater::admission: [shorebird] Integrity check passed (18554 us)",
+        "12-24 05:26:43.955  6687  6687 I flutter : updater::admission: [shorebird] Integrity check passed (2053 us)",
+        "12-24 05:26:43.957  6687  6687 I flutter : updater::admission: [shorebird] Integrity check passed (2037 us)",
+        "12-24 05:26:43.959  6687  6687 I flutter : updater::admission: [shorebird] Integrity check passed (2120 us)"
+      ],
+      "micros": 2120,
+      "outcome": "passed",
+      "run": 5,
+      "variant": "reinstalled"
+    }
+  ],
+  "platform": "android",
+  "release": {
+    "manifest_contract_version": 2,
+    "modules": [
+      {
+        "arch": "aarch64",
+        "measurement": "sha256:b8fbf4458d2f5395e213eb13cf0b361de4ed613ce3facaf4166407cd3e3c9cb6",
+        "platform": "android"
+      }
+    ],
+    "security_development_exceptions": "false",
+    "security_profile": "hardened",
+    "toolchain_id": "sha256:337cd8445b848cba1c4a22712abcd21588cb5f7a27a516c06f3dea5c26d57178"
+  },
+  "schema": "open-shorebird.hardened-lifecycle-evidence",
+  "startup_cost": {
+    "max_us": 5726,
+    "min_us": 1775,
+    "p50_us": 2208,
+    "p95_us": 5726,
+    "samples_us": [
+      2297,
+      5726,
+      5287,
+      2304,
+      2646,
+      1966,
+      2046,
+      2070,
+      1775,
+      2120
+    ]
+  },
+  "subject": "app-release.apk (managed hardened android-arm64)",
+  "surface": {
+    "errors": [],
+    "format_version": 1,
+    "inputs": [
+      "lib/arm64-v8a/libflutter.so"
+    ],
+    "record_count": 1,
+    "records": [
+      {
+        "arch": "arm64",
+        "basename": "libflutter.so",
+        "container": [
+          "surface-extract/libflutter.so"
+        ],
+        "elf_debug_info": false,
+        "export_count": 87,
+        "export_counts": {
+          "boringssl": 0,
+          "cxx_mangled": 0,
+          "dart_api": 0,
+          "flutter_embedder": 65,
+          "jni": 1,
+          "objc": 0,
+          "other": 4,
+          "rust_internal": 0,
+          "shorebird": 17,
+          "unwind": 0
+        },
+        "export_list_sha256": "9144b4defb7006cc67e4b106cfd1be9c95cc0e057dbd534f703ba2603919ba91",
+        "exports_by_category": {
+          "jni": [
+            "JNI_OnLoad"
+          ],
+          "shorebird": [
+            "shorebird_begin_installation_enrollment_v3",
+            "shorebird_check_for_downloadable_update",
+            "shorebird_complete_installation_enrollment_v3",
+            "shorebird_current_boot_patch_number",
+            "shorebird_free_status_string",
+            "shorebird_free_string",
+            "shorebird_free_update_result",
+            "shorebird_init",
+            "shorebird_init_selection_v3",
+            "shorebird_installation_id",
+            "shorebird_next_boot_patch_number",
+            "shorebird_selection_status_json",
+            "shorebird_set_installation_key_provider_v3",
+            "shorebird_set_patch_decryption_key_provider",
+            "shorebird_set_patch_decryption_key_provider_v2",
+            "shorebird_update_with_result",
+            "shorebird_validate_next_boot_patch"
+          ]
+        },
+        "fat": false,
+        "format": "elf",
+        "official_substitution": "not-routed",
+        "origin": "custom-toolchain",
+        "os": "android",
+        "published_override": false,
+        "role": "runtime",
+        "route": null,
+        "sha256": "fd0f4dad4ccad2631fc7543e4b51cb86840c8443c1adb89acaea12ef79fc074f",
+        "size": 15384128,
+        "slice_size": 15384128
+      }
+    ],
+    "source": {},
+    "tool": "scripts/inventory_release_binaries.py",
+    "unique_binaries": [
+      {
+        "arch": "arm64",
+        "basename": "libflutter.so",
+        "debug_info": false,
+        "export_count": 87,
+        "export_counts": {
+          "boringssl": 0,
+          "cxx_mangled": 0,
+          "dart_api": 0,
+          "flutter_embedder": 65,
+          "jni": 1,
+          "objc": 0,
+          "other": 4,
+          "rust_internal": 0,
+          "shorebird": 17,
+          "unwind": 0
+        },
+        "format": "elf",
+        "occurrences": 1,
+        "official_substitution": [
+          "not-routed"
+        ],
+        "origin": "custom-toolchain",
+        "os": "android",
+        "role": "runtime",
+        "roles": [
+          "runtime"
+        ],
+        "routes": [],
+        "sha256": "fd0f4dad4ccad2631fc7543e4b51cb86840c8443c1adb89acaea12ef79fc074f",
+        "size": 15384128,
+        "slice_size": 15384128
+      }
+    ],
+    "unique_binary_count": 1
+  },
+  "surface_verdict": {
+    "accepted": true,
+    "binaries": [
+      {
+        "arch": "arm64",
+        "basename": "libflutter.so",
+        "debug_info": false,
+        "export_count": 87,
+        "export_counts": {
+          "boringssl": 0,
+          "cxx_mangled": 0,
+          "dart_api": 0,
+          "flutter_embedder": 65,
+          "jni": 1,
+          "objc": 0,
+          "other": 4,
+          "rust_internal": 0,
+          "shorebird": 17,
+          "unwind": 0
+        },
+        "failures": [],
+        "os": "android",
+        "passed": true,
+        "sha256": "fd0f4dad4ccad2631fc7543e4b51cb86840c8443c1adb89acaea12ef79fc074f",
+        "size": 15384128
+      }
+    ],
+    "failures": [],
+    "runtime_binary_count": 1,
+    "schema": "open-shorebird.export-surface-verdict",
+    "version": 1
+  },
+  "version": 1
+}

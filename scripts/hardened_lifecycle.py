@@ -573,8 +573,26 @@ def android_launcher(args, work: Path) -> Callable[[str, int], str]:
             installed['variant'] = variant
         subprocess.run(adb + ['shell', 'am', 'force-stop', args.package], check=True)
         subprocess.run(adb + ['logcat', '-c'], check=True)
-        subprocess.run(adb + ['shell', 'monkey', '-p', args.package, '-c', 'android.intent.category.LAUNCHER', '1'],
-                       check=True, capture_output=True)
+        resolved = subprocess.run(
+            adb + ['shell', 'cmd', 'package', 'resolve-activity', '--brief', args.package],
+            capture_output=True, text=True,
+        )
+        component = f'{args.package}/.MainActivity'
+        if resolved.returncode == 0:
+            for line in reversed(resolved.stdout.splitlines()):
+                cand = line.strip()
+                if '/' in cand and not cand.startswith('priority='):
+                    component = cand
+                    break
+        start_proc = subprocess.run(
+            adb + ['shell', 'am', 'start', '-W', '-n', component],
+            capture_output=True, text=True,
+        )
+        if start_proc.returncode != 0:
+            subprocess.run(
+                adb + ['shell', 'monkey', '-p', args.package, '-c', 'android.intent.category.LAUNCHER', '1'],
+                check=True, capture_output=True, text=True,
+            )
         time.sleep(args.seconds)
         log = subprocess.run(adb + ['logcat', '-d'], check=True, capture_output=True, text=True).stdout
         subprocess.run(adb + ['shell', 'am', 'force-stop', args.package], check=True)
@@ -729,8 +747,17 @@ def main(argv: list[str] | None = None) -> int:
         if args.measure_surface or args.enforce_surface:
             inv_script = Path(__file__).resolve().parent / 'inventory_release_binaries.py'
             inv_out = work / 'surface-inventory.json'
+            inv_target = surface_subject
+            if args.command == 'android' and surface_subject.is_file():
+                inv_target = work / 'surface-extract'
+                inv_target.mkdir(parents=True, exist_ok=True)
+                engine_member = f'lib/{args.abi}/libflutter.so'
+                with zipfile.ZipFile(surface_subject) as apk:
+                    if engine_member not in apk.namelist():
+                        raise LifecycleError(f'{surface_subject} has no {engine_member}')
+                    (inv_target / 'libflutter.so').write_bytes(apk.read(engine_member))
             subprocess.run(
-                [sys.executable, str(inv_script), '--output', str(inv_out), str(surface_subject)],
+                [sys.executable, str(inv_script), '--output', str(inv_out), str(inv_target)],
                 check=True, capture_output=True, text=True,
             )
             evidence.surface = json.loads(inv_out.read_text(encoding='utf-8'))

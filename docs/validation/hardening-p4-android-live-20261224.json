@@ -1,0 +1,124 @@
+{
+  "cells": [
+    {
+      "abi": "arm64-v8a",
+      "apk_bytes": 19026679,
+      "apk_sha256": "677ba905b9b7225f9709f085cb0897f7c3150172ee7ffc2365d9119b1e27ea13",
+      "cleanup": "complete",
+      "database": "sqlite",
+      "environment": "emulator",
+      "events_sha256": "c527e69d4d61601302e748d8e30cd1205cd3f0094141ad2e15bdf396f79b9ae0",
+      "live_gate": "open",
+      "platform": "android",
+      "receipt_sha256": "02b3ae650ae521a132268587dc9737380353de37b75089b6a8f3a3e723eb5f34",
+      "release_version": "1.0.0+1",
+      "runtime": "native-aot",
+      "runtime_profile": "native-aot",
+      "sqlite_module_version": "v1.33.1",
+      "stage_count": 17,
+      "stages_passed": [
+        "verified-build-dependencies",
+        "database-and-https-service",
+        "stock-release-and-finalize",
+        "clean-installed-signed-base",
+        "stock-patch-finalization-and-mapping",
+        "paid-assignment-before-enrollment",
+        "account-binding-and-provider-proof",
+        "invalid-selection-signer-and-protocol",
+        "paid-patch-reconstruction-and-perpetual-offline",
+        "entitlement-change-between-proof-and-redemption",
+        "higher-variant-then-authorized-lower-patch",
+        "stock-rollback-and-rollforward",
+        "bounded-offline-grant-and-expiry",
+        "revocation-without-selection",
+        "revocation-with-forged-selection",
+        "higher-generation-revocation-while-delivery-unavailable",
+        "tampered-signed-apk-admission-refusal-and-recovery"
+      ],
+      "status": "passed",
+      "target_id": "99c9584a63c4747333bfcf171e776d38ec98daf0a0eccf5655f00f5b46d6582e"
+    },
+    {
+      "abi": "arm64-v8a",
+      "apk_bytes": 19026679,
+      "apk_sha256": "e8d53d38cf50629aa668cc9690229278ae6276f9b03dfb08f16707955ba465a2",
+      "cleanup": "complete",
+      "database": "postgres",
+      "environment": "emulator",
+      "events_sha256": "1799833f066e0f2488a33a240b7221e53002b8f3c19f56b35a3acd77e7e6d14b",
+      "live_gate": "open",
+      "platform": "android",
+      "postgres_version": "15.14",
+      "receipt_sha256": "3f8a18921927b8527019f5fc77ab73f37587462a7e2205b03c9a532c8d16d7ac",
+      "release_version": "1.0.0+1",
+      "runtime": "native-aot",
+      "runtime_profile": "native-aot",
+      "stage_count": 17,
+      "stages_passed": [
+        "verified-build-dependencies",
+        "database-and-https-service",
+        "stock-release-and-finalize",
+        "clean-installed-signed-base",
+        "stock-patch-finalization-and-mapping",
+        "paid-assignment-before-enrollment",
+        "account-binding-and-provider-proof",
+        "invalid-selection-signer-and-protocol",
+        "paid-patch-reconstruction-and-perpetual-offline",
+        "entitlement-change-between-proof-and-redemption",
+        "higher-variant-then-authorized-lower-patch",
+        "stock-rollback-and-rollforward",
+        "bounded-offline-grant-and-expiry",
+        "revocation-without-selection",
+        "revocation-with-forged-selection",
+        "higher-generation-revocation-while-delivery-unavailable",
+        "tampered-signed-apk-admission-refusal-and-recovery"
+      ],
+      "status": "passed",
+      "target_id": "3c03533fd160fafc60af9cf2484afecafa0855da317a52eecd82df65875a67c9"
+    }
+  ],
+  "date": "2026-12-24",
+  "evidence_class": "emulator-or-vm-dev-keys",
+  "note": "Live Android 14 API 34 ARM64 emulator runs directly on external APFS storage (zero sparseimages/disk images, zero sudo) with disposable 2-of-2 production-shaped release root; macOS interpreter pairs remain separate.",
+  "p4_matrix_cell_verified": true,
+  "schema": "open-shorebird.p4-android-live-cells",
+  "toolchain": {
+    "catalog_sha256": "a3870a20fd5329c8986fe883e623917ab1b04c7abdc4ad13873bff963ad65879",
+    "cli_revision": "f7746f31adf3b8763bcb44a27b5fa59054f5c06d",
+    "dart_sdk_revision": "0527e36d43b591fa90dbfaa6693bc3960e04c395",
+    "diversification_profile_id": null,
+    "engine_revision": "44a553c3b3c7797c7f0f20961d46a8b17e06444c",
+    "flutter_revision": "aa685311d458c17a5dfff2a1767464d14d3f0d12",
+    "min_delegations_version": 1,
+    "security_profile": "hardened",
+    "toolchain_id": "sha256:337cd8445b848cba1c4a22712abcd21588cb5f7a27a516c06f3dea5c26d57178",
+    "upstream_engine_revision": "cf636b1dfb818dd6a3ff16e390e93b1a036969c8"
+  },
+  "version": 1,
+  "workspace_source": {
+    "dart-sdk": {
+      "dirty": false,
+      "head": "0527e36d43b591fa90dbfaa6693bc3960e04c395"
+    },
+    "flutter": {
+      "dirty": false,
+      "head": "aa685311d458c17a5dfff2a1767464d14d3f0d12"
+    },
+    "shorebird": {
+      "dirty": false,
+      "head": "f7746f31adf3b8763bcb44a27b5fa59054f5c06d"
+    },
+    "shorebird-server": {
+      "dirty": false,
+      "head": "a50b2022ac16cea99a5dede0f7bf72e1c18f4c6a"
+    },
+    "updater": {
+      "dirty": false,
+      "head": "6f5e0cf28b57897ccf70448fcc6de1ff64f7f61a"
+    },
+    "workspace": {
+      "dirty": false,
+      "head": "694f435fec24fcdce9ac9d5882f7eb4dbc2e6e55"
+    }
+  }
+}

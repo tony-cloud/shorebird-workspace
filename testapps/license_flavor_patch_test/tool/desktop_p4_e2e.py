@@ -51,7 +51,9 @@ import subprocess
 import sys
 import threading
 import time
+import traceback
 import urllib.parse
+import urllib.request
 import uuid
 import zipfile
 
@@ -1285,6 +1287,7 @@ Write-Output ("SHA256=" + $digest)
         self.release_trust_path = self.work / 'p4-release-trust.json'
         write_private(self.release_pin_path, self.release_pin_bytes)
         write_json(self.release_trust_path, self.store.bundle())
+        self.release_trust_bytes = self.release_trust_path.read_bytes()
         self.toolchain_security = json.loads(self.args.toolchain_security.read_text(encoding='utf-8'))
         require(self.toolchain_security.get('security_profile') == 'hardened'
                 and self.toolchain_security.get('development_exceptions') is False
@@ -2175,10 +2178,12 @@ def main(argv: list[str] | None = None) -> int:
         driver.manifest['binary_architectures'] = driver.preflight()
         driver.execute()
     except Exception as error:
+        tb = traceback.extract_tb(error.__traceback__)
+        loc = f' at {Path(tb[-1].filename).name}:{tb[-1].lineno}' if tb else ''
         driver.manifest['failure'] = {
             'type': type(error).__name__,
             'after_stage': driver.manifest['stages'][-1]['name'] if driver.manifest['stages'] else 'preflight',
-            'reason': str(error)[:240] if isinstance(error, FixtureError) else type(error).__name__,
+            'reason': str(error)[:240] if isinstance(error, FixtureError) else f'{type(error).__name__}{loc}',
         }
         print(f'[desktop-p4] FAILED: {driver.manifest["failure"]}', flush=True)
         if 'command_failure' in driver.manifest:

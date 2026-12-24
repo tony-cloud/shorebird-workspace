@@ -10,12 +10,12 @@
   "schema": "open-shorebird.p6-acceptance-report",
   "targets": {
     "android-arm64:hardened": {
-      "export_surface_passed": false,
+      "export_surface_passed": true,
       "in_place_repair_data_preserved": null,
-      "lifecycle_passed": false,
+      "lifecycle_passed": true,
       "notes": [],
-      "tier": "unadvertised",
-      "toolchain_id": null
+      "tier": "emulator-or-vm-dev-keys",
+      "toolchain_id": "sha256:337cd8445b848cba1c4a22712abcd21588cb5f7a27a516c06f3dea5c26d57178"
     },
     "ios-arm64:hardened": {
       "export_surface_passed": false,
@@ -61,7 +61,6 @@
     }
   },
   "unadvertised_targets": [
-    "android-arm64:hardened",
     "ios-arm64:hardened",
     "linux-x64:hardened",
     "macos-arm64:hardened",

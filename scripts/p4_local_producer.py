@@ -388,7 +388,7 @@ class LocalBuild(Build):
     def android(self):
         for arch, module in ANDROID_ARCHES.items():
             target = 'android-' + arch
-            output = self.configure_engine('android_' + arch, 'release', ('--android', f'--android-cpu={arch}'),
+            output = self.configure_engine('android_' + arch, 'release', ('--android', '--stripped', f'--android-cpu={arch}'),
                                            interpreter=False)
             ninja(self.engine, output, ANDROID + 'gen_snapshot', ANDROID + 'android_jar')
             relative = f'{target}-release/darwin-x64.zip'

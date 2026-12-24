@@ -2578,6 +2578,7 @@ jobs:
           ./flutter/tools/gn \
             --android \
             --runtime-mode=release \
+            --stripped \
             --android-cpu=${{ matrix.arch }} \
             --target-dir=android_release_${{ matrix.arch }} \
             --no-prebuilt-dart-sdk \

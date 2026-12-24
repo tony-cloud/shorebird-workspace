@@ -1,0 +1,32 @@
+{
+  "accepted": true,
+  "binaries": [
+    {
+      "arch": "arm64",
+      "basename": "libflutter.so",
+      "debug_info": false,
+      "export_count": 87,
+      "export_counts": {
+        "boringssl": 0,
+        "cxx_mangled": 0,
+        "dart_api": 0,
+        "flutter_embedder": 65,
+        "jni": 1,
+        "objc": 0,
+        "other": 4,
+        "rust_internal": 0,
+        "shorebird": 17,
+        "unwind": 0
+      },
+      "failures": [],
+      "os": "android",
+      "passed": true,
+      "sha256": "fd0f4dad4ccad2631fc7543e4b51cb86840c8443c1adb89acaea12ef79fc074f",
+      "size": 15384128
+    }
+  ],
+  "failures": [],
+  "runtime_binary_count": 1,
+  "schema": "open-shorebird.export-surface-verdict",
+  "version": 1
+}
