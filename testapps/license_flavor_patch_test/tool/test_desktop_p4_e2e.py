@@ -68,6 +68,21 @@ class DesktopP4PureTests(unittest.TestCase):
         )
         for p in tls.values():
             self.assertTrue(p.is_file() and p.stat().st_size > 100)
+        # Verify CRLF line-ending resilience (Windows git core.autocrlf) without weakening SHA-256 verification.
+        crlf_tls = self.work / 'crlf-corpus'
+        shutil.copytree(e2e.TLS, crlf_tls)
+        for rel in ('manifest.json', 'certificates/update-ca.pem', 'certificates/ip-leaf.pem',
+                    'certificates/ip-leaf-key.pem', 'certificates/provider-ca.pem'):
+            fp = crlf_tls / rel
+            fp.write_bytes(fp.read_bytes().replace(b'\n', b'\r\n'))
+        orig_tls = e2e.TLS
+        try:
+            e2e.TLS = crlf_tls
+            out = e2e.load_verified_tls_corpus(self.work / 'tls-from-crlf')
+            self.assertEqual(out['update-ca.pem'].read_bytes(), tls['update-ca.pem'].read_bytes())
+            self.assertEqual(out['update-ca.der'].read_bytes(), tls['update-ca.der'].read_bytes())
+        finally:
+            e2e.TLS = orig_tls
 
     def test_signed_desktop_catalog_and_staged_artifact_origin(self):
         # Generate a real disposable 2-of-2 trust store via provision_release_keys.py.

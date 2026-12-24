@@ -237,7 +237,7 @@ def verify_binary(path: Path, arch: str) -> dict:
 
 def load_verified_tls_corpus(dest: Path) -> dict[str, Path]:
     """Verify pinned first-party TLS corpus (2020-2050, SAN IP:127.0.0.1) into dest."""
-    manifest_bytes = (TLS / 'manifest.json').read_bytes()
+    manifest_bytes = (TLS / 'manifest.json').read_bytes().replace(b'\r\n', b'\n')
     require(sha256_bytes(manifest_bytes) == TLS_MANIFEST_SHA256,
             'First-party TLS corpus manifest digest mismatch')
     pins = json.loads(manifest_bytes.decode('utf-8'))['files_sha256']
@@ -247,6 +247,8 @@ def load_verified_tls_corpus(dest: Path) -> dict[str, Path]:
     for name in needed:
         rel = f'certificates/{name}'
         raw = (TLS / rel).read_bytes()
+        if name.endswith('.pem'):
+            raw = raw.replace(b'\r\n', b'\n')
         require(sha256_bytes(raw) == pins[rel], f'First-party TLS corpus file digest mismatch: {name}')
         target = dest / name
         write_private(target, raw)
@@ -1435,21 +1437,21 @@ Write-Output ("SHA256=" + $digest)
         # `bin/internal/` trust overlay into both isolated flutter & cli trees
         # (matching scripts/install_toolchain.py).
         shutil.copytree(out / 'dart-sdk', self.flutter_root / 'bin/cache/dart-sdk')
-        (self.flutter_root / 'bin/cache/engine.stamp').write_text(engine_rev + '\n', encoding='utf-8')
-        (self.flutter_root / 'bin/cache/engine.realm').write_text('\n', encoding='utf-8')
+        (self.flutter_root / 'bin/cache/engine.stamp').write_text(engine_rev + '\n', encoding='utf-8', newline='\n')
+        (self.flutter_root / 'bin/cache/engine.realm').write_text('\n', encoding='utf-8', newline='\n')
         (self.flutter_root / 'bin/cache/flutter.version.json').write_bytes(canonical_json(flutter_versions))
         (self.flutter_root / 'bin/cache/engine_stamp.json').write_bytes(canonical_json(engine_stamp_meta))
-        (self.flutter_root / 'version').write_text('3.47.8\n', encoding='utf-8')
+        (self.flutter_root / 'version').write_text('3.47.8\n', encoding='utf-8', newline='\n')
         for internal_dir in (self.flutter_root / 'bin/internal', self.cli_root / 'bin/internal'):
             internal_dir.mkdir(parents=True, exist_ok=True)
-            (internal_dir / 'engine.version').write_text(engine_rev + '\n', encoding='utf-8')
-            (internal_dir / 'shorebird_dart_sdk.pins').write_text(pins_text, encoding='utf-8')
+            (internal_dir / 'engine.version').write_text(engine_rev + '\n', encoding='utf-8', newline='\n')
+            (internal_dir / 'shorebird_dart_sdk.pins').write_text(pins_text, encoding='utf-8', newline='\n')
             write_json(internal_dir / 'shorebird_artifact_trust.json', trust_doc)
             write_json(internal_dir / 'toolchain_security.json', self.toolchain_security)
             (internal_dir / 'shorebird_release_trust.json').write_bytes(self.release_trust_bytes)
             (internal_dir / CATALOG_V4).write_bytes(cat_bytes)
             (internal_dir / f'{CATALOG_V4}.sig').write_bytes(sig_bytes)
-        (self.cli_root / 'bin/internal/flutter.version').write_text(flutter_ref + '\n', encoding='utf-8')
+        (self.cli_root / 'bin/internal/flutter.version').write_text(flutter_ref + '\n', encoding='utf-8', newline='\n')
 
         mappings = [(ROOT / 'shorebird', self.cli_root), (ROOT / 'flutter', self.flutter_root),
                     (self.args.pub_cache, self.pub_cache)]
@@ -1463,8 +1465,8 @@ Write-Output ("SHA256=" + $digest)
                       '"--packages=%~dp0..\\packages\\flutter_tools\\.dart_tool\\package_config.json" '
                       '"%~dp0..\\packages\\flutter_tools\\bin\\flutter_tools.dart" %*\r\n')
             bat_da = '@echo off\r\n"%~dp0cache\\dart-sdk\\bin\\dart.exe" %*\r\n'
-            (self.flutter_root / 'bin/flutter.bat').write_text(bat_fl, encoding='ascii')
-            (self.flutter_root / 'bin/dart.bat').write_text(bat_da, encoding='ascii')
+            (self.flutter_root / 'bin/flutter.bat').write_bytes(bat_fl.encode('ascii'))
+            (self.flutter_root / 'bin/dart.bat').write_bytes(bat_da.encode('ascii'))
         else:
             sh_fl = ('#!/bin/sh\nexec "$(dirname "$0")/cache/dart-sdk/bin/dart" '
                      '"--packages=$(dirname "$0")/../packages/flutter_tools/.dart_tool/package_config.json" '
@@ -1472,9 +1474,17 @@ Write-Output ("SHA256=" + $digest)
             sh_da = '#!/bin/sh\nexec "$(dirname "$0")/cache/dart-sdk/bin/dart" "$@"\n'
             for nm, body in (('flutter', sh_fl), ('dart', sh_da)):
                 w = self.flutter_root / 'bin' / nm
-                w.write_text(body, encoding='ascii')
+                w.write_text(body, encoding='ascii', newline='\n')
                 w.chmod(0o700)
-        (self.flutter_root / '.shorebird_precache').write_text('desktop-p4-e2e: staged signed catalog\n', encoding='utf-8')
+        for rel in (
+            'bin/cache/artifacts',
+            'bin/cache/downloads',
+            'bin/cache/shorebird/state',
+            'bin/cache/shorebird/working',
+        ):
+            (self.flutter_root / rel).mkdir(parents=True, exist_ok=True)
+        (self.cli_root / 'bin/cache').mkdir(parents=True, exist_ok=True)
+        (self.flutter_root / '.shorebird_precache').write_text('desktop-p4-e2e: staged signed catalog\n', encoding='utf-8', newline='\n')
 
         self.cli_bin = self.cli_root / f'bin/shorebird-p4{exe}'
         self.run_cmd('compile-cli', [
@@ -1514,7 +1524,9 @@ Write-Output ("SHA256=" + $digest)
             'PATH': str(self.flutter_root / 'bin') + os.pathsep + os.environ.get('PATH', ''),
         })
         if self.platform == 'windows':
-            env['APPDATA'] = str(self.work / 'config')
+            cfg_dir = self.work / 'config'
+            cfg_dir.mkdir(parents=True, exist_ok=True)
+            env['APPDATA'] = str(cfg_dir)
         else:
             env['HOME'] = str(self.work / 'cli-home')
             (self.work / 'cli-home').mkdir(mode=0o700, exist_ok=True)
@@ -1698,10 +1710,10 @@ Write-Output ("SHA256=" + $digest)
         ))
         pubspec = self.project / 'pubspec.yaml'
         text = re.sub(r'^version:.*\n?', '', pubspec.read_text(encoding='utf-8'), flags=re.M)
-        pubspec.write_text(text + f'\nversion: {VERSION}\n', encoding='utf-8')
+        pubspec.write_text(text + f'\nversion: {VERSION}\n', encoding='utf-8', newline='\n')
         (self.project / 'lib/main.dart').write_text(
             desktop_p4_main_dart(self.tls['update-ca.pem'].read_bytes(), self.origin + BIND, self.account_session),
-            encoding='utf-8',
+            encoding='utf-8', newline='\n',
         )
         flutter_bin = self.flutter_root / ('bin/flutter.bat' if self.platform == 'windows' else 'bin/flutter')
         self.run_cmd(f'flutter-create-{self.platform}', [

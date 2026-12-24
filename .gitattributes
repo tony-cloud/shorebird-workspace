@@ -9,3 +9,6 @@
 .gitattributes text eol=lf
 .gitignore text eol=lf
 .gitmodules text eol=lf
+
+testdata/first-party-tls/** text eol=lf
+testdata/first-party-tls/**/*.der binary
