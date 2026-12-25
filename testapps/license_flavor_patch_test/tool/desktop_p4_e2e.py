@@ -1176,15 +1176,15 @@ class DesktopP4Lifecycle:
                          if (out / d / f'gen_snapshot{exe}').is_file()), None)
         require(gen_snap is not None, 'Prebuilt gen_snapshot missing')
         binaries = [
-            out / f'dart-sdk/bin/dart{exe}',
-            out / f'dart-sdk/bin/dartaotruntime{exe}',
-            out / f'font-subset{exe}',
-            engine_lib,
-            gen_snap,
-            self.args.tooling_dart,
-            self.args.patch_tool,
+            (f'dart{exe}', out / f'dart-sdk/bin/dart{exe}'),
+            (f'dartaotruntime{exe}', out / f'dart-sdk/bin/dartaotruntime{exe}'),
+            (f'font-subset{exe}', out / f'font-subset{exe}'),
+            (engine_lib.name, engine_lib),
+            (f'gen_snapshot{exe}', gen_snap),
+            (f'tooling-dart{exe}', self.args.tooling_dart),
+            (f'patch{exe}', self.args.patch_tool),
         ]
-        return {p.name: verify_binary(p, self.arch) for p in binaries}
+        return {label: verify_binary(path, self.arch) for label, path in binaries}
 
     def _start_linux_secret_service(self) -> None:
         """Start an isolated unlocked gnome-keyring-daemon on the private D-Bus session."""

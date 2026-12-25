@@ -350,6 +350,30 @@ class DesktopP4PureTests(unittest.TestCase):
         self.assertEqual(integrity['outcome'], 'refused')
         self.assertEqual(integrity['code'], 'config_digest_mismatch')
 
+    def test_validate_lifecycle_report_accepts_seven_distinct_preflight_binaries(self):
+        for plat, arch in (('linux', 'x64'), ('linux', 'arm64'), ('windows', 'x64'), ('windows', 'arm64')):
+            exe = '.exe' if plat == 'windows' else ''
+            fmt = 'elf' if plat == 'linux' else 'pe'
+            engine_name = 'libflutter_linux_gtk.so' if plat == 'linux' else 'flutter_windows.dll'
+            entry = {'architecture': arch, 'format': fmt, 'native_target': True}
+            keys = [
+                f'dart{exe}', f'dartaotruntime{exe}', f'font-subset{exe}',
+                engine_name, f'gen_snapshot{exe}', f'tooling-dart{exe}', f'patch{exe}',
+            ]
+            self.assertEqual(len(set(keys)), 7)
+            report = {
+                'schema': e2e.SCHEMA,
+                'result': 'passed',
+                'runtime_acceptance': True,
+                'platform': plat,
+                'target_arch': arch,
+                'runtime_arch': e2e.runtime_arch(arch),
+                'cleanup': e2e.CLEANUP_OK,
+                'binary_architectures': {k: dict(entry) for k in keys},
+                'stages': [{'name': s, 'evidence': True} for s in e2e.REQUIRED_STAGES],
+            }
+            e2e.architecture.validate_lifecycle_report(report, plat, arch)
+
 
 if __name__ == '__main__':
     unittest.main()
