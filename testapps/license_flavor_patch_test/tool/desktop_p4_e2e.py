@@ -2165,7 +2165,7 @@ Write-Output ("SHA256=" + $digest)
             'expires_at': policy['expires_at'],
             'targets': [self.target],
             'roles': policy['roles'],
-            'revoked_key_ids': policy['revoked_key_ids'],
+            'revoked_key_ids': sorted({*self.authority.revoked, *policy['revoked_key_ids']}),
         })
         env_path = self.work / f'rotated-authority-{uuid.uuid4().hex}.json'
         envelope = self._authority_sign(req_dir, env_path, draft=False)
@@ -2175,10 +2175,19 @@ Write-Output ("SHA256=" + $digest)
             'trust': self.store.bundle(),
             'delegation': envelope,
             'packages': [],
-        })
-        self._read_authority(previous=self.authority)
+        }, expected=(200, 201))
         write_json(self.v3_cfg_path, self._service_config(self.app_id))
         self._start_server()
+        self._read_authority(previous=self.authority)
+
+    def _sync_grant_from_traffic(self, traffic: DeviceTraffic) -> dict:
+        require(traffic.query is not None and traffic.selection is not None, 'Expected live signed check response')
+        sel_payload = wire.verify_selection(
+            traffic.selection['selection'], traffic.selection['statement'],
+            self.authority, traffic.query['request'], int(time.time()),
+        )[0].payload
+        self.current_grant = (sel_payload['grant'], sel_payload['grant_sha256'])
+        return sel_payload
 
     def execute(self) -> None:
         self.prepare()
@@ -2192,11 +2201,7 @@ Write-Output ("SHA256=" + $digest)
             require(integrity['outcome'] == 'passed', 'Initial BASE admission did not log Integrity check passed')
             require(traffic.query is not None and traffic.selection is not None, 'Initial BASE check missing')
             self.installation = traffic.query['request']['client_id_hash']
-            sel_payload = wire.verify_selection(
-                traffic.selection['selection'], traffic.selection['statement'],
-                self.authority, traffic.query['request'], int(time.time()),
-            )[0].payload
-            self.current_grant = (sel_payload['grant'], sel_payload['grant_sha256'])
+            self._sync_grant_from_traffic(traffic)
             self.stage('clean-installed-base', {'integrity_us': integrity['micros']})
 
             # 2. Publish real pro & enterprise patches (verifying native runner/engine unchanged)
@@ -2261,23 +2266,26 @@ Write-Output ("SHA256=" + $digest)
                 str(self.cli_bin), '--json', 'patches', 'rollback',
                 '--app-id', self.app_id, '--release-version', VERSION, '--patch-number', str(pro_num),
             ], cwd=self.project, env=self.cli_env)
-            obs_rb, _, _ = self._launch_app('after-rollback', 'update', expected_content='pro', expected_running=pro_num)
+            obs_rb, _, tr_rb = self._launch_app('after-rollback', 'update', expected_content='pro', expected_running=pro_num)
             require(obs_rb['next'] == 0, 'Rollback did not select base')
+            self._sync_grant_from_traffic(tr_rb)
             self._launch_app('cold-after-rollback', 'probe', expected_content='base', expected_running=0)
             self.run_cmd('stock-rollforward', [
                 str(self.cli_bin), '--json', 'patches', 'rollforward',
                 '--app-id', self.app_id, '--release-version', VERSION, '--patch-number', str(pro_num),
             ], cwd=self.project, env=self.cli_env)
             self._assign('pro')
-            obs_rf, _, _ = self._launch_app('after-rollforward', 'update', expected_content='base', expected_running=0)
+            obs_rf, _, tr_rf = self._launch_app('after-rollforward', 'update', expected_content='base', expected_running=0)
             require(obs_rf['next'] == pro_num, 'Rollforward did not re-stage pro')
+            self._sync_grant_from_traffic(tr_rf)
             self._launch_app('cold-after-rollforward', 'probe', expected_content='pro', expected_running=pro_num)
             self.stage('stock-rollback-and-rollforward', True)
 
             # 9. Bounded offline lease expiry
             deadline = int(time.time()) + 8
             self._assign('pro', until=deadline)
-            self._launch_app('leased-pro-update', 'update', expected_content='pro', expected_running=pro_num)
+            _, _, tr_lease = self._launch_app('leased-pro-update', 'update', expected_content='pro', expected_running=pro_num)
+            self._sync_grant_from_traffic(tr_lease)
             self._stop_online_services()
             wait_s = max(0.0, deadline - time.time() + 2.0)
             if wait_s:
@@ -2286,8 +2294,11 @@ Write-Output ("SHA256=" + $digest)
             require(obs_exp['selection']['next_reason'] == 'expired', 'Offline expired lease did not report expired')
             self._start_proxy(port=self.port)
             self._start_server()
+            _, _, tr_post_exp = self._launch_app('post-expiry-check', 'update', expected_content='base', expected_running=0)
+            self._sync_grant_from_traffic(tr_post_exp)
             self._assign('pro')
-            self._launch_app('post-expiry-recover', 'update', expected_content='base', expected_running=0)
+            _, _, tr_rec = self._launch_app('post-expiry-recover', 'update', expected_content='base', expected_running=0)
+            self._sync_grant_from_traffic(tr_rec)
             self._launch_app('post-expiry-cold-pro', 'probe', expected_content='pro', expected_running=pro_num)
             self.stage('bounded-offline-lease-expiry', {'deadline': deadline})
 
