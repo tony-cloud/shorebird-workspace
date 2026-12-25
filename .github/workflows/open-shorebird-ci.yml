@@ -1,7 +1,7 @@
 name: Open Shorebird CI
 
 concurrency:
-  group: open-shorebird-ci-${{ github.ref }}
+  group: open-shorebird-ci-${{ github.ref }}-${{ github.event_name == 'workflow_dispatch' && inputs.target_filter || 'all' }}
   cancel-in-progress: true
 
 on:
@@ -15,6 +15,11 @@ on:
         required: false
         default: true
         type: boolean
+      target_filter:
+        description: "Comma-separated manual dispatch targets or 'all' (tokens: all, desktop, linux, linux-x64, linux-arm64, windows, windows-x64, windows-arm64, android, android-host-tools, ios, macos, macos-engine, macos-tests, cli, server, sdk, sdk-linux, sdk-linux-arm64, sdk-windows, sdk-windows-arm64, sdk-macos, mirror). Non-macOS filters avoid acquiring macOS runners."
+        required: false
+        default: all
+        type: string
       run_gclient_sync:
         description: Run gclient sync before heavy SDK/engine builds.
         required: false
@@ -115,7 +120,94 @@ jobs:
     name: Source checks
     runs-on: ubuntu-latest
     timeout-minutes: 60
+    outputs:
+      run_cli: ${{ steps.targets.outputs.run_cli }}
+      run_server: ${{ steps.targets.outputs.run_server }}
+      run_vm_offsets: ${{ steps.targets.outputs.run_vm_offsets }}
+      run_sdk_linux: ${{ steps.targets.outputs.run_sdk_linux }}
+      run_sdk_linux_arm64: ${{ steps.targets.outputs.run_sdk_linux_arm64 }}
+      run_sdk_windows: ${{ steps.targets.outputs.run_sdk_windows }}
+      run_sdk_windows_arm64: ${{ steps.targets.outputs.run_sdk_windows_arm64 }}
+      run_sdk_macos: ${{ steps.targets.outputs.run_sdk_macos }}
+      run_linux_x64: ${{ steps.targets.outputs.run_linux_x64 }}
+      run_linux_arm64: ${{ steps.targets.outputs.run_linux_arm64 }}
+      run_windows_x64: ${{ steps.targets.outputs.run_windows_x64 }}
+      run_windows_arm64: ${{ steps.targets.outputs.run_windows_arm64 }}
+      run_android: ${{ steps.targets.outputs.run_android }}
+      run_android_host_tools: ${{ steps.targets.outputs.run_android_host_tools }}
+      run_ios: ${{ steps.targets.outputs.run_ios }}
+      run_macos: ${{ steps.targets.outputs.run_macos }}
+      run_macos_tests: ${{ steps.targets.outputs.run_macos_tests }}
+      run_mirror: ${{ steps.targets.outputs.run_mirror }}
     steps:
+      - name: Resolve manual target selection
+        id: targets
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          TARGET_FILTER: ${{ inputs.target_filter || 'all' }}
+        run: |
+          python3 - <<'PY'
+          import os, re
+
+          ALL_FLAGS = (
+              'run_cli', 'run_server', 'run_vm_offsets',
+              'run_sdk_linux', 'run_sdk_linux_arm64',
+              'run_sdk_windows', 'run_sdk_windows_arm64', 'run_sdk_macos',
+              'run_linux_x64', 'run_linux_arm64',
+              'run_windows_x64', 'run_windows_arm64',
+              'run_android', 'run_android_host_tools',
+              'run_ios', 'run_macos', 'run_macos_tests', 'run_mirror',
+          )
+          TOKEN_MAP = {
+              'all': ALL_FLAGS,
+              'desktop': ('run_linux_x64', 'run_linux_arm64', 'run_windows_x64', 'run_windows_arm64'),
+              'linux': ('run_linux_x64', 'run_linux_arm64'),
+              'linux-x64': ('run_linux_x64',),
+              'linux-arm64': ('run_linux_arm64',),
+              'windows': ('run_windows_x64', 'run_windows_arm64'),
+              'windows-x64': ('run_windows_x64',),
+              'windows-arm64': ('run_windows_arm64',),
+              'android': ('run_android',),
+              'android-host-tools': ('run_android_host_tools',),
+              'ios': ('run_ios',),
+              'macos': ('run_macos', 'run_macos_tests'),
+              'macos-engine': ('run_macos',),
+              'macos-tests': ('run_macos_tests',),
+              'cli': ('run_cli',),
+              'server': ('run_server',),
+              'sdk': (
+                  'run_vm_offsets', 'run_sdk_linux', 'run_sdk_linux_arm64',
+                  'run_sdk_windows', 'run_sdk_windows_arm64', 'run_sdk_macos',
+              ),
+              'sdk-linux': ('run_vm_offsets', 'run_sdk_linux'),
+              'sdk-linux-arm64': ('run_sdk_linux_arm64',),
+              'sdk-windows': ('run_sdk_windows',),
+              'sdk-windows-arm64': ('run_sdk_windows_arm64',),
+              'sdk-macos': ('run_sdk_macos',),
+              'mirror': ('run_mirror',),
+          }
+
+          event = os.environ.get('EVENT_NAME', '')
+          raw = os.environ.get('TARGET_FILTER', 'all').strip().lower()
+          tokens = [t for t in re.split(r'[,\s]+', raw) if t] or ['all']
+          selected = set()
+          if event != 'workflow_dispatch' or 'all' in tokens:
+              selected.update(ALL_FLAGS)
+          else:
+              unknown = [t for t in tokens if t not in TOKEN_MAP]
+              if unknown:
+                  raise SystemExit(
+                      f'Unknown target_filter token(s): {", ".join(unknown)}. '
+                      f'Valid tokens: {", ".join(sorted(TOKEN_MAP))}'
+                  )
+              for t in tokens:
+                  selected.update(TOKEN_MAP[t])
+
+          print('Selected CI targets:', ', '.join(sorted(selected)) or '(source-checks only)')
+          with open(os.environ['GITHUB_OUTPUT'], 'a', encoding='utf-8') as out:
+              for flag in ALL_FLAGS:
+                  out.write(f'{flag}={"true" if flag in selected else "false"}\n')
+          PY
       - name: Checkout workspace
         uses: actions/checkout@v4
         with:
@@ -322,6 +414,7 @@ jobs:
     needs: source-checks
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
+    if: ${{ github.event_name != 'workflow_dispatch' || needs.source-checks.outputs.run_cli == 'true' }}
     strategy:
       fail-fast: false
       matrix:
@@ -665,6 +758,7 @@ jobs:
     needs: source-checks
     runs-on: ubuntu-latest
     timeout-minutes: 45
+    if: ${{ github.event_name != 'workflow_dispatch' || needs.source-checks.outputs.run_server == 'true' }}
     strategy:
       fail-fast: false
       matrix:
@@ -953,7 +1047,7 @@ jobs:
     # `python3 scripts/verify_vm_offsets.py --archs all` on a large machine for
     # the complete check.
     timeout-minutes: 300
-    if: ${{ github.event_name != 'workflow_dispatch' || inputs.full_sdk_build }}
+    if: ${{ github.event_name != 'workflow_dispatch' || (inputs.full_sdk_build && needs.source-checks.outputs.run_vm_offsets == 'true') }}
     steps:
       - name: Checkout workspace
         uses: actions/checkout@v4
@@ -1012,7 +1106,7 @@ jobs:
     needs: source-checks
     runs-on: ${{ inputs.linux_heavy_runner || 'ubuntu-latest' }}
     timeout-minutes: 180
-    if: ${{ github.event_name != 'workflow_dispatch' || inputs.full_sdk_build }}
+    if: ${{ github.event_name != 'workflow_dispatch' || (inputs.full_sdk_build && needs.source-checks.outputs.run_sdk_linux == 'true') }}
     steps:
       - name: Checkout workspace
         uses: actions/checkout@v4
@@ -1249,7 +1343,7 @@ jobs:
     needs: source-checks
     runs-on: ${{ inputs.linux_heavy_runner || 'ubuntu-latest' }}
     timeout-minutes: 180
-    if: ${{ github.event_name != 'workflow_dispatch' || inputs.full_sdk_build }}
+    if: ${{ github.event_name != 'workflow_dispatch' || (inputs.full_sdk_build && needs.source-checks.outputs.run_sdk_linux == 'true') }}
     steps:
       - name: Checkout workspace
         uses: actions/checkout@v4
@@ -1370,7 +1464,7 @@ jobs:
     needs: source-checks
     runs-on: ${{ inputs.macos_heavy_runner || 'macos-15' }}
     timeout-minutes: 240
-    if: ${{ github.event_name != 'workflow_dispatch' || inputs.full_sdk_build }}
+    if: ${{ github.event_name != 'workflow_dispatch' || (inputs.full_sdk_build && needs.source-checks.outputs.run_sdk_macos == 'true') }}
     steps:
       - name: Checkout workspace
         uses: actions/checkout@v4
@@ -1638,7 +1732,7 @@ jobs:
     needs: source-checks
     runs-on: ${{ inputs.macos_x64_heavy_runner || 'macos-15-intel' }}
     timeout-minutes: 300
-    if: ${{ github.event_name != 'workflow_dispatch' || inputs.full_sdk_build }}
+    if: ${{ github.event_name != 'workflow_dispatch' || (inputs.full_sdk_build && needs.source-checks.outputs.run_sdk_macos == 'true') }}
     steps:
       - name: Checkout workspace
         uses: actions/checkout@v4
@@ -1851,7 +1945,7 @@ jobs:
     needs: source-checks
     runs-on: ${{ inputs.windows_heavy_runner || 'windows-2022' }}
     timeout-minutes: 180
-    if: ${{ github.event_name != 'workflow_dispatch' || inputs.full_sdk_build }}
+    if: ${{ github.event_name != 'workflow_dispatch' || (inputs.full_sdk_build && needs.source-checks.outputs.run_sdk_windows == 'true') }}
     env:
       DEPOT_TOOLS_WIN_TOOLCHAIN: "0"
       GYP_MSVS_VERSION: "2022"
@@ -2092,7 +2186,7 @@ jobs:
     needs: source-checks
     runs-on: ${{ inputs.linux_heavy_runner || 'ubuntu-latest' }}
     timeout-minutes: 240
-    if: ${{ github.event_name != 'workflow_dispatch' || inputs.full_sdk_build }}
+    if: ${{ github.event_name != 'workflow_dispatch' || (inputs.full_sdk_build && needs.source-checks.outputs.run_linux_x64 == 'true') }}
     steps:
       - name: Checkout workspace
         uses: actions/checkout@v4
@@ -2496,7 +2590,7 @@ jobs:
     needs: source-checks
     runs-on: ${{ inputs.linux_heavy_runner || 'ubuntu-latest' }}
     timeout-minutes: 240
-    if: ${{ github.event_name != 'workflow_dispatch' || inputs.full_sdk_build }}
+    if: ${{ github.event_name != 'workflow_dispatch' || (inputs.full_sdk_build && needs.source-checks.outputs.run_android == 'true') }}
     strategy:
       fail-fast: false
       matrix:
@@ -2930,7 +3024,7 @@ jobs:
     needs: source-checks
     runs-on: ${{ inputs.macos_heavy_runner || 'macos-15' }}
     timeout-minutes: 300
-    if: ${{ github.event_name != 'workflow_dispatch' || inputs.full_sdk_build }}
+    if: ${{ github.event_name != 'workflow_dispatch' || (inputs.full_sdk_build && needs.source-checks.outputs.run_ios == 'true') }}
     steps:
       - name: Checkout workspace
         uses: actions/checkout@v4
@@ -3214,7 +3308,7 @@ jobs:
     needs: source-checks
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 300
-    if: ${{ github.event_name != 'workflow_dispatch' || inputs.full_sdk_build }}
+    if: ${{ github.event_name != 'workflow_dispatch' || (inputs.full_sdk_build && needs.source-checks.outputs.run_macos == 'true') }}
     strategy:
       fail-fast: false
       matrix:
@@ -3521,7 +3615,7 @@ jobs:
     needs: source-checks
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 360
-    if: ${{ github.event_name != 'workflow_dispatch' || inputs.full_sdk_build }}
+    if: ${{ github.event_name != 'workflow_dispatch' || (inputs.full_sdk_build && needs.source-checks.outputs.run_macos_tests == 'true') }}
     strategy:
       fail-fast: false
       matrix:
@@ -3797,7 +3891,7 @@ jobs:
     needs: [source-checks, macos-engine-tests]
     runs-on: ubuntu-latest
     timeout-minutes: 15
-    if: ${{ github.event_name != 'workflow_dispatch' || inputs.full_sdk_build }}
+    if: ${{ github.event_name != 'workflow_dispatch' || (inputs.full_sdk_build && needs.source-checks.outputs.run_macos_tests == 'true') }}
     strategy:
       fail-fast: false
       matrix:
@@ -3831,7 +3925,7 @@ jobs:
     needs: [source-checks, macos-engine, macos-engine-tests, macos-engine-tests-verify]
     runs-on: ${{ inputs.macos_heavy_runner || 'macos-15' }}
     timeout-minutes: 30
-    if: ${{ github.event_name != 'workflow_dispatch' || inputs.full_sdk_build }}
+    if: ${{ github.event_name != 'workflow_dispatch' || (inputs.full_sdk_build && needs.source-checks.outputs.run_macos == 'true') }}
     steps:
       - name: Checkout workspace
         uses: actions/checkout@v4
@@ -3947,7 +4041,7 @@ jobs:
     needs: source-checks
     runs-on: ${{ inputs.windows_heavy_runner || 'windows-2022' }}
     timeout-minutes: 300
-    if: ${{ github.event_name != 'workflow_dispatch' || inputs.full_sdk_build }}
+    if: ${{ github.event_name != 'workflow_dispatch' || (inputs.full_sdk_build && needs.source-checks.outputs.run_windows_x64 == 'true') }}
     env:
       DEPOT_TOOLS_WIN_TOOLCHAIN: "0"
       GYP_MSVS_VERSION: "2022"
@@ -4385,7 +4479,7 @@ jobs:
     needs: source-checks
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 300
-    if: ${{ github.event_name != 'workflow_dispatch' || inputs.full_sdk_build }}
+    if: ${{ github.event_name != 'workflow_dispatch' || (inputs.full_sdk_build && needs.source-checks.outputs.run_android_host_tools == 'true') }}
     env:
       DEPOT_TOOLS_WIN_TOOLCHAIN: "0"
       GYP_MSVS_VERSION: "2022"
@@ -4586,7 +4680,7 @@ jobs:
     needs: source-checks
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 180
-    if: ${{ github.event_name != 'workflow_dispatch' || inputs.full_sdk_build }}
+    if: ${{ github.event_name != 'workflow_dispatch' || (inputs.full_sdk_build && needs.source-checks.outputs.run_sdk_linux_arm64 == 'true') }}
     steps:
       - name: Checkout workspace
         uses: actions/checkout@v4
@@ -4843,7 +4937,7 @@ jobs:
     runs-on: windows-11-vs2026-arm
     # Native ARM64 compilation exceeded three hours; retain time for every regression and package gate.
     timeout-minutes: 360
-    if: ${{ github.event_name != 'workflow_dispatch' || inputs.full_sdk_build }}
+    if: ${{ github.event_name != 'workflow_dispatch' || (inputs.full_sdk_build && needs.source-checks.outputs.run_sdk_windows_arm64 == 'true') }}
     env:
       DEPOT_TOOLS_WIN_TOOLCHAIN: "0"
       GYP_MSVS_VERSION: "2026"
@@ -5110,7 +5204,7 @@ jobs:
     needs: source-checks
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 240
-    if: ${{ github.event_name != 'workflow_dispatch' || inputs.full_sdk_build }}
+    if: ${{ github.event_name != 'workflow_dispatch' || (inputs.full_sdk_build && needs.source-checks.outputs.run_linux_arm64 == 'true') }}
     steps:
       - name: Checkout workspace
         uses: actions/checkout@v4
@@ -5536,7 +5630,7 @@ jobs:
     needs: source-checks
     runs-on: windows-11-vs2026-arm
     timeout-minutes: 300
-    if: ${{ github.event_name != 'workflow_dispatch' || inputs.full_sdk_build }}
+    if: ${{ github.event_name != 'workflow_dispatch' || (inputs.full_sdk_build && needs.source-checks.outputs.run_windows_arm64 == 'true') }}
     env:
       DEPOT_TOOLS_WIN_TOOLCHAIN: "0"
       GYP_MSVS_VERSION: "2026"
@@ -6030,7 +6124,7 @@ jobs:
       - windows-engine-arm64
     runs-on: ubuntu-latest
     timeout-minutes: 30
-    if: ${{ github.event_name != 'workflow_dispatch' || inputs.full_sdk_build }}
+    if: ${{ github.event_name != 'workflow_dispatch' || (inputs.full_sdk_build && needs.source-checks.outputs.run_mirror == 'true') }}
     steps:
       - name: Checkout workspace
         uses: actions/checkout@v4
