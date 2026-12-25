@@ -191,6 +191,21 @@ def wait_for(check, seconds: float, reason: str):
     raise FixtureError(f'Timed out waiting for {reason}')
 
 
+def sanitized_tail_bytes(raw: bytes, max_lines: int = 24) -> list[str]:
+    if len(raw) > 64 * 1024:
+        raw = raw[-64 * 1024:]
+    lines: list[str] = []
+    for line in raw.decode('ascii', 'ignore').splitlines():
+        line = EXCERPT_CREDENTIAL.sub('<redacted>', line)
+        line = EXCERPT_URL.sub('<url>', line)
+        line = EXCERPT_PATH.sub('<path>', line)
+        line = EXCERPT_OPAQUE.sub('<opaque>', line)
+        line = re.sub(r'\s+', ' ', re.sub(r'[^\x20-\x7e]', '', line)).strip()[:400]
+        if line and line not in lines:
+            lines.append(line)
+    return lines[-max_lines:]
+
+
 def sanitized_tail(path: Path, max_lines: int = 24) -> list[str]:
     if not path.is_file():
         return []
@@ -199,16 +214,7 @@ def sanitized_tail(path: Path, max_lines: int = 24) -> list[str]:
         if size > 64 * 1024:
             handle.seek(size - 64 * 1024)
         raw = handle.read(64 * 1024)
-    lines: list[str] = []
-    for line in raw.decode('ascii', 'ignore').splitlines():
-        line = EXCERPT_CREDENTIAL.sub('<redacted>', line)
-        line = EXCERPT_URL.sub('<url>', line)
-        line = EXCERPT_PATH.sub('<path>', line)
-        line = EXCERPT_OPAQUE.sub('<opaque>', line)
-        line = re.sub(r'\s+', ' ', re.sub(r'[^\x20-\x7e]', '', line)).strip()[:200]
-        if line and line not in lines:
-            lines.append(line)
-    return lines[-max_lines:]
+    return sanitized_tail_bytes(raw, max_lines=max_lines)
 
 
 def target_host(target_os: str, arch: str) -> str:
@@ -1031,6 +1037,7 @@ class DesktopP4Lifecycle:
         self.linux_install_root: Path | None = None
         self.linux_receipts: list[Path] = []
         self.last_bind_error: str | None = None
+        self.last_app_tail: list[str] = []
         self.win_cert_thumbprint: str | None = None
         self.win_cert_sha256: str | None = None
         self.app_cache: Path | None = None
@@ -2111,7 +2118,9 @@ Write-Output ("SHA256=" + $digest)
             [str(exe)], cwd=str(exe.parent), env=env,
             stdin=subprocess.DEVNULL, capture_output=True, timeout=self.args.runtime_timeout,
         )
-        combined = (proc.stdout + b'\n' + proc.stderr).decode('utf-8', 'replace')
+        raw_combined = proc.stdout + b'\n' + proc.stderr
+        self.last_app_tail = sanitized_tail_bytes(raw_combined)
+        combined = raw_combined.decode('utf-8', 'replace')
         integrity = parse_integrity(combined)
         if expect_tampered:
             return None, integrity, traffic
@@ -2393,6 +2402,10 @@ def main(argv: list[str] | None = None) -> int:
         if 'command_failure' in driver.manifest:
             for line in driver.manifest['command_failure'].get('tail', []):
                 print('[desktop-p4] tail: ' + line, flush=True)
+        elif driver.last_app_tail:
+            driver.manifest['app_tail'] = driver.last_app_tail
+            for line in driver.last_app_tail:
+                print('[desktop-p4] app_tail: ' + line, flush=True)
     finally:
         try:
             driver.cleanup()
