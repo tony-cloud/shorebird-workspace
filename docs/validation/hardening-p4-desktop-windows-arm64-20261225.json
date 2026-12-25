@@ -1,0 +1,147 @@
+{
+  "schema": "desktop-p4-e2e-v3",
+  "result": "passed",
+  "runtime_acceptance": true,
+  "platform": "windows",
+  "target_arch": "arm64",
+  "runtime_arch": "aarch64",
+  "validation": "real windows arm64 hardened P4 Protocol 3 lifecycle",
+  "stages": [
+    {
+      "name": "isolated-hardened-toolchain",
+      "evidence": {
+        "toolchain_id": "sha256:3fe9ab86636e5d2d8d99878cbab6a4371158363dd3786b40c8456d4d651fdde1",
+        "catalog_sha256": "f32941a012a3a48f4cf66f1683994a646a86f68497f6ee9201c19f8e1a610dc7",
+        "engine_revision": "44a553c3b3c7797c7f0f20961d46a8b17e06444c"
+      }
+    },
+    {
+      "name": "https-service-and-trust",
+      "evidence": {
+        "app_id": "05880488-5c5f-4d55-afc3-0100d14e3739",
+        "wrong_ca_rejected": true
+      }
+    },
+    {
+      "name": "stock-release-and-finalize",
+      "evidence": {
+        "release_id": 1,
+        "generation": "1",
+        "target_id": "630a2f9f2a512ce675dcc45d9e0bac737018ef619151dc253801e8056541d256"
+      }
+    },
+    {
+      "name": "clean-installed-base",
+      "evidence": {
+        "integrity_us": 79833
+      }
+    },
+    {
+      "name": "stock-patch-pro",
+      "evidence": {
+        "patch_id": 1,
+        "patch_number": 1
+      }
+    },
+    {
+      "name": "stock-patch-enterprise",
+      "evidence": {
+        "patch_id": 2,
+        "patch_number": 2
+      }
+    },
+    {
+      "name": "paid-assignment-before-enrollment",
+      "evidence": true
+    },
+    {
+      "name": "account-binding-and-enrollment",
+      "evidence": {
+        "installation_key_id": "p256-sha256:e52f4b5b3274049d6c6ba33c2714f444a0a4a0a2ee0a34a987c95e79a8ddc097"
+      }
+    },
+    {
+      "name": "invalid-selection-refusal",
+      "evidence": true
+    },
+    {
+      "name": "paid-pro-activation-and-offline",
+      "evidence": {
+        "patch_number": 1
+      }
+    },
+    {
+      "name": "variant-switch-enterprise-and-lower-patch",
+      "evidence": {
+        "pro": 1,
+        "enterprise": 2
+      }
+    },
+    {
+      "name": "stock-rollback-and-rollforward",
+      "evidence": true
+    },
+    {
+      "name": "bounded-offline-lease-expiry",
+      "evidence": {
+        "deadline": 1798221659
+      }
+    },
+    {
+      "name": "online-signer-revocation-and-recovery",
+      "evidence": {
+        "prior_generation": "1",
+        "new_generation": "2"
+      }
+    },
+    {
+      "name": "tampered-config-refusal-and-repair",
+      "evidence": {
+        "tamper_code": "config_digest_mismatch"
+      }
+    },
+    {
+      "name": "released-bundle-unchanged",
+      "evidence": true
+    }
+  ],
+  "binary_architectures": {
+    "dart.exe": {
+      "architecture": "arm64",
+      "format": "pe",
+      "native_target": true
+    },
+    "dartaotruntime.exe": {
+      "architecture": "arm64",
+      "format": "pe",
+      "native_target": true
+    },
+    "font-subset.exe": {
+      "architecture": "arm64",
+      "format": "pe",
+      "native_target": true
+    },
+    "flutter_windows.dll": {
+      "architecture": "arm64",
+      "format": "pe",
+      "native_target": true
+    },
+    "gen_snapshot.exe": {
+      "architecture": "arm64",
+      "format": "pe",
+      "native_target": true
+    },
+    "tooling-dart.exe": {
+      "architecture": "arm64",
+      "format": "pe",
+      "native_target": true
+    },
+    "patch.exe": {
+      "architecture": "arm64",
+      "format": "pe",
+      "native_target": true
+    }
+  },
+  "operation": "root-authority-sign",
+  "cleanup": "owned platform processes, services, private work, deployment trust, app cache and keys removed"
+}

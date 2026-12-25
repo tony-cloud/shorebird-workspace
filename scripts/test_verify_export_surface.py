@@ -93,6 +93,17 @@ class ExportSurfaceTest(unittest.TestCase):
         self.assertTrue(v_macos['accepted'], v_macos['failures'])
         self.assertEqual(v_macos['runtime_binary_count'], 1)
 
+        linux_inv = _good_macos_inventory()
+        linux_rec = linux_inv['records'][0]
+        linux_rec['basename'] = 'libflutter_linux_gtk.so'
+        linux_rec['os'] = 'linux'
+        linux_rec['export_count'] = 327
+        linux_rec['export_counts']['rust_internal'] = 3
+        v_linux = surface.evaluate_inventory(linux_inv)
+        self.assertTrue(v_linux['accepted'], v_linux['failures'])
+        linux_rec['export_counts']['rust_internal'] = 5
+        self.assertFalse(surface.evaluate_inventory(linux_inv)['accepted'])
+
     def test_rejects_debug_info_boringssl_rust_leak_and_forbidden_exports(self) -> None:
         inv = _good_android_inventory()
         rec = inv['records'][0]

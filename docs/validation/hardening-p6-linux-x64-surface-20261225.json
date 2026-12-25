@@ -1,0 +1,55 @@
+{
+  "accepted": true,
+  "binaries": [
+    {
+      "arch": "x64",
+      "basename": "libflutter_linux_gtk.so",
+      "debug_info": false,
+      "export_count": 327,
+      "export_counts": {
+        "boringssl": 0,
+        "cxx_mangled": 12,
+        "dart_api": 0,
+        "flutter_embedder": 230,
+        "jni": 0,
+        "objc": 0,
+        "other": 5,
+        "rust_internal": 3,
+        "shorebird": 36,
+        "unwind": 41
+      },
+      "failures": [],
+      "os": "linux",
+      "passed": true,
+      "sha256": "b79a0ccd1ff411a604489a66facb93500cc248a4f982f43e4c88531e1bafee8e",
+      "size": 22264312
+    },
+    {
+      "arch": "x64",
+      "basename": "libflutter_linux_gtk.so",
+      "debug_info": false,
+      "export_count": 327,
+      "export_counts": {
+        "boringssl": 0,
+        "cxx_mangled": 12,
+        "dart_api": 0,
+        "flutter_embedder": 230,
+        "jni": 0,
+        "objc": 0,
+        "other": 5,
+        "rust_internal": 3,
+        "shorebird": 36,
+        "unwind": 41
+      },
+      "failures": [],
+      "os": "linux",
+      "passed": true,
+      "sha256": "b79a0ccd1ff411a604489a66facb93500cc248a4f982f43e4c88531e1bafee8e",
+      "size": 22264312
+    }
+  ],
+  "failures": [],
+  "runtime_binary_count": 2,
+  "schema": "open-shorebird.export-surface-verdict",
+  "version": 1
+}

@@ -39,7 +39,10 @@ PLATFORM_BUDGETS: dict[str, PlatformBudget] = {
     'android': PlatformBudget(max_rust_internal=0, min_shorebird_exports=15, max_total_exports=250),
     'macos': PlatformBudget(max_rust_internal=4, min_shorebird_exports=25, max_total_exports=600),
     'ios': PlatformBudget(max_rust_internal=4, min_shorebird_exports=20, max_total_exports=600),
-    'linux': PlatformBudget(max_rust_internal=0, min_shorebird_exports=15, max_total_exports=500),
+    # Linux GTK links libupdater.a with private_admission_elf.map + hidden
+    # visibility, leaving only the 3 Rust stdlib compiler-runtime stubs
+    # (`rust_eh_personality`, `EMPTY_PANIC`, `ARGV_INIT_ARRAY`), matching macOS/iOS.
+    'linux': PlatformBudget(max_rust_internal=4, min_shorebird_exports=15, max_total_exports=500),
     'windows': PlatformBudget(max_rust_internal=0, min_shorebird_exports=15, max_total_exports=500),
 }
 

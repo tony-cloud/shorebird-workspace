@@ -1,0 +1,55 @@
+{
+  "accepted": true,
+  "binaries": [
+    {
+      "arch": "arm64",
+      "basename": "flutter_windows.dll",
+      "debug_info": false,
+      "export_count": 151,
+      "export_counts": {
+        "boringssl": 0,
+        "cxx_mangled": 0,
+        "dart_api": 0,
+        "flutter_embedder": 127,
+        "jni": 0,
+        "objc": 0,
+        "other": 0,
+        "rust_internal": 0,
+        "shorebird": 24,
+        "unwind": 0
+      },
+      "failures": [],
+      "os": "windows",
+      "passed": true,
+      "sha256": "3e1f303074e307efd9ee5a7df081d1281089fcdbbcc2e41a9198a33b0564ae3d",
+      "size": 22562304
+    },
+    {
+      "arch": "arm64",
+      "basename": "flutter_windows.dll",
+      "debug_info": false,
+      "export_count": 151,
+      "export_counts": {
+        "boringssl": 0,
+        "cxx_mangled": 0,
+        "dart_api": 0,
+        "flutter_embedder": 127,
+        "jni": 0,
+        "objc": 0,
+        "other": 0,
+        "rust_internal": 0,
+        "shorebird": 24,
+        "unwind": 0
+      },
+      "failures": [],
+      "os": "windows",
+      "passed": true,
+      "sha256": "3e1f303074e307efd9ee5a7df081d1281089fcdbbcc2e41a9198a33b0564ae3d",
+      "size": 22562304
+    }
+  ],
+  "failures": [],
+  "runtime_binary_count": 2,
+  "schema": "open-shorebird.export-surface-verdict",
+  "version": 1
+}

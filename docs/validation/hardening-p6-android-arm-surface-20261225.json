@@ -1,0 +1,101 @@
+{
+  "accepted": true,
+  "binaries": [
+    {
+      "arch": "arm",
+      "basename": "libflutter.so",
+      "debug_info": false,
+      "export_count": 87,
+      "export_counts": {
+        "boringssl": 0,
+        "cxx_mangled": 0,
+        "dart_api": 0,
+        "flutter_embedder": 65,
+        "jni": 1,
+        "objc": 0,
+        "other": 4,
+        "rust_internal": 0,
+        "shorebird": 17,
+        "unwind": 0
+      },
+      "failures": [],
+      "os": "android",
+      "passed": true,
+      "sha256": "6ee1c2e30dc3fa81697e2121e13c23641c90d30e0e49c71b9a6c139bec4c2468",
+      "size": 11060176
+    },
+    {
+      "arch": "arm",
+      "basename": "libflutter.so",
+      "debug_info": false,
+      "export_count": 87,
+      "export_counts": {
+        "boringssl": 0,
+        "cxx_mangled": 0,
+        "dart_api": 0,
+        "flutter_embedder": 65,
+        "jni": 1,
+        "objc": 0,
+        "other": 4,
+        "rust_internal": 0,
+        "shorebird": 17,
+        "unwind": 0
+      },
+      "failures": [],
+      "os": "android",
+      "passed": true,
+      "sha256": "6ee1c2e30dc3fa81697e2121e13c23641c90d30e0e49c71b9a6c139bec4c2468",
+      "size": 11060176
+    },
+    {
+      "arch": "arm",
+      "basename": "libflutter.so",
+      "debug_info": false,
+      "export_count": 87,
+      "export_counts": {
+        "boringssl": 0,
+        "cxx_mangled": 0,
+        "dart_api": 0,
+        "flutter_embedder": 65,
+        "jni": 1,
+        "objc": 0,
+        "other": 4,
+        "rust_internal": 0,
+        "shorebird": 17,
+        "unwind": 0
+      },
+      "failures": [],
+      "os": "android",
+      "passed": true,
+      "sha256": "6ee1c2e30dc3fa81697e2121e13c23641c90d30e0e49c71b9a6c139bec4c2468",
+      "size": 11060176
+    },
+    {
+      "arch": "arm",
+      "basename": "libflutter.so",
+      "debug_info": false,
+      "export_count": 87,
+      "export_counts": {
+        "boringssl": 0,
+        "cxx_mangled": 0,
+        "dart_api": 0,
+        "flutter_embedder": 65,
+        "jni": 1,
+        "objc": 0,
+        "other": 4,
+        "rust_internal": 0,
+        "shorebird": 17,
+        "unwind": 0
+      },
+      "failures": [],
+      "os": "android",
+      "passed": true,
+      "sha256": "6ee1c2e30dc3fa81697e2121e13c23641c90d30e0e49c71b9a6c139bec4c2468",
+      "size": 11060176
+    }
+  ],
+  "failures": [],
+  "runtime_binary_count": 4,
+  "schema": "open-shorebird.export-surface-verdict",
+  "version": 1
+}

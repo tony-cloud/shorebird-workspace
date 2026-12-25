@@ -1,0 +1,147 @@
+{
+  "schema": "desktop-p4-e2e-v3",
+  "result": "passed",
+  "runtime_acceptance": true,
+  "platform": "linux",
+  "target_arch": "arm64",
+  "runtime_arch": "aarch64",
+  "validation": "real linux arm64 hardened P4 Protocol 3 lifecycle",
+  "stages": [
+    {
+      "name": "isolated-hardened-toolchain",
+      "evidence": {
+        "toolchain_id": "sha256:3fe9ab86636e5d2d8d99878cbab6a4371158363dd3786b40c8456d4d651fdde1",
+        "catalog_sha256": "6b50a7aa18a183bffc20c315c7ae52a3bdb13371809b7344f02cd36a3711dc08",
+        "engine_revision": "44a553c3b3c7797c7f0f20961d46a8b17e06444c"
+      }
+    },
+    {
+      "name": "https-service-and-trust",
+      "evidence": {
+        "app_id": "e363580b-c5c4-4c22-b7fe-517bcc4e86f8",
+        "wrong_ca_rejected": true
+      }
+    },
+    {
+      "name": "stock-release-and-finalize",
+      "evidence": {
+        "release_id": 1,
+        "generation": "1",
+        "target_id": "29681752b193ed0ad45ca1961fa379b7471ca2ae12c987307d731db9092e07f8"
+      }
+    },
+    {
+      "name": "clean-installed-base",
+      "evidence": {
+        "integrity_us": 3586
+      }
+    },
+    {
+      "name": "stock-patch-pro",
+      "evidence": {
+        "patch_id": 1,
+        "patch_number": 1
+      }
+    },
+    {
+      "name": "stock-patch-enterprise",
+      "evidence": {
+        "patch_id": 2,
+        "patch_number": 2
+      }
+    },
+    {
+      "name": "paid-assignment-before-enrollment",
+      "evidence": true
+    },
+    {
+      "name": "account-binding-and-enrollment",
+      "evidence": {
+        "installation_key_id": "p256-sha256:2c6180a233a450c70a9ee134636e12cccb0097906a32f7cb949055320cbba3fd"
+      }
+    },
+    {
+      "name": "invalid-selection-refusal",
+      "evidence": true
+    },
+    {
+      "name": "paid-pro-activation-and-offline",
+      "evidence": {
+        "patch_number": 1
+      }
+    },
+    {
+      "name": "variant-switch-enterprise-and-lower-patch",
+      "evidence": {
+        "pro": 1,
+        "enterprise": 2
+      }
+    },
+    {
+      "name": "stock-rollback-and-rollforward",
+      "evidence": true
+    },
+    {
+      "name": "bounded-offline-lease-expiry",
+      "evidence": {
+        "deadline": 1798218406
+      }
+    },
+    {
+      "name": "online-signer-revocation-and-recovery",
+      "evidence": {
+        "prior_generation": "1",
+        "new_generation": "2"
+      }
+    },
+    {
+      "name": "tampered-config-refusal-and-repair",
+      "evidence": {
+        "tamper_code": "config_digest_mismatch"
+      }
+    },
+    {
+      "name": "released-bundle-unchanged",
+      "evidence": true
+    }
+  ],
+  "binary_architectures": {
+    "dart": {
+      "architecture": "arm64",
+      "format": "elf",
+      "native_target": true
+    },
+    "dartaotruntime": {
+      "architecture": "arm64",
+      "format": "elf",
+      "native_target": true
+    },
+    "font-subset": {
+      "architecture": "arm64",
+      "format": "elf",
+      "native_target": true
+    },
+    "libflutter_linux_gtk.so": {
+      "architecture": "arm64",
+      "format": "elf",
+      "native_target": true
+    },
+    "gen_snapshot": {
+      "architecture": "arm64",
+      "format": "elf",
+      "native_target": true
+    },
+    "tooling-dart": {
+      "architecture": "arm64",
+      "format": "elf",
+      "native_target": true
+    },
+    "patch": {
+      "architecture": "arm64",
+      "format": "elf",
+      "native_target": true
+    }
+  },
+  "operation": "root-authority-sign",
+  "cleanup": "owned platform processes, services, private work, deployment trust, app cache and keys removed"
+}
