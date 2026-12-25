@@ -323,6 +323,33 @@ class DesktopP4PureTests(unittest.TestCase):
         self.assertIn('shorebird_update_with_result', src)
         self.assertIn('shorebird_selection_status_json', src)
 
+    def test_expect_tampered_collects_refusal_when_gui_stays_open(self):
+        # Simulate a hardened desktop runner that logs config_digest_mismatch
+        # and refuses to boot Dart, keeping its empty GUI window alive until
+        # _launch_app kills it on timeout.
+        stub = self.work / 'stub_tampered.sh'
+        stub.write_text(
+            '#!/bin/sh\n'
+            'echo "ERROR: integrity check failed: config_digest_mismatch (42 us)" >&2\n'
+            'sleep 30\n',
+            encoding='utf-8',
+        )
+        stub.chmod(0o700)
+        args = e2e.build_parser().parse_args([
+            'run', '--execute', '--platform', 'linux', '--arch', 'x64',
+            '--work', str(self.work / 'w'), '--results', str(self.work / 'r'),
+            '--runtime-timeout', '2',
+        ])
+        driver = e2e.DesktopP4Lifecycle(args)
+        driver.data_dir = self.work / 'data'
+        driver.data_dir.mkdir(parents=True, exist_ok=True)
+        driver.linux_xdg_root = self.work / 'xdg'
+        driver.linux_xdg_root.mkdir(parents=True, exist_ok=True)
+        obs, integrity, _ = driver._launch_app('tampered', 'probe', app_exe=stub, expect_tampered=True)
+        self.assertIsNone(obs)
+        self.assertEqual(integrity['outcome'], 'refused')
+        self.assertEqual(integrity['code'], 'config_digest_mismatch')
+
 
 if __name__ == '__main__':
     unittest.main()

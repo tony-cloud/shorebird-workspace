@@ -1451,6 +1451,15 @@ Write-Output ("SHA256=" + $digest)
         self.pub_cache = self.work / 'pub-cache'
         self._snapshot_repo(ROOT / 'shorebird', self.cli_root)
         flutter_ref = self._snapshot_repo(ROOT / 'flutter', self.flutter_root)
+        # Stamp an exact 3.47.9 tag on HEAD of the disposable isolated Flutter
+        # clone so `flutter create` keeps `frameworkVersion == "3.47.9"` (not a
+        # pre-release ahead of an older tag, which fails the Windows ARM64
+        # `minimumSupportedWindowsArm64FlutterVersion = 3.47.9` check).
+        self.run_cmd('tag-isolated-flutter', [
+            'git', '-C', str(self.flutter_root),
+            '-c', 'user.name=shorebird-p4', '-c', 'user.email=p4@localhost',
+            'tag', '-a', '-f', '3.47.9', '-m', '3.47.9', 'HEAD',
+        ])
         shutil.copytree(self.args.pub_cache, self.pub_cache)
 
         out = self.args.engine_src / 'out' / self.args.host_engine
@@ -2121,11 +2130,24 @@ Write-Output ("SHA256=" + $digest)
             env['HOME'] = str(app_home)
             env.update(getattr(self, 'xdg_env', {}))
         exe = app_exe or self.runner
-        proc = subprocess.run(
-            [str(exe)], cwd=str(exe.parent), env=env,
-            stdin=subprocess.DEVNULL, capture_output=True, timeout=self.args.runtime_timeout,
-        )
-        raw_combined = proc.stdout + b'\n' + proc.stderr
+        # On a tampered bundle, hardened desktop engines log the integrity
+        # refusal and refuse to start Dart AOT (`Failed to create AOT data` on
+        # Linux GTK / early engine failure on Windows), so the empty GUI window
+        # may stay open until terminated. Bound the wait and collect its
+        # captured stdout/stderr on TimeoutExpired.
+        timeout = min(15, self.args.runtime_timeout) if expect_tampered else self.args.runtime_timeout
+        try:
+            proc = subprocess.run(
+                [str(exe)], cwd=str(exe.parent), env=env,
+                stdin=subprocess.DEVNULL, capture_output=True, timeout=timeout,
+            )
+            raw_combined = (proc.stdout or b'') + b'\n' + (proc.stderr or b'')
+        except subprocess.TimeoutExpired as exc:
+            if not expect_tampered:
+                raise
+            out_bytes = exc.stdout if isinstance(exc.stdout, bytes) else (exc.stdout or '').encode('utf-8', 'replace')
+            err_bytes = exc.stderr if isinstance(exc.stderr, bytes) else (exc.stderr or '').encode('utf-8', 'replace')
+            raw_combined = out_bytes + b'\n' + err_bytes
         self.last_app_tail = sanitized_tail_bytes(raw_combined)
         combined = raw_combined.decode('utf-8', 'replace')
         integrity = parse_integrity(combined)
