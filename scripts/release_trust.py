@@ -590,7 +590,8 @@ def _sign_command(args: argparse.Namespace) -> int:
                for domain in domains):
         print(f'error: message is outside the {requested_role} signer domain allowlist', file=sys.stderr)
         return 3
-    sys.stdout.write(base64.b64encode(ed25519_sign(seed, message)).decode('ascii') + '\n')
+    sys.stdout.buffer.write(base64.b64encode(ed25519_sign(seed, message)) + b'\n')
+    sys.stdout.buffer.flush()
     return 0
 
 

@@ -603,9 +603,9 @@ bool _completeEnrollment(String receipt) {{
   }}
 }}
 
-Future<bool> _enroll() async {{
+Future<Map<String, Object?>> _enroll() async {{
   final publicContext = await Isolate.run(_beginEnrollment);
-  if (publicContext == null) return false;
+  if (publicContext == null) return {{'ok': false, 'step': 'begin_null'}};
   final ca = base64Decode(_accountCaB64);
   final accountContext = SecurityContext(withTrustedRoots: false)
     ..setTrustedCertificatesBytes(ca);
@@ -625,10 +625,14 @@ Future<bool> _enroll() async {{
     if (response.statusCode != 200 ||
         response.contentLength < 1 ||
         response.contentLength > 8192) {{
-      return false;
+      return {{
+        'ok': false,
+        'step': 'bind_http_${{response.statusCode}}_len_${{response.contentLength}}',
+      }};
     }}
     final receipt = await utf8.decoder.bind(response).join();
-    return await Isolate.run(() => _completeEnrollment(receipt));
+    final ok = await Isolate.run(() => _completeEnrollment(receipt));
+    return {{'ok': ok, 'step': ok ? 'ok' : 'complete_false'}};
   }} finally {{
     client.close(force: true);
   }}
@@ -664,12 +668,21 @@ Future<void> main() async {{
   try {{
     final marker = _readOrCreateDataMarker(dataDir);
     final running = _runningPatch();
-    final result = switch (action) {{
-      'probe' => null,
-      'update' || 'refused-update' => await Isolate.run(_performUpdate),
-      'enroll' => await _enroll(),
-      _ => throw const FormatException('unknown action'),
-    }};
+    Object? result;
+    String? enrollStep;
+    switch (action) {{
+      case 'probe':
+        result = null;
+      case 'update':
+      case 'refused-update':
+        result = await Isolate.run(_performUpdate);
+      case 'enroll':
+        final enrolled = await _enroll();
+        result = enrolled['ok'];
+        enrollStep = enrolled['step'] as String?;
+      default:
+        throw const FormatException('unknown action');
+    }}
     final observation = {{
       'nonce': nonce,
       'content': _content,
@@ -677,6 +690,7 @@ Future<void> main() async {{
       'next': _nextPatch(),
       'selection': _selectionStatus(),
       'result': result,
+      if (enrollStep != null) 'enroll_step': enrollStep,
       'data_marker': marker,
     }};
     stdout.writeln('P4_LIVE ${{jsonEncode(observation)}}');
@@ -1013,8 +1027,10 @@ class DesktopP4Lifecycle:
         self.proxy_thread: threading.Thread | None = None
         self.server: subprocess.Popen | None = None
         self.keyring_proc: subprocess.Popen | None = None
+        self.linux_xdg_root: Path | None = None
         self.linux_install_root: Path | None = None
         self.linux_receipts: list[Path] = []
+        self.last_bind_error: str | None = None
         self.win_cert_thumbprint: str | None = None
         self.win_cert_sha256: str | None = None
         self.app_cache: Path | None = None
@@ -1158,20 +1174,34 @@ class DesktopP4Lifecycle:
 
     def _start_linux_secret_service(self) -> None:
         """Start an isolated unlocked gnome-keyring-daemon on the private D-Bus session."""
-        xdg_data = self.work / 'xdg-data'
-        xdg_cache = self.work / 'xdg-cache'
-        xdg_config = self.work / 'xdg-config'
-        for d in (xdg_data, xdg_cache, xdg_config):
+        bus_addr = os.environ.get('DBUS_SESSION_BUS_ADDRESS', '')
+        require(bus_addr.startswith('unix:') and ';' not in bus_addr,
+                'DBUS_SESSION_BUS_ADDRESS must be a single local unix: session bus')
+        # Place XDG_* directly under /tmp (root-owned sticky 1777) inside a
+        # private 0700 directory so OpenMarkerDirectory's strict ancestor check
+        # (`st_mode & 0o022 == 0` unless sticky root) never fails on CI runners
+        # whose $RUNNER_TEMP ancestors (e.g. /home/runner/work) are 0775.
+        xdg_root = Path('/tmp') / f'sb-p4-xdg-{uuid.uuid4().hex}'
+        xdg_root.mkdir(mode=0o700, parents=False, exist_ok=False)
+        os.chmod(xdg_root, 0o700)
+        self.linux_xdg_root = xdg_root
+        xdg_data = xdg_root / 'data'
+        xdg_cache = xdg_root / 'cache'
+        xdg_config = xdg_root / 'config'
+        xdg_run = xdg_root / 'run'
+        for d in (xdg_data, xdg_cache, xdg_config, xdg_run):
             d.mkdir(mode=0o700, parents=True, exist_ok=True)
+            os.chmod(d, 0o700)
         self.xdg_env = {
             'XDG_DATA_HOME': str(xdg_data),
             'XDG_CACHE_HOME': str(xdg_cache),
             'XDG_CONFIG_HOME': str(xdg_config),
+            'XDG_RUNTIME_DIR': str(xdg_run),
         }
         env = {**os.environ, **self.xdg_env}
         # Start gnome-keyring-daemon in foreground unlocked mode with ephemeral passphrase.
         proc = subprocess.Popen(
-            ['gnome-keyring-daemon', '--foreground', '--unlock', '--components=secrets'],
+            ['gnome-keyring-daemon', '--foreground', '--replace', '--unlock', '--components=secrets'],
             env=env,
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
@@ -1184,31 +1214,56 @@ class DesktopP4Lifecycle:
         self.keyring_proc = proc
         self.processes.append(proc)
 
-        def secrets_ready() -> bool:
+        # Poll GetNameOwner on org.freedesktop.DBus (NEVER calls org.freedesktop.secrets
+        # directly during wait, avoiding D-Bus service auto-activation of a separate
+        # locked daemon before our --unlock process claims the bus name).
+        def secrets_owned() -> bool:
+            require(proc.poll() is None, f'gnome-keyring-daemon exited early (code {proc.returncode})')
             r = subprocess.run(
+                ['gdbus', 'call', '--session', '--dest', 'org.freedesktop.DBus',
+                 '--object-path', '/org/freedesktop/DBus',
+                 '--method', 'org.freedesktop.DBus.GetNameOwner', 'org.freedesktop.secrets'],
+                env=env, capture_output=True, text=True, timeout=5,
+            )
+            return r.returncode == 0 and "':" in r.stdout
+
+        wait_for(secrets_owned, 15, 'org.freedesktop.secrets D-Bus owner')
+
+        def default_unlocked() -> str | None:
+            require(proc.poll() is None, f'gnome-keyring-daemon exited (code {proc.returncode})')
+            r_def = subprocess.run(
                 ['gdbus', 'call', '--session', '--dest', 'org.freedesktop.secrets',
                  '--object-path', '/org/freedesktop/secrets',
                  '--method', 'org.freedesktop.Secret.Service.ReadAlias', 'default'],
                 env=env, capture_output=True, text=True, timeout=5,
             )
-            return r.returncode == 0
-
-        wait_for(secrets_ready, 15, 'org.freedesktop.secrets D-Bus service')
-        # Ensure persistent 'default' collection exists and is distinct from 'session'.
-        r_alias = subprocess.run(
-            ['gdbus', 'call', '--session', '--dest', 'org.freedesktop.secrets',
-             '--object-path', '/org/freedesktop/secrets',
-             '--method', 'org.freedesktop.Secret.Service.ReadAlias', 'default'],
-            env=env, capture_output=True, text=True, check=True, timeout=5,
-        )
-        if "'/'" in r_alias.stdout:
-            subprocess.run(
+            r_ses = subprocess.run(
                 ['gdbus', 'call', '--session', '--dest', 'org.freedesktop.secrets',
                  '--object-path', '/org/freedesktop/secrets',
-                 '--method', 'org.freedesktop.Secret.Service.CreateCollection',
-                 "{'org.freedesktop.Secret.Collection.Label': <'login'>}", 'default'],
-                env=env, capture_output=True, text=True, check=True, timeout=10,
+                 '--method', 'org.freedesktop.Secret.Service.ReadAlias', 'session'],
+                env=env, capture_output=True, text=True, timeout=5,
             )
+            if r_def.returncode != 0 or r_ses.returncode != 0:
+                return None
+            m_def = re.search(r"'(/[^']*)'", r_def.stdout)
+            m_ses = re.search(r"'(/[^']*)'", r_ses.stdout)
+            if not m_def or not m_ses:
+                return None
+            default_col, session_col = m_def.group(1), m_ses.group(1)
+            if default_col == '/' or default_col == session_col:
+                return None
+            r_lock = subprocess.run(
+                ['gdbus', 'call', '--session', '--dest', 'org.freedesktop.secrets',
+                 '--object-path', default_col,
+                 '--method', 'org.freedesktop.DBus.Properties.Get',
+                 'org.freedesktop.Secret.Collection', 'Locked'],
+                env=env, capture_output=True, text=True, timeout=5,
+            )
+            if r_lock.returncode == 0 and '<false>' in r_lock.stdout:
+                return default_col
+            return None
+
+        wait_for(default_unlocked, 15, 'unlocked persistent Secret Service default collection')
 
     def _provision_windows_authenticode_cert(self) -> tuple[str, str]:
         """Create an ephemeral self-signed Authenticode cert in LocalMachine\\My + Root."""
@@ -1509,8 +1564,8 @@ Write-Output ("SHA256=" + $digest)
         trust_doc = build_artifact_trust_json(cat_key_meta['key_id'], cat_pub)
         sig_bytes = canonical_json(sig_doc)
         flutter_versions = {
-            'frameworkVersion': '3.47.8',
-            'flutterVersion': '3.47.8',
+            'frameworkVersion': '3.47.9',
+            'flutterVersion': '3.47.9',
             'frameworkRevision': flutter_ref,
             'engineRevision': engine_rev,
             'frameworkCommitDate': flutter_commit_date,
@@ -1535,7 +1590,7 @@ Write-Output ("SHA256=" + $digest)
         (self.flutter_root / 'bin/cache/engine.realm').write_text('\n', encoding='utf-8', newline='\n')
         (self.flutter_root / 'bin/cache/flutter.version.json').write_bytes(canonical_json(flutter_versions))
         (self.flutter_root / 'bin/cache/engine_stamp.json').write_bytes(canonical_json(engine_stamp_meta))
-        (self.flutter_root / 'version').write_text('3.47.8\n', encoding='utf-8', newline='\n')
+        (self.flutter_root / 'version').write_text('3.47.9\n', encoding='utf-8', newline='\n')
         for internal_dir in (self.flutter_root / 'bin/internal', self.cli_root / 'bin/internal'):
             internal_dir.mkdir(parents=True, exist_ok=True)
             (internal_dir / 'engine.version').write_text(engine_rev + '\n', encoding='utf-8', newline='\n')
@@ -1992,7 +2047,10 @@ Write-Output ("SHA256=" + $digest)
             self.binding_context = public
             self.binding = reply
             return 200, reply
-        except Exception:
+        except Exception as error:
+            self.last_bind_error = (
+                str(error)[:120] if isinstance(error, FixtureError) else type(error).__name__
+            )
             return 403, {}
 
     def _assign(self, variant: str, *, until: int | None = None, denied: bool = False) -> None:
@@ -2043,8 +2101,9 @@ Write-Output ("SHA256=" + $digest)
             'SHOREBIRD_P4_DATA_DIR': str(self.data_dir),
         })
         if self.platform == 'linux':
-            app_home = self.work / 'app-home'
+            app_home = (self.linux_xdg_root / 'home') if self.linux_xdg_root is not None else (self.work / 'app-home')
             app_home.mkdir(mode=0o700, exist_ok=True)
+            os.chmod(app_home, 0o700)
             env['HOME'] = str(app_home)
             env.update(getattr(self, 'xdg_env', {}))
         exe = app_exe or self.runner
@@ -2137,7 +2196,11 @@ Write-Output ("SHA256=" + $digest)
             # 4. Real P-256 installation enrollment + proof replay rejection
             obs_en, _, traffic_en = self._launch_app('enroll', 'enroll', expected_content='base',
                                                      expected_running=0, mutation='capture-enrollment')
-            require(obs_en['result'] is True and self.binding is not None, 'P-256 installation enrollment failed')
+            detail = f"step={obs_en.get('enroll_step')} bound={self.binding is not None}"
+            if self.last_bind_error:
+                detail += f" bind_error={self.last_bind_error}"
+            require(obs_en['result'] is True and self.binding is not None,
+                    f'P-256 installation enrollment failed ({detail})')
             if traffic_en.redemption is not None:
                 replay = self.api.send('POST', REDEEM, traffic_en.redemption, expected=(403,), authenticated=False)
                 require(replay.get('code') == 'challenge_invalid', 'Enrollment proof replay was not rejected')
@@ -2252,6 +2315,9 @@ Write-Output ("SHA256=" + $digest)
         self.logs.clear()
         if self.platform == 'linux':
             self._cleanup_linux_protected()
+            if self.linux_xdg_root is not None and self.linux_xdg_root.exists():
+                _rmtree_safe(self.linux_xdg_root)
+                self.linux_xdg_root = None
         else:
             self._cleanup_windows_authenticode_cert()
             if getattr(self, 'app_id', None):

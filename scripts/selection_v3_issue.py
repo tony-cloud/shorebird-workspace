@@ -68,9 +68,10 @@ def sign_envelope(kind, payload, keys, signers, threshold=1):
             signature = ac.ed25519_sign(signer, message)
         else:
             output = invoke(signer, ['--role', role, '--key-id', kid, '--message', message.decode('ascii')],
-                            89, purpose=f'{role} signer')
+                            90, purpose=f'{role} signer')
             try:
-                signature = v.unb64(output.removesuffix(b'\n').decode('ascii'), 64, exact=64)
+                trimmed = output.removesuffix(b'\r\n') if output.endswith(b'\r\n') else output.removesuffix(b'\n')
+                signature = v.unb64(trimmed.decode('ascii'), 64, exact=64)
             except UnicodeDecodeError:
                 raise v.WireError('malformed', 'non-ASCII signer output') from None
         require(rt.strict_ed25519_verify(keys[kid], message, signature),
