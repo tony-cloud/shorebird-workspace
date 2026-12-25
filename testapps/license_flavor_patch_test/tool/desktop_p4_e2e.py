@@ -478,7 +478,8 @@ def extract_manifest_sha256(compiled_yaml: bytes) -> str:
 
 def desktop_p4_main_dart(account_ca_pem: bytes, bind_url: str, account_session: str) -> str:
     """Stock Dart desktop app exercising real Protocol 3 FFI + persistent data marker."""
-    return f'''import 'dart:convert';
+    return f'''import 'dart:async';
+import 'dart:convert';
 import 'dart:ffi' hide Size;
 import 'dart:ffi' as ffi show Size;
 import 'dart:io';
@@ -657,13 +658,19 @@ String _readOrCreateDataMarker(String dirPath) {{
   return hex;
 }}
 
-Future<void> main() async {{
+void main() {{
   WidgetsFlutterBinding.ensureInitialized();
   runApp(
     const MaterialApp(
       home: Scaffold(body: Center(child: Text('P4 desktop content: $_content'))),
     ),
   );
+  // Return synchronously from main() so Flutter's _runMain invokes
+  // _reportShorebirdMainResult(true) before our P4 action runs and exits.
+  Timer.run(_runP4Action);
+}}
+
+Future<void> _runP4Action() async {{
   final env = Platform.environment;
   final nonce = env['SHOREBIRD_P4_NONCE'] ?? '';
   final action = env['SHOREBIRD_P4_ACTION'] ?? 'probe';
