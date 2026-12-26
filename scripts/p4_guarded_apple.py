@@ -378,20 +378,39 @@ class GuardedApple(apple.DaliMaster):
                 'Expected a private, direct fixture control file')
         return read_file(path, 512)
 
-    def storage_identity(self):
-        direct(self.storage)
-        result = []
-        for path in (self.container, self.storage):
-            info = path.lstat()
-            require(stat.S_ISDIR(info.st_mode) and info.st_uid == self.uid, 'Foreign disposable app storage')
-            result.extend((info.st_dev, info.st_ino))
-        return tuple(result)
+    def storage_identity(self, *, prelaunch=False):
+        require(self.container == self.home / 'Library/Containers' / BUNDLE_ID and
+                self.storage == self.container / 'Data' / _guard().EVIDENCE_RELATIVE,
+                'Unexpected disposable storage path')
+        direct(self.container)
+        pin = getattr(self.run.args, 'apple_empty_shell', None)
+        try:
+            shell = self.container.lstat()
+        except FileNotFoundError:
+            require(prelaunch and pin is None, 'Missing disposable app container')
+            return None
+        require(stat.S_ISDIR(shell.st_mode) and shell.st_uid == self.uid,
+                'Foreign disposable app container')
+        if pin is not None:
+            require(pin == f'{self.uid}:{shell.st_dev}:{shell.st_ino}',
+                    'Disposable app container differs from the approved shell')
+        # The OS can create the container before main. Only a pinned shell
+        # with no fixture directory is eligible for a fresh claim.
+        for path in (self.container / 'Data', self.storage.parent, self.storage):
+            try:
+                info = path.lstat()
+            except FileNotFoundError:
+                require(prelaunch and pin is not None, 'Missing disposable storage ownership evidence')
+                return None
+            require(stat.S_ISDIR(info.st_mode) and info.st_uid == self.uid and info.st_dev == shell.st_dev,
+                    'Foreign or redirected disposable app storage')
+        require(not prelaunch or pin is None, 'Approved shell already contains disposable app storage')
+        return shell.st_dev, shell.st_ino, info.st_dev, info.st_ino
 
     def clean_slot(self):
-        direct(self.storage)
-        if not self.container.exists():
+        identity = self.storage_identity(prelaunch=True)
+        if identity is None:
             return b''
-        identity = self.storage_identity()
         require({item.name for item in self.storage.iterdir()} == {'p4-clean'},
                 'Existing disposable container lacks exclusive cleanup evidence')
         marker = self.read_control('p4-clean')
@@ -542,6 +561,6 @@ class GuardedApple(apple.DaliMaster):
 
         candidates = (self.run.project, self.run.work / APP_NAME,
                       *(self.run.work / name for name in ('tampered', 'blob-store', 'release-approval',
-                                                          'tmp', 'config', 'cache', 'data', 'home', 'pub-cache')))
+                                                          'tmp', 'config', 'cache', 'data', 'pub-cache')))
         return [('remove-private-disposable-artifacts', lambda path=path: remove_tree(path))
                 for path in candidates if path.is_dir() and not path.is_symlink()]

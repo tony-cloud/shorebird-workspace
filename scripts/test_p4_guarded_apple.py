@@ -96,6 +96,8 @@ class GuardedAppleTests(unittest.TestCase):
         self.assertNotIn('Application Support', swift)
         self.assertNotIn(apple.BUNDLE_ID, swift)
         self.assertIn('Library/ShorebirdHostTest', swift)
+        self.assertIn('guard Darwin.mkdir(support.path, 0o700) == 0', swift)
+        self.assertNotIn('createDirectory(at: support', swift)
         self.assertIn('let scopedAlias = scope + ":" + alias', swift)
         self.assertIn('"open-shorebird.install.v3:" + scopedAlias', swift)
         self.assertIn('"open-shorebird.key-cache.v3:" + scopedAlias', swift)
@@ -266,6 +268,77 @@ class GuardedAppleTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 guarded.direct(self.work / component / 'unused')
 
+    def pin_shell(self):
+        shell = self.host.container.lstat()
+        self.run.args.apple_empty_shell = f'{shell.st_uid}:{shell.st_dev}:{shell.st_ino}'
+
+    def test_only_the_exact_approved_shell_with_absent_storage_allows_first_launch(self):
+        host = self.host
+        self.run.args.apple_empty_shell = '1:2:3'
+        with self.assertRaisesRegex(apple.AppleError, 'Missing disposable app container'):
+            host.clean_slot()
+        self.storage.parent.mkdir(parents=True)
+        sibling = host.container / 'unrelated'
+        sibling.write_bytes(b'untouched')
+        shell = host.container.lstat()
+        for pin in (None, '', f'{shell.st_uid + 1}:{shell.st_dev}:{shell.st_ino}',
+                    f'{shell.st_uid}:{shell.st_dev + 1}:{shell.st_ino}',
+                    f'{shell.st_uid}:{shell.st_dev}:{shell.st_ino + 1}'):
+            self.run.args.apple_empty_shell = pin
+            with self.subTest(pin=pin), self.assertRaises(apple.AppleError):
+                host.clean_slot()
+        self.pin_shell()
+        with patch.object(Path, 'iterdir', side_effect=AssertionError('unexpected enumeration')):
+            self.assertEqual(host.clean_slot(), b'')
+        with patch.object(host, 'uid', shell.st_uid + 1), self.assertRaisesRegex(apple.AppleError, 'Foreign'):
+            host.clean_slot()
+        with patch.object(host, 'storage', sibling), self.assertRaisesRegex(apple.AppleError, 'path'):
+            host.clean_slot()
+        self.storage.mkdir()
+        with self.assertRaisesRegex(apple.AppleError, 'already contains'):
+            host.clean_slot()
+        self.assertEqual(list(self.storage.iterdir()), [])
+        self.assertEqual(sibling.read_bytes(), b'untouched')
+
+    def test_pinned_shell_rejects_redirection_and_replacement_before_or_after_claim(self):
+        host = self.host
+        host.container.mkdir(parents=True)
+        self.pin_shell()
+        data = host.container / 'Data'
+        data.symlink_to(self.work / 'absent', target_is_directory=True)
+        with self.assertRaisesRegex(apple.AppleError, 'redirected'):
+            host.clean_slot()
+        data.unlink()
+        self.assertEqual(host.clean_slot(), b'')
+        self.mark_owned(host)
+        original = host.container.rename(self.work / 'original')
+        host.container.mkdir()
+        with self.assertRaisesRegex(apple.AppleError, 'approved shell'):
+            host.clean_slot()
+        with patch.object(host, 'check_user'), patch.object(host, 'start') as start, \
+                self.assertRaisesRegex(apple.AppleError, 'approved shell'):
+            host.cleanup()
+        start.assert_not_called()
+        self.assertTrue((original / 'Data' / self.guard.EVIDENCE_RELATIVE / 'p4-owner').is_file())
+        self.run.event.assert_not_called()
+
+    def test_early_exit_before_ownership_cannot_confirm_cleanup_or_enroll_a_shell(self):
+        host = self.host
+        self.storage.parent.mkdir(parents=True)
+        self.pin_shell()
+        self.assertEqual(host.clean_slot(), b'')
+        host.launched = True
+        with patch.object(host, 'check_user'), patch.object(host, 'start') as start, \
+                self.assertRaisesRegex(apple.AppleError, 'ownership evidence'):
+            host.cleanup()
+        start.assert_not_called()
+        self.run.event.assert_not_called()
+        self.assertFalse(self.storage.exists())
+
+    def test_build_home_is_excluded_from_recursive_fixture_cleanup(self):
+        (self.work / 'home').mkdir()
+        self.assertEqual(self.host.cleanup_files(), [])
+
     def test_cleanup_proof_allows_only_fresh_enrollment_and_preserves_container(self):
         host = self.host
         self.mark_owned(host)
@@ -280,6 +353,10 @@ class GuardedAppleTests(unittest.TestCase):
         self.run.app_id = str(uuid.uuid4())
         new = self.make_host()
         self.assertEqual(new.clean_slot(), (self.storage / 'p4-clean').read_bytes())
+        self.pin_shell()
+        with self.assertRaisesRegex(apple.AppleError, 'already contains'):
+            new.clean_slot()
+        del self.run.args.apple_empty_shell
         with self.assertRaises(apple.AppleError):
             host.clean_slot()
         new.payload.mkdir(parents=True)

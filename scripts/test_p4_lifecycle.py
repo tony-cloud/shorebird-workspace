@@ -766,6 +766,20 @@ class DisposableAppleTests(unittest.TestCase):
                     live.main(argv)
             start.assert_not_called()
 
+    def test_empty_shell_requires_disposable_mode_and_exact_decimal_pin(self):
+        from contextlib import redirect_stderr
+        from io import StringIO
+        flag = '--apple-empty-shell'
+        pin = '501:16777300:4567'
+        self.assertEqual(live.parser().parse_args([*self.argv, flag, pin]).apple_empty_shell, pin)
+        with mock_patch.object(live, 'fresh_dir') as start, redirect_stderr(StringIO()):
+            for invalid in ('', '501', '501:2', '0501:2:3', '501:0:3', '501:2:03', '501:2:3:4'):
+                with self.subTest(pin=invalid), self.assertRaises(SystemExit):
+                    live.main([*self.argv, flag, invalid])
+            with self.assertRaises(SystemExit):
+                live.main(['--runtime', 'interpreter', '--apple-isolated-user', 'user', flag, pin])
+            start.assert_not_called()
+
     def test_only_go_metadata_probe_omits_home_and_user_configuration(self):
         run = live.Lifecycle(self.args, self.work)
         run.server_bin = self.work / 'server'
@@ -780,7 +794,7 @@ class DisposableAppleTests(unittest.TestCase):
         self.assertEqual((env['GOENV'], env['GOTOOLCHAIN']), ('off', 'local'))
         self.assertEqual(env['TMPDIR'], str(self.work / 'tmp'))
         self.assertEqual(run.env, original)
-        self.assertEqual(run.env['HOME'], str(self.work / 'home'))
+        self.assertEqual(run.env['HOME'], str(self.work / 'home/publisher'))
         self.assertEqual(run.env['XDG_CONFIG_HOME'], str(self.work / 'config'))
 
     @unittest.skipUnless(shutil.which('go'), 'Go needed to inspect a real embedded build record')
@@ -954,7 +968,7 @@ class DisposableAppleTests(unittest.TestCase):
         run.apple_cache = Mock()
         run.apple_cache.names = {'patch', 'macos-full-engine', 'macos-full-gen-snapshot'}
         run.apple_cache.evidence.return_value = {}
-        self.assertEqual(run.env['HOME'], str(self.work / 'home'))
+        self.assertEqual(run.env['HOME'], str(self.work / 'home/publisher'))
         self.assertEqual(run.env['SHOREBIRD_ARTIFACT_BASE_URL'], 'https://local.invalid')
         self.assertEqual(run.env['SHOREBIRD_ARTIFACT_OFFLINE'], '1')
 

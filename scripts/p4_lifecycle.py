@@ -39,6 +39,7 @@ import install_toolchain
 import p4_apple_lifecycle as apple
 from p4_dalimaster_guest import ParallelsDaliMaster
 import p4_local_scope
+from p4_publisher_home import PublisherHome
 import p4_signed_macos as signed_macos
 import provision_release_keys as provision
 import release_trust
@@ -1186,12 +1187,11 @@ class Lifecycle:
             path = work / relative
             path.mkdir(mode=0o700, exist_ok=resume)
             self.env[name] = str(path)
-        self.android_home = None
+        self.android_home = self.publisher_home = None
         self.disposable = getattr(args, 'apple_disposable', False)
         if self.disposable:
-            home = work / 'home'
-            home.mkdir(mode=0o700)
-            self.env.update(HOME=str(home), TMP=self.env['TMPDIR'], TEMP=self.env['TMPDIR'],
+            self.publisher_home = PublisherHome(work)
+            self.env.update(HOME=str(self.publisher_home.home), TMP=self.env['TMPDIR'], TEMP=self.env['TMPDIR'],
                             SHOREBIRD_ORIGIN_MODE='split', SHOREBIRD_ARTIFACT_OFFLINE='1',
                             SHOREBIRD_ARTIFACT_BASE_URL='https://local.invalid')
         if args.runtime == 'native-aot':
@@ -1338,6 +1338,9 @@ class Lifecycle:
     def preflight(self):
         if self.args.database == 'postgres' and self.args.postgres_bin is None:
             raise InputRequired('PostgreSQL requires native initdb, pg_isready and postgres binaries')
+        if self.publisher_home:
+            self.publisher_home.attach()
+            self.event('publisher-home-mounted', filesystem='apfs', ownership=True)
         self.preflight_issuer_python()
         if self.platform == apple.PLATFORM:
             if self.disposable:
@@ -1392,7 +1395,7 @@ class Lifecycle:
             'scripts/p4_dalimaster_guest.py', 'testapps/p4_dalimaster/macos/p4_guest.zsh',
         ) if self.apple else ('testapps/p4_live/android/MainActivity.kt',)
         if self.disposable:
-            fixture_files = ('scripts/p4_signed_macos.py',
+            fixture_files = ('scripts/p4_signed_macos.py', 'scripts/p4_publisher_home.py',
                              'scripts/signed_ios_launcher.py', 'scripts/signed_ios_overlay.py', *guarded.FIXTURE_FILES)
         self.receipt['inputs'] = {
             'toolchain': {key: self.selected[key] for key in (
@@ -2617,6 +2620,8 @@ class Lifecycle:
                        for private in self.private_inputs)
         if self.apple:
             actions.extend(self.apple.cleanup_files())
+        if self.publisher_home:
+            actions.append(('remove-owned-publisher-home', lambda: self.publisher_home.close(self.processes)))
         errors = cleanup_actions(actions)
         if errors:
             self.receipt['cleanup_errors'] = errors
@@ -2683,6 +2688,8 @@ def parser():
     runtime = result.add_mutually_exclusive_group()
     runtime.add_argument('--apple-disposable', action='store_true',
                          help='use a signed read-only macOS publisher and a guarded P4 Live app')
+    result.add_argument('--apple-empty-shell', metavar='UID:DEV:INO',
+                        help='pin an existing empty disposable macOS app container')
     result.add_argument('--cli-sha256', help='independently retained signed macOS launcher SHA-256')
     result.add_argument('--engine-code-sha256', help='independent normalized arm64 FlutterMacOS code SHA-256')
     runtime.add_argument('--apple-isolated-user', help='existing dedicated foreground macOS login')
@@ -2711,6 +2718,9 @@ def main(argv=None):
     options = parser()
     args = options.parse_args(argv)
     os.umask(0o077)
+    if args.apple_empty_shell is not None and (not args.apple_disposable or not re.fullmatch(
+            r'[1-9][0-9]*:[1-9][0-9]*:[1-9][0-9]*', args.apple_empty_shell)):
+        options.error('--apple-empty-shell requires --apple-disposable and a UID:DEV:INO pin')
     if args.apple_disposable:
         try:
             signed_macos.check_paths(args)
