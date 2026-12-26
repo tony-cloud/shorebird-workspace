@@ -39,6 +39,7 @@ import install_toolchain
 import p4_apple_lifecycle as apple
 from p4_dalimaster_guest import ParallelsDaliMaster
 import p4_local_scope
+import p4_signed_macos as signed_macos
 import provision_release_keys as provision
 import release_trust
 import selection_v3 as wire
@@ -230,7 +231,7 @@ def fixture_tls(work):
 
 @dataclass(frozen=True)
 class AppleOperatorAuthority:
-    cache: apple.ManagedAppleCache
+    cache: apple.ManagedAppleCache | signed_macos.SignedMacOSCache
     selection_sha256: str
     root_pin: bytes
     release_bundle: bytes
@@ -241,28 +242,42 @@ def installed_producer(args, store):
         if getattr(args, name) is None:
             raise InputRequired('Managed install, independent selection, signer trust and offline transfer store are required')
     apple_authority = None
+    disposable = getattr(args, 'apple_disposable', False)
     volumes = None
     if args.runtime == 'interpreter':
         if args.local_scope is None:
             raise InputRequired('Supply the independently provisioned --local-scope for the Apple producer')
         p4_local_scope.require_host(apple.HOST)
-        volumes = BootVolumes.live()
         root = args.managed_install.absolute()
-        apple.ManagedAppleCache.verify_ancestors(root, volumes)
+        if disposable:
+            signed_macos.check_independent_inputs(args)
+        else:
+            volumes = BootVolumes.live()
+            apple.ManagedAppleCache.verify_ancestors(root, volumes)
         inputs = {'volumes': volumes, 'transfer': args.transfer_store, 'managed_root': root.parent.parent}
-        selection_bytes = p4_local_scope.read_apple_authority(args.selection, 64 * 1024, **inputs)
+
+        def read_authority(path):
+            if disposable:
+                return install_toolchain._read(path, 64 * 1024)
+            return p4_local_scope.read_apple_authority(path, 64 * 1024, **inputs)
+
+        selection_bytes = read_authority(args.selection)
         selected = install_toolchain.parse_selection(selection_bytes)
-        scope_bytes = p4_local_scope.read_independent_scope(args.local_scope, installer_uid=0, **inputs)
+        scope_bytes = p4_local_scope.read_independent_scope(
+            args.local_scope, installer_uid=os.geteuid() if disposable else 0, **inputs)
         scope = p4_local_scope.parse_scope(scope_bytes)
         require(scope['scope'] == p4_local_scope.APPLE_SCOPE,
                 'Managed Apple interpreter closure requires its independently supplied protected scope')
-        signer_policy = p4_local_scope.read_apple_authority(args.signer_trust, 64 * 1024, **inputs)
+        signer_policy = read_authority(args.signer_trust)
         bundle = install_toolchain._read(args.trust_dir / 'p4-release-trust.json', 32 * 1024)
         p4_local_scope.validate_scope_binding(scope, selected, signer_policy, bundle)
         root_pin = base64.b64decode(selected['release_root'], validate=True)
         require(root_pin == store.pin_bytes() == install_toolchain._read(args.trust_dir / 'p4-root.json', 64 * 1024),
                 'Producer and disposable release root differ')
-        managed_cache = apple.ManagedAppleCache.open(root, selected['toolchain_id'], volumes=volumes)
+        if disposable:
+            managed_cache = signed_macos.SignedMacOSCache.open(args, selected, scope_bytes)
+        else:
+            managed_cache = apple.ManagedAppleCache.open(root, selected['toolchain_id'], volumes=volumes)
         require_installed_scope(root, scope_bytes, volumes=volumes, inventory=managed_cache.inventory)
         apple_authority = AppleOperatorAuthority(managed_cache, wire.H(selection_bytes), root_pin, bundle)
     else:
@@ -296,7 +311,7 @@ def installed_producer(args, store):
     transfer = args.transfer_store / relative
     picked = transfer / install_toolchain.CATALOG
     sig = transfer / (install_toolchain.CATALOG + '.sig')
-    if volumes is None:
+    if apple_authority is None:
         require(digest(picked) == selected['catalog_sha256'] and
                 digest(internal / install_toolchain.CATALOG) == digest(picked) and
                 digest(internal / sig.name) == digest(sig),
@@ -305,9 +320,10 @@ def installed_producer(args, store):
     else:
         catalog_bytes = install_toolchain._read(picked, 8 * 1024 * 1024)
         signature = install_toolchain._read(sig, 16 * 1024)
+        read_installed = volumes.read_file if volumes else install_toolchain._read
         require(wire.H(catalog_bytes) == selected['catalog_sha256'] and
-                volumes.read_file(internal / picked.name, len(catalog_bytes) + 1) == catalog_bytes and
-                volumes.read_file(internal / sig.name, len(signature) + 1) == signature,
+                read_installed(internal / picked.name, len(catalog_bytes) + 1) == catalog_bytes and
+                read_installed(internal / sig.name, len(signature) + 1) == signature,
                 'Verified store and installed catalog bytes differ')
     signed_catalog, _ = catalog.verify_catalog(
         catalog_bytes, signature, catalog.strict_loads(signer_policy),
@@ -324,6 +340,8 @@ def installed_producer(args, store):
         inventory = apple_authority.cache.inventory if apple_authority else None
         installed_local_record(root, transfer, selected, signed_catalog, scope, volumes=volumes, inventory=inventory)
     if apple_authority is not None:
+        if disposable:
+            managed_cache.check_producer(transfer, selected, scope_bytes, signed_catalog, signer_policy, bundle)
         require(not os.path.lexists(root / install_toolchain.GRADLE_STATE),
                 'Apple interpreter closure must not carry Android Gradle enrollment')
     elif scope is not None:
@@ -1143,6 +1161,8 @@ def write_diagnostics(path, report):
 
 
 class Lifecycle:
+    disposable = False
+    apple_name = apple.APP_NAME
     wait_for = staticmethod(wait_for)
     validate_status = staticmethod(validate_status)
 
@@ -1167,6 +1187,13 @@ class Lifecycle:
             path.mkdir(mode=0o700, exist_ok=resume)
             self.env[name] = str(path)
         self.android_home = None
+        self.disposable = getattr(args, 'apple_disposable', False)
+        if self.disposable:
+            home = work / 'home'
+            home.mkdir(mode=0o700)
+            self.env.update(HOME=str(home), TMP=self.env['TMPDIR'], TEMP=self.env['TMPDIR'],
+                            SHOREBIRD_ORIGIN_MODE='split', SHOREBIRD_ARTIFACT_OFFLINE='1',
+                            SHOREBIRD_ARTIFACT_BASE_URL='https://local.invalid')
         if args.runtime == 'native-aot':
             home = work / 'home'
             home.mkdir(mode=0o700)
@@ -1193,7 +1220,12 @@ class Lifecycle:
         self.apple_cache = None
         self.platform = apple.PLATFORM if args.runtime == 'interpreter' else 'android'
         self.runtime_profile = apple.RUNTIME if self.platform == apple.PLATFORM else 'native-aot'
-        self.fixture_name = 'DaliMaster' if self.platform == apple.PLATFORM else 'Android'
+        if self.disposable:
+            self.fixture_name, self.installed_evidence = 'P4 Live', 'installed-macos-disposable'
+        elif self.platform == apple.PLATFORM:
+            self.fixture_name, self.installed_evidence = 'DaliMaster', 'installed-macos-dalimaster'
+        else:
+            self.fixture_name, self.installed_evidence = 'Android', 'installed-android'
         self.patches = {}
         self.status = 'blocked'
         self.phase = 'input-validation'
@@ -1263,7 +1295,7 @@ class Lifecycle:
         self.phase = name
         self.android_failures.clear()
         if evidence is None:
-            evidence = 'installed-macos-dalimaster' if self.apple else 'installed-android'
+            evidence = self.installed_evidence
         row = {'name': name, 'evidence_class': evidence, 'status': 'running'}
         self.receipt['stages'].append(row)
         self.event('stage-start', phase=name)
@@ -1308,9 +1340,14 @@ class Lifecycle:
             raise InputRequired('PostgreSQL requires native initdb, pg_isready and postgres binaries')
         self.preflight_issuer_python()
         if self.platform == apple.PLATFORM:
-            if not (self.args.apple_isolated_user or self.args.apple_vm_ssh):
-                raise InputRequired('Provide an existing dedicated macOS login or authenticated Parallels guest SSH target')
-            host = ParallelsDaliMaster if self.args.apple_vm_ssh else apple.DaliMaster
+            if self.disposable:
+                import p4_guarded_apple as guarded
+                host = guarded.GuardedApple
+                self.apple_name = guarded.APP_NAME
+            else:
+                if not (self.args.apple_isolated_user or self.args.apple_vm_ssh):
+                    raise InputRequired('Provide an existing dedicated macOS login or authenticated Parallels guest SSH target')
+                host = ParallelsDaliMaster if self.args.apple_vm_ssh else apple.DaliMaster
             self.apple = self.host = host(self)
         else:
             self.preflight_android()
@@ -1334,8 +1371,9 @@ class Lifecycle:
             write_private(self.release_trust_path, authority.release_bundle)
             self.receipt['apple_cache_authority'] = self.apple_cache.evidence()
             self.apple.preflight()
-            import pwd
-            self.env['HOME'] = pwd.getpwuid(os.getuid()).pw_dir
+            if not self.disposable:
+                import pwd
+                self.env['HOME'] = pwd.getpwuid(os.getuid()).pw_dir
         else:
             self.release_pin_path = self.store.dir / 'p4-root.json'
             self.release_trust_path = self.args.trust_dir / 'p4-release-trust.json'
@@ -1345,7 +1383,7 @@ class Lifecycle:
                             SHOREBIRD_ARTIFACT_BASE_URL=WARMED_ARTIFACT_ORIGIN)
             if self.args.official_artifact_origin:
                 self.env['FLUTTER_STORAGE_BASE_URL'] = artifact_origin(self.args.official_artifact_origin)
-        self.cli = self.install / 'bin/shorebird'
+        self.cli = self.apple_cache.cli if self.disposable else self.install / 'bin/shorebird'
         self.flutter = self.install / 'flutter/bin/flutter'
         fixture_files = (
             'scripts/p4_apple_lifecycle.py', 'testapps/p4_dalimaster/lib/observation.dart',
@@ -1353,6 +1391,9 @@ class Lifecycle:
             'testapps/p4_dalimaster/macos/P4Observation.swift',
             'scripts/p4_dalimaster_guest.py', 'testapps/p4_dalimaster/macos/p4_guest.zsh',
         ) if self.apple else ('testapps/p4_live/android/MainActivity.kt',)
+        if self.disposable:
+            fixture_files = ('scripts/p4_signed_macos.py',
+                             'scripts/signed_ios_launcher.py', 'scripts/signed_ios_overlay.py', *guarded.FIXTURE_FILES)
         self.receipt['inputs'] = {
             'toolchain': {key: self.selected[key] for key in (
                 'toolchain_id', 'catalog_sha256', 'security_profile', 'diversification_profile_id',
@@ -1455,7 +1496,8 @@ class Lifecycle:
         catalog_sha256 = self.selected['catalog_sha256']
         marker = self.install / 'bin/internal/shorebird_install.tsv'
         if getattr(self, 'apple', None):
-            marker_data = BootVolumes.live().read_file(marker, 513)
+            marker_data = (install_toolchain._read(marker, 512) if self.disposable else
+                           BootVolumes.live().read_file(marker, 513))
             require(len(marker_data) <= 512, 'Invalid managed producer host')
             installed = marker_data.decode().strip().split('\t')
         else:
@@ -1464,7 +1506,7 @@ class Lifecycle:
                 re.fullmatch(r'(darwin|linux)-(arm64|x64)', installed[1]), 'Invalid managed producer host')
         host = installed[1]
         if getattr(self, 'apple', None):
-            require(host == apple.HOST, 'DaliMaster requires the managed darwin-arm64 producer')
+            require(host == apple.HOST, 'The macOS fixture requires the managed darwin-arm64 producer')
             self.prepare_apple_build_dependencies()
             return
         resolver = [self.flutter, '--no-version-check', 'shorebird-resolve-artifacts']
@@ -1523,6 +1565,11 @@ class Lifecycle:
                     canonical.stat().st_size == report['size'] and digest(canonical) == report['sha256'],
                     'Verified Apple tool differs from its protected inventory')
             tools[tool] = {'canonical_path': str(canonical), 'size': report['size'], 'sha256': report['sha256']}
+        if self.disposable:
+            import p4_guarded_apple as guarded
+            engine = tools['macos-full-engine']
+            engine['code_sha256'] = guarded.verify_engine_binary(
+                Path(engine['canonical_path']), self.args.engine_code_sha256, self.work / 'tmp')
         self.apple_managed_command('verify-managed-apple-interpreter-cache',
                                    [self.flutter, '--no-version-check', 'precache', '--macos', '--offline'])
         self.receipt['build_dependencies'] = {
@@ -1533,6 +1580,8 @@ class Lifecycle:
     def apple_managed_command(self, name, command, **options):
         require(self.apple_cache is not None, 'Managed Apple cache verification is required before build commands')
         self.apple_cache.verify()
+        if self.disposable and command[0] == self.flutter:
+            command = [self.cli, '--flutter', *command[1:]]
         try:
             return self.command(name, command, **options)
         finally:
@@ -1878,7 +1927,7 @@ class Lifecycle:
         request_dir = self.work / 'release-approval'
         request_dir.mkdir(mode=0o700)
         external = getattr(self.apple, 'external_signing', None)
-        if external:
+        if external or self.disposable:
             self.cli_run('stock-interpreter-release', 'release', self.platform, '--stage-only', '--no-codesign',
                          '--', '--target-platform=darwin-arm64', '--no-pub')
         elif self.apple:
@@ -1892,19 +1941,25 @@ class Lifecycle:
         self.release_route = self.app_route + '/releases/' + str(staged['id'])
         self.receipt['release_version'] = VERSION
         self.receipt['release_id'] = staged['id']
-        if external:
-            built = self.project / 'build/macos/Build/Products/Release' / apple.APP_NAME
-            self.distribution = self.work / apple.APP_NAME
-            self.receipt['dalimaster']['distribution_measurements'] = external.exchange(
-                'release', built, self.distribution, self.apple.verify_signed_app,
-            )
+        if external or self.disposable:
+            built = self.project / 'build/macos/Build/Products/Release' / self.apple_name
+            self.distribution = self.work / self.apple_name
+            if self.disposable:
+                self.apple.sign_app(built)
+                self.command('copy-signed-disposable-release', ['/usr/bin/ditto', built, self.distribution])
+                self.receipt['apple_disposable']['distribution_measurements'] = self.apple.verify_signed_app(
+                    self.distribution)
+            else:
+                self.receipt['dalimaster']['distribution_measurements'] = external.exchange(
+                    'release', built, self.distribution, self.apple.verify_signed_app,
+                )
         else:
             hosts = json_file(request_dir / 'final-hosts.json')
             host = Path(hosts.get(f'{self.platform}/{ARCH}', hosts.get(self.platform, '')))
             suffix = '.app' if self.apple else '.apk'
             require(host.is_absolute() and host.resolve().is_relative_to(self.project) and host.suffix == suffix,
                     'Stock release did not report its signed final host')
-        if self.apple and not external:
+        if self.apple and not (external or self.disposable):
             self.distribution = self.work / apple.APP_NAME
             self.command('copy-signed-dalimaster-release', ['/usr/bin/ditto', host, self.distribution])
             self.receipt['dalimaster']['distribution_measurements'] = self.apple.verify_signed_app(self.distribution)
@@ -1915,7 +1970,7 @@ class Lifecycle:
         envelope = self.work / 'approved-release.json'
         finalize = ('release-finalize', '--platform', self.platform, '--release-version', VERSION, '--arch', ARCH,
                     '--final-host', f'{self.platform}={self.distribution}', '--authority-work-dir', str(request_dir))
-        if external:
+        if external or self.disposable:
             self.cli_run('stock-prepare-external-host-approval', *finalize)
             hosts = json_file(request_dir / 'final-hosts.json')
             require(hosts.get(f'{self.platform}/{ARCH}', hosts.get(self.platform)) == str(self.distribution),
@@ -1949,7 +2004,7 @@ class Lifecycle:
                 key = secrets.token_bytes(32)
                 key_id = self.apple.artifact_key_ids[variant]
                 self.cli_run('stock-patch-' + variant, *patch_args,
-                             '--no-codesign' if external else '--codesign',
+                             '--no-codesign' if external or self.disposable else '--codesign',
                              '--', '--target-platform=darwin-arm64', '--no-pub',
                              extra_env={'SHOREBIRD_AOT_PATCH_KEY_ID': key_id, 'SHOREBIRD_AOT_PATCH_KEY_HEX': key.hex()})
             else:
@@ -1957,7 +2012,7 @@ class Lifecycle:
         finally:
             self.write_yaml()
         if self.apple:
-            built = self.project / 'build/macos/Build/Products/Release' / apple.APP_NAME
+            built = self.project / 'build/macos/Build/Products/Release' / self.apple_name
             if external:
                 signed = external.root / variant / apple.APP_NAME
 
@@ -1975,14 +2030,21 @@ class Lifecycle:
                 measured, record = external.exchange(variant, built, signed, verify_comparison_app)
                 shutil.rmtree(signed)
             else:
+                if self.disposable:
+                    self.apple.sign_app(built)
                 measured = self.apple.verify_signed_app(built)
                 record = self.apple.verify_comparison(
                     built, self.installed_yaml, self.target, self.authority.release, self.release_pin(),
                     self.selected['min_delegations_version'],
                 )
-            require(measured['libusb_arm64_cdhash'] ==
-                    self.receipt['dalimaster']['distribution_measurements']['libusb_arm64_cdhash'],
-                    'Apple patch changed the signed ARM64 libusb code')
+            if self.disposable:
+                require(measured['engine_code_sha256'] == self.args.engine_code_sha256 ==
+                        self.receipt['apple_disposable']['distribution_measurements']['engine_code_sha256'],
+                        'The macOS comparison app has different interpreter code')
+            else:
+                require(measured['libusb_arm64_cdhash'] ==
+                        self.receipt['dalimaster']['distribution_measurements']['libusb_arm64_cdhash'],
+                        'Apple patch changed the signed ARM64 libusb code')
             self.event('verified-macos-comparison-policy', **record)
             require(self.apple.native_source_snapshot() == self.apple.source_snapshot,
                     'Apple patch changed the native or pinned dependency source inputs')
@@ -2201,7 +2263,7 @@ class Lifecycle:
                     require(probe.connect_ex(('127.0.0.1', port)) != 0,
                             'Owned Apple fixture HTTPS endpoint remained reachable during cold launch')
             event = self.host.report(self.host.start('probe'), self.phase, ui=True)
-            require(event['integrity']['outcome'] == 'passed', 'Offline signed DaliMaster failed startup admission')
+            require(event['integrity']['outcome'] == 'passed', 'Offline signed macOS app failed startup admission')
             self.observe_launch(event, expected_content)
             self.event('offline-apple-launch', owned_update_and_publisher_services='stopped',
                        process_id=event['process_id'])
@@ -2461,8 +2523,7 @@ class Lifecycle:
         with self.stage('higher-variant-then-authorized-lower-patch'):
             self.apply_paid('paid-second', 'base')
             self.apply_paid('paid-first', 'paid-second')
-        stock_host = 'macos-dalimaster' if self.apple else 'android'
-        with self.stage('stock-rollback-and-rollforward', f'stock-publisher-and-installed-{stock_host}'):
+        with self.stage('stock-rollback-and-rollforward', 'stock-publisher-and-' + self.installed_evidence):
             self.set_patch_eligibility('paid-first', 'rollback')
             _, traffic = self.launch('update', 'paid-first')
             self.synchronize(traffic, 'base')
@@ -2530,7 +2591,8 @@ class Lifecycle:
             actions.append(('remove-adb-reverse', self.android.offline))
         if self.apple:
             actions.append(('stop-guest-tls-loopback-forward', self.host.disconnect_runtime))
-            actions.append(('remove-owned-dalimaster-state', self.host.cleanup))
+            cleanup = 'remove-owned-disposable-state' if self.disposable else 'remove-owned-dalimaster-state'
+            actions.append((cleanup, self.host.cleanup))
             actions.append(('stop-publisher-key-service', self.apple.stop_key_service))
         actions.extend((f'stop-owned-process-{child.pid}', lambda child=child: self.stop(child))
                        for child in reversed(self.processes))
@@ -2590,6 +2652,11 @@ def display_argv(args):
             for index, item in enumerate(args)]
 
 
+PATH_OPTIONS = ('trust-dir', 'managed-install', 'selection', 'signer-trust', 'transfer-store',
+                'server-bin', 'postgres-bin', 'android-sdk', 'java-home', 'gradle-bin',
+                'dalimaster-source', 'apple-profile', 'apple-vm-known-hosts', 'apple-vm-ssh-key')
+
+
 def parser():
     result = argparse.ArgumentParser(description=__doc__)
     result.add_argument('--prepare-trust', type=Path, metavar='PRIVATE_DIR',
@@ -2598,15 +2665,17 @@ def parser():
     result.add_argument('--output', type=Path)
     result.add_argument('--database', choices=('sqlite', 'postgres'))
     result.add_argument('--runtime', choices=('native-aot', 'interpreter'))
-    for option in ('trust-dir', 'managed-install', 'selection', 'signer-trust', 'transfer-store',
-                   'server-bin', 'postgres-bin', 'android-sdk', 'java-home', 'gradle-bin',
-                   'dalimaster-source', 'apple-profile', 'apple-vm-known-hosts', 'apple-vm-ssh-key'):
-        result.add_argument('--' + option, type=lambda path: Path(path).expanduser().resolve())
+    for option in PATH_OPTIONS:
+        result.add_argument('--' + option, type=lambda path: Path(path).expanduser())
     result.add_argument('--local-scope', type=lambda path: Path(path).expanduser())
     result.add_argument('--preflight-only', action='store_true',
                         help='validate the supplied production closure and fixture inputs without running the lifecycle')
     result.add_argument('--android-build-tools')
     runtime = result.add_mutually_exclusive_group()
+    runtime.add_argument('--apple-disposable', action='store_true',
+                         help='use a signed read-only macOS publisher and a guarded P4 Live app')
+    result.add_argument('--cli-sha256', help='independently retained signed macOS launcher SHA-256')
+    result.add_argument('--engine-code-sha256', help='independent normalized arm64 FlutterMacOS code SHA-256')
     runtime.add_argument('--apple-isolated-user', help='existing dedicated foreground macOS login')
     runtime.add_argument('--apple-vm-ssh', help='authenticated disposable Parallels guest user@host')
     result.add_argument('--apple-vm-ssh-port', type=int, default=22, help='guest SSH listener port')
@@ -2633,7 +2702,28 @@ def main(argv=None):
     options = parser()
     args = options.parse_args(argv)
     os.umask(0o077)
-    if args.apple_signing_session is not None:
+    if args.apple_disposable:
+        try:
+            signed_macos.check_paths(args)
+        except (apple.AppleError, OSError):
+            options.error('use absolute, direct disposable paths outside Application Support')
+    else:
+        for option in PATH_OPTIONS:
+            key = option.replace('-', '_')
+            if path := getattr(args, key):
+                setattr(args, key, path.resolve())
+    if args.apple_disposable:
+        pins = (args.cli_sha256, args.engine_code_sha256, args.apple_profile_sha256, args.apple_leaf_sha256)
+        if (args.runtime != 'interpreter' or args.prepare_trust or args.apple_signing_session
+                or args.dalimaster_source or args.apple_vm_known_hosts or args.apple_vm_ssh_key
+                or args.android_sdk or args.java_home or args.gradle_bin or args.android_build_tools
+                or args.apple_profile is None or not re.fullmatch('[A-F0-9]{40}', args.apple_identity or '')
+                or not all(p4_local_scope.DIGEST.fullmatch(pin or '') for pin in pins)):
+            options.error('disposable macOS requires the interpreter, signed CLI and engine pins, '
+                          'Developer ID identity, public profile and both signing pins')
+    elif args.cli_sha256 is not None or args.engine_code_sha256 is not None:
+        options.error('signed macOS launcher and engine pins require --apple-disposable')
+    elif args.apple_signing_session is not None:
         from p4_apple_host_sign import valid_digest, valid_session
         if (not valid_session(args.apple_signing_session) or args.runtime != 'interpreter' or
                 not args.apple_isolated_user or args.apple_profile is None or args.apple_identity is None or
@@ -2656,9 +2746,11 @@ def main(argv=None):
     if os.path.lexists(args.output) or not args.output.parent.is_dir():
         options.error('output must name a new receipt in an existing directory')
     try:
+        if args.apple_disposable:
+            signed_macos.check_directories(args.work_dir, args.output)
         work = fresh_dir(args.work_dir)
         run = Lifecycle(args, work)
-    except (LifecycleError, OSError):
+    except (LifecycleError, apple.AppleError, ValueError, OSError):
         print('p4-lifecycle: could not initialize an empty private work directory', file=sys.stderr)
         return 2
     previous_handlers = {}
@@ -2679,14 +2771,14 @@ def main(argv=None):
     except KeyboardInterrupt:
         run.status = 'interrupted'
     except (OSError, ValueError, KeyError, IndexError, TypeError, http.client.HTTPException,
-            provision.ProvisionError) as exc:
+            provision.ProvisionError, subprocess.TimeoutExpired) as exc:
         # Underlying exception details may carry a process argument, URL or wire bytes.
         run.status = 'failed'
         run.receipt.update(reason=type(exc).__name__, failed_stage=run.phase)
     finally:
         try:
             run.cleanup()
-        except (LifecycleError, OSError):
+        except (LifecycleError, apple.AppleError, OSError, subprocess.TimeoutExpired):
             run.receipt['cleanup'] = 'failed'
             run.status = 'failed'
         else:

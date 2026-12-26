@@ -1,0 +1,105 @@
+import CryptoKit
+import LocalAuthentication
+import Security
+
+private final class P4Observation {
+  private let group = "__GROUP__"
+  private let runId = "__RUN_ID__"
+  private let appId = "__APP_ID__"
+  private let nonce: String
+  private let action: String
+  private let support: URL
+  private let ownerFile: URL
+  private let aliasFile: URL
+
+  init?() {
+    let args = ProcessInfo.processInfo.arguments
+    guard getuid() != 0, getuid() == geteuid(),
+          args.count == 6, args[1] == "--p4-live", args[2] == runId,
+          args[3].range(of: "^[a-f0-9]{32}$", options: .regularExpression) != nil,
+          ["probe", "update", "enroll", "refused-update", "cleanup"].contains(args[4]),
+          args[5] == appId, let account = getpwuid(getuid()),
+          Bundle.main.bundleIdentifier == "__BUNDLE_ID__",
+          Bundle.main.object(forInfoDictionaryKey: "ShorebirdMacOSStorageMode") as? String == "isolated-user-v1",
+          NSHomeDirectory() == String(cString: account.pointee.pw_dir) +
+            "/Library/Containers/__BUNDLE_ID__/Data",
+          let task = SecTaskCreateFromSelf(nil),
+          SecTaskCopyValueForEntitlement(task, "com.apple.application-identifier" as CFString,
+                                         nil) as? String == group,
+          SecTaskCopyValueForEntitlement(task, "com.apple.security.app-sandbox" as CFString,
+                                         nil) as? Bool == true else { return nil }
+    nonce = args[3]
+    action = args[4]
+    support = URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("Library/ShorebirdHostTest")
+    ownerFile = support.appendingPathComponent("p4-owner")
+    aliasFile = support.appendingPathComponent("p4-alias")
+  }
+
+  // Claim the empty storage slot before the engine can initialize its updater.
+  func begin() throws {
+    let fs = FileManager.default
+    if !fs.fileExists(atPath: ownerFile.path) {
+      guard action == "update", !fs.fileExists(atPath: aliasFile.path),
+            !fs.fileExists(atPath: support.appendingPathComponent("shorebird").path) else {
+        throw ObservationError.ownership
+      }
+      try fs.createDirectory(at: support, withIntermediateDirectories: true)
+      let cleanFile = support.appendingPathComponent("p4-clean")
+      let previous = "__PREVIOUS__"
+      if previous.isEmpty {
+        guard !fs.fileExists(atPath: cleanFile.path) else { throw ObservationError.ownership }
+      } else {
+        guard try Data(contentsOf: cleanFile) == Data(base64Encoded: previous) else {
+          throw ObservationError.ownership
+        }
+      }
+      try Data((prefix + nonce + "\n").utf8).write(to: ownerFile, options: .withoutOverwriting)
+      if !previous.isEmpty { try fs.removeItem(at: cleanFile) }
+    }
+    _ = try dataMarker()
+  }
+
+  private var prefix: String { "\(runId)\n\(getuid())\n\(group)\n\(appId)\n" }
+
+  private func dataMarker() throws -> String {
+    let owner = try String(contentsOf: ownerFile, encoding: .utf8)
+    let marker = String(owner.dropFirst(prefix.count).prefix(32))
+    guard owner == prefix + marker + "\n",
+          marker.range(of: "^[a-f0-9]{32}$", options: .regularExpression) != nil else {
+      throw ObservationError.ownership
+    }
+    return marker
+  }
+
+  private func confirmAlias(_ alias: String, cleanup: Bool) throws {
+    let expected = Data(alias.utf8)
+    if !FileManager.default.fileExists(atPath: aliasFile.path) && !cleanup {
+      try expected.write(to: aliasFile, options: .withoutOverwriting)
+    }
+    guard try Data(contentsOf: aliasFile) == expected else { throw ObservationError.ownership }
+  }
+
+  func attach(to controller: FlutterViewController) {
+    let channel = FlutterMethodChannel(
+      name: "dev.open_shorebird.p4_live",
+      binaryMessenger: controller.engine.binaryMessenger)
+    channel.setMethodCallHandler { [weak controller] call, reply in
+      do {
+        let data = try self.dataMarker()
+        switch call.method {
+        case "launch":
+          reply(["nonce": self.nonce, "action": self.action, "data_marker": data])
+        case "keyInfo":
+          reply(try self.keyInfo(cleanup: self.action == "cleanup"))
+        case "windowVisible":
+          reply(controller?.view.window?.isVisible == true)
+        default:
+          reply(FlutterMethodNotImplemented)
+        }
+      } catch {
+        reply(FlutterError(code: "p4_observation_failed", message: nil, details: nil))
+      }
+    }
+  }
+
+  // The fixture generator appends the shared P4 provider queries here.

@@ -7,6 +7,7 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
+import uuid
 
 import p4_matrix as matrix
 
@@ -70,7 +71,7 @@ def fixture(root, runtime, database):
         rows.append(dict(type=kind, **fields))
 
     def launch(content, *, selected=None, result=None, fault=None, reason=None, race=False, tampered=False,
-               operations=()):
+               operations=(), offline=False):
         selected = selected or content
         provider = dict(store='AppleDataProtectionKeychain' if apple else 'AndroidKeyStore',
                         signing=signing if enrolled else [], wrapping=signing if wrapped else [],
@@ -87,6 +88,9 @@ def fixture(root, runtime, database):
         if not race:
             emit('device-traffic-summary', phase=name, fault=fault,
                  operations=operations, attempts=[label for label, _ in operations])
+        if offline and apple:
+            emit('offline-apple-launch', process_id=rows[-2]['process_id'],
+                 owned_update_and_publisher_services='stopped')
 
     def update(content, selected, *, fault=None, status=200):
         nonlocal wrapped
@@ -102,10 +106,20 @@ def fixture(root, runtime, database):
         emit('signed-device-check', phase=name, generation=str(generation), epoch='1',
              request_datatypes=request_types, request_protocol=3, target=outcome, outcome=outcome,
              patch_number=None if selected == 'base' else str(numbers[selected]),
-             operations=operations, grant_sha256=digest(target + selected))
+             operations=operations, grant_sha256=digest(target + selected),
+             statement_sha256=None if selected == 'base' else digest(selected))
+
+    def publisher(variant=None):
+        if apple:
+            statements = [digest(variant)] if variant else []
+            emit('publisher-key-requests', phase=name, http_requests=len(statements),
+                 provider_ca_sha256=digest('interpreter_provider_ca_sha256'),
+                 completed_key_response_statements=statements,
+                 authorized_and_denied_resolutions=[dict(status=200, statement_sha256=h) for h in statements])
 
     def paid(before, after):
         update(before, after)
+        publisher(after)
         launch(after)
 
     for name, evidence in matrix.stages(runtime).items():
@@ -120,6 +134,8 @@ def fixture(root, runtime, database):
             update('base', 'base')
         elif name == 'stock-patch-finalization-and-mapping':
             for variant in ('paid-first', 'paid-second'):
+                if apple:
+                    emit('verified-interpreter-artifact', variant=variant, statement_sha256=digest(variant))
                 emit('published-patch', variant=variant, patch_number=numbers[variant], patch_id=numbers[variant])
         elif name == 'account-binding-and-provider-proof':
             emit('authorized-enrollment', binding_revision='1', installation_key_id='p256-sha256:' + digest(work))
@@ -129,15 +145,17 @@ def fixture(root, runtime, database):
         elif name == 'invalid-selection-signer-and-protocol':
             for fault in ('wrong-signer', 'downgrade'):
                 update('base', 'paid-first', fault=fault)
-                launch('base')
+                launch('base', offline=True)
+                publisher()
             emit('refusal-observation', provider_callbacks='unobserved', key_metadata='unchanged',
                  provisioning_http_attempts=0)
         elif name == 'paid-patch-reconstruction-and-perpetual-offline':
             paid('base', 'paid-first')
-            launch('paid-first')
+            launch('paid-first', offline=True)
             emit('storage-authorization-observation', requests=1, authorization_header_seen=False)
         elif name.startswith('entitlement-change-'):
             launch('paid-first', selected='base', result=-1, race=True)
+            publisher('paid-second')
             emit('entitlement-race', barrier='publisher-key-response' if apple else 'before-proof-redemption',
                  redemption_status=403, operations=[('redeem', 403)])
             update('base', 'base')
@@ -152,8 +170,8 @@ def fixture(root, runtime, database):
             paid('base', 'paid-first')
         elif name == 'bounded-offline-grant-and-expiry':
             update('paid-first', 'paid-first')
-            launch('paid-first')
-            launch('base', reason='expired')
+            launch('paid-first', offline=True)
+            launch('base', reason='expired', offline=True)
             update('base', 'base')
             paid('base', 'paid-first')
         elif 'revocation' in name:
@@ -163,27 +181,96 @@ def fixture(root, runtime, database):
                  active_key_id=digest(str(generation)))
             if name.startswith('higher-generation'):
                 update('paid-first', 'paid-first', fault='missing-delivery', status=404)
-                launch('base')
+                launch('base', offline=True)
             else:
                 update('paid-first', 'paid-first', fault=name)
-                launch('base', reason='no_authorization')
+                launch('base', reason='no_authorization', offline=True)
+                publisher()
                 emit('revocation-before-invalid-selection', fault=name, cold_boot='base', generation=str(generation),
                      former_generation=str(generation - 1), provider_callbacks='unobserved',
                      previous_grant_sha256=digest(target + 'paid-first'))
             update('base', 'paid-first')
-            launch('paid-first')
+            launch('paid-first', offline=True)
         elif name.startswith('tampered-signed-'):
             if apple:
                 emit('macos-interpreter-startup-refusal', integrity=refused, dart_observation=False,
                      nonce=digest('refusal')[:32], process_id=len(rows))
             else:
                 launch('base', tampered=True, result=-1)
-            launch('paid-first')
+            launch('paid-first', offline=True)
         rows.append(dict(type='stage-finish', phase=name, status='passed'))
     rows.append(dict(type='storage-authorization-observation', requests=2, authorization_header_seen=False))
     receipt.write_text(json.dumps(data))
     events.write_text(''.join(json.dumps(row) + '\n' for row in rows))
     return receipt, events
+
+
+def disposable_fixture(receipt, events):
+    data = json.loads(receipt.read_text())
+    host, inputs = data['host'], data['inputs']
+    data['app_id'] = str(uuid.UUID(digest(data['database'])[:32]))
+    host.update(environment='guarded foreground login', storage_mode='isolated-user-v1',
+                bundle_id=matrix.GUARDED_BUNDLE, app_group='A123456789.' + matrix.GUARDED_BUNDLE,
+                uid=501, team='43FN6K7B4C')
+    for key in ('server_sha256', 'root_sha256', 'release_trust_sha256', 'tls_fixture_manifest_sha256',
+                'interpreter_provider_ca_sha256', 'update_ca_sha256'):
+        inputs[key] = digest(key)
+    inputs['producer_scope'] = dict(scope='darwin-arm64-macos-arm64-interpreter-full',
+                                    host='darwin-arm64', target='macos-arm64', provenance='locally-controlled-build',
+                                    sha256=digest('scope_sha256'), producer_record_sha256=digest('producer'))
+    inputs['fixture_source_sha256'] = {file: digest(file) for file in (
+        'scripts/p4_lifecycle.py', 'scripts/p4_guarded_apple.py', 'scripts/p4_signed_macos.py')}
+    inputs['fixture_source_sha256']['testapps/p4_live/macos/pubspec.lock'] = digest('lock')
+    authority = data['apple_cache_authority'] = dict(layout='shorebird-apple-signed-macos-v1', build_uid=501)
+    for key in ('cli_sha256', 'cli_requirement_sha256', 'protected_inventory_sha256', 'deployment_sha256',
+                'scope_sha256', 'sdk_members_sha256', 'overlay_sha256'):
+        authority[key] = digest(key)
+    engine = digest('engine')
+    data['build_dependencies'] = dict(host='darwin-arm64', resolution='offline verify-only',
+                                      catalog_sha256=inputs['toolchain']['catalog_sha256'],
+                                      tools={'macos-full-engine': dict(code_sha256=engine)})
+    data['apple_disposable'] = dict(
+        distribution='Developer ID Application', native_inputs_sha256=digest(data['app_id']),
+        pubspec_lock_sha256=digest('lock'), certificate_sha256=digest('certificate'),
+        provisioning_profile_sha256=digest('profile'), engine_code_sha256=engine,
+        distribution_measurements=dict(engine_code_sha256=engine, executable_sha256=digest('executable'),
+                                       packaged_yaml_sha256=digest('policy'), hardened_runtime=True))
+    for row in data['stages']:
+        row['evidence_class'] = row['evidence_class'].replace('macos-dalimaster', 'macos-disposable')
+
+    def launch(action, nonce, pid):
+        return dict(type='guarded-apple-launch', action=action, nonce=nonce, process_id=pid,
+                    storage_mode=host['storage_mode'], engine_code_sha256=engine,
+                    sandbox_profile_sha256=digest('sandbox'))
+
+    rows = []
+    marker = None
+    for line in events.read_text().splitlines():
+        row = json.loads(line)
+        if row['type'] == 'stage-finish':
+            for step in matrix.SIGNED_STEPS.get(row['phase'], ()):
+                rows.append(dict(type='protected-apple-inventory-verified', step=step, **authority))
+        if row['type'] in ('app-observation', 'macos-interpreter-startup-refusal'):
+            action = 'refused-update'
+            if row['type'] == 'app-observation':
+                marker = marker or digest(row['nonce'])
+                row['app_data_sha256'] = marker
+                row['provider']['group'] = host['app_group']
+                if row['result'] is None:
+                    action = 'probe'
+                    row['rendered_content'] = row['content']
+                else:
+                    action = 'enroll' if row['result'] is True else 'update'
+            rows.append(launch(action, row['nonce'], row['process_id']))
+        rows.append(row)
+    cleanup = digest('cleanup')[:32]
+    rows.append(launch('cleanup', cleanup, len(rows)))
+    rows.append(dict(type='owned-guarded-apple-state-removed', uid=501, bundle_id=host['bundle_id'],
+                     app_group=host['app_group'], storage_mode=host['storage_mode'], app_id=data['app_id'],
+                     run_id_sha256=digest('run-' + data['database']), keychain_verified=True,
+                     container_preserved=True, cleanup_nonce=cleanup))
+    receipt.write_text(json.dumps(data))
+    events.write_text(''.join(json.dumps(row) + '\n' for row in rows))
 
 
 class MatrixTest(unittest.TestCase):
@@ -194,8 +281,10 @@ class MatrixTest(unittest.TestCase):
                       for runtime in matrix.HOSTS for database in matrix.DATABASES]
         self.receipt, self.events = self.pairs[0]
 
-    def run_cli(self, pairs, expected):
+    def run_cli(self, pairs, expected, *, macos_only=False):
         args = [arg for r, e in pairs for arg in ('--pair', str(r), str(e))]
+        if macos_only:
+            args.append('--macos-only')
         out, err = StringIO(), StringIO()
         with redirect_stdout(out), redirect_stderr(err):
             self.assertEqual(matrix.main(args), expected)
@@ -204,6 +293,99 @@ class MatrixTest(unittest.TestCase):
             self.assertFalse(out.getvalue())
             self.assertTrue(err.getvalue())
         return out.getvalue()
+
+    def test_macos_only_never_opens_the_four_cell_gate(self):
+        pairs = self.pairs[2:]
+        for invalid in (self.pairs, self.pairs[:2], self.pairs[1:3], pairs[:1], pairs[:1] * 2):
+            self.run_cli(invalid, 1, macos_only=True)
+        self.run_cli(pairs, 1)
+        report = json.loads(self.run_cli(pairs, 0, macos_only=True))
+        self.assertEqual((report['macos_gate'], report['live_gate']), ('open', 'closed'))
+        self.assertEqual({cell['database'] for cell in report['cells']}, set(matrix.DATABASES))
+        for pair in pairs:
+            disposable_fixture(*pair)
+        self.run_cli(pairs, 0, macos_only=True)
+        self.run_cli(self.pairs, 0)
+        self.run_cli(pairs, 1)
+
+    def test_macos_pairs_must_have_distinct_targets_and_matching_inputs(self):
+        pairs = self.pairs[2:]
+        disposable_fixture(*pairs[0])
+        self.run_cli(pairs, 1, macos_only=True)
+        disposable_fixture(*pairs[1])
+        receipt, events = pairs[1]
+        original = receipt.read_text()
+        for field in ('certificate_sha256', 'provisioning_profile_sha256', 'pubspec_lock_sha256',
+                      'engine_code_sha256'):
+            data = json.loads(original)
+            data['apple_disposable'][field] = digest('different')
+            receipt.write_text(json.dumps(data))
+            self.run_cli(pairs, 1, macos_only=True)
+        data = json.loads(original)
+        data['inputs']['server_sha256'] = digest('other-server')
+        receipt.write_text(json.dumps(data))
+        self.run_cli(pairs, 1, macos_only=True)
+        target = json.loads(original)['target']['id']
+        other = json.loads(pairs[0][0].read_text())['target']['id']
+        receipt.write_text(original.replace(target, other))
+        events.write_text(events.read_text().replace(target, other))
+        self.run_cli(pairs, 1, macos_only=True)
+
+    def test_disposable_evidence_must_bind_signed_launchers_processes_and_cleanup(self):
+        for pair in self.pairs[2:]:
+            disposable_fixture(*pair)
+        self.run_cli(self.pairs, 0)
+        for kind, changes in (
+            ('protected-apple-inventory-verified', dict(cli_sha256=digest('other'))),
+            ('protected-apple-inventory-verified', dict(type='missing')),
+            ('guarded-apple-launch', dict(nonce=digest('other')[:32])),
+            ('offline-apple-launch', dict(owned_update_and_publisher_services='running')),
+            ('offline-apple-launch', dict(type='missing')),
+            ('publisher-key-requests', dict(type='missing')),
+            ('publisher-key-requests', dict(http_requests=1)),
+            ('verified-interpreter-artifact', dict(statement_sha256=digest('other'))),
+            ('app-observation', dict(app_data_sha256=digest('other'))),
+            ('app-observation', dict(provider=dict(group='foreign', store='AppleDataProtectionKeychain'))),
+            ('guarded-apple-launch', dict(engine_code_sha256=digest('other'))),
+            ('owned-guarded-apple-state-removed', dict(type='missing')),
+            ('owned-guarded-apple-state-removed', dict(keychain_verified=False)),
+            ('owned-guarded-apple-state-removed', dict(container_preserved=False)),
+            ('owned-guarded-apple-state-removed', dict(cleanup_nonce=digest('other')[:32])),
+        ):
+            with self.subTest(kind=kind, changes=changes):
+                self.reject_event(kind, changes, pair=2)
+
+    def test_disposable_paid_keys_and_unchanged_refusal_metadata(self):
+        for pair in self.pairs[2:]:
+            disposable_fixture(*pair)
+        provider = dict(store='AppleDataProtectionKeychain', group='A123456789.' + matrix.GUARDED_BUNDLE,
+                        signing=['device_local_keychain'], wrapping=[], wrapped_entries=0)
+        self.reject_event('app-observation', dict(provider=provider),
+                          phase='paid-patch-reconstruction-and-perpetual-offline', pair=2)
+        self.reject_event('signed-device-check', dict(statement_sha256=digest('paid-second')),
+                          phase='paid-patch-reconstruction-and-perpetual-offline', pair=2)
+        provider.update(wrapping=['device_local_keychain'], wrapped_entries=1)
+        self.reject_event('app-observation', dict(provider=provider),
+                          phase='invalid-selection-signer-and-protocol', pair=2)
+        provider.update(signing=[])
+        self.reject_event('app-observation', dict(provider=provider),
+                          phase='paid-assignment-before-enrollment', pair=2)
+
+    def test_disposable_launch_actions_and_run_identity(self):
+        pairs = self.pairs[2:]
+        for pair in pairs:
+            disposable_fixture(*pair)
+        # The third launch enrolls the app and the fifth probes the unmodified base offline.
+        for index in (2, 4):
+            self.reject_event('guarded-apple-launch', dict(action='update'), index=index, pair=2)
+        self.reject_event('owned-guarded-apple-state-removed', dict(run_id_sha256=digest('run-postgres')), pair=2)
+        receipt, events = pairs[0]
+        raw, log = receipt.read_text(), events.read_text()
+        for other in ('not-a-uuid', json.loads(pairs[1][0].read_text())['app_id']):
+            app_id = json.loads(raw)['app_id']
+            receipt.write_text(raw.replace(app_id, other))
+            events.write_text(log.replace(app_id, other))
+            self.run_cli(pairs, 1, macos_only=True)
 
     def test_transferred_matrix(self):
         result = self.run_cli(self.pairs, 0)
