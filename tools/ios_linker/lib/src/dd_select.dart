@@ -13,6 +13,8 @@
 // maxBytes. Only plain Dart functions called by pc-relative static calls are
 // candidates (not stubs, closures or tear-offs).
 
+import 'dart:convert';
+
 import 'linker.dart';
 
 class DDSelection {
@@ -96,7 +98,7 @@ DDSelection selectDD(Snapshot snapshot, int maxBytes,
 
 /// Reads the selection back (one key per line).
 List<String> readDDTargets(String text) => [
-      for (final l in text.split('\n'))
+      for (final l in LineSplitter.split(text))
         if (l.isNotEmpty && !l.startsWith('#')) l
     ];
 

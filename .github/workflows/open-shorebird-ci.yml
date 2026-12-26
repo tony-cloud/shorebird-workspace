@@ -360,6 +360,7 @@ jobs:
           python3 -m py_compile dart-sdk/tools/test_aot_full_replacement.py
           python3 -m py_compile dart-sdk/tools/test_aot_mixed_mode.py
           dart tools/ios_linker/test/dd_select_packages_test.dart
+          dart tools/ios_linker/test/sidecar_line_endings_test.dart
           python3 -m py_compile dart-sdk/tools/test_aot_no_tfa_startup.py
           python3 -m py_compile dart-sdk/tools/test_aot_patchable_direct_calls.py
           python3 -m py_compile dart-sdk/tools/test_aot_product_metadata.py
@@ -484,6 +485,10 @@ jobs:
       - name: Test managed installer ACLs on native Windows
         if: ${{ matrix.artifact_os == 'windows' }}
         run: python scripts/test_install_toolchain_windows.py -v
+
+      - name: Test iOS linker sidecar line endings on native Windows
+        if: ${{ matrix.artifact_os == 'windows' }}
+        run: dart tools/ios_linker/test/sidecar_line_endings_test.dart
 
       - name: Set up Rust
         uses: dtolnay/rust-toolchain@stable
