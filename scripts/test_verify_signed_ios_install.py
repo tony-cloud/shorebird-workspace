@@ -24,6 +24,23 @@ class AdmissionTest(TestCase):
             run.assert_called_once_with(self.cli, '--verify-install', self.root,
                                         *(self.root / path for path in acceptance.TOOLS), check=False)
 
+    def test_macos_checks_the_full_interpreter_and_matching_error_paths(self):
+        profile = acceptance.launcher.MACOS
+        pins = self.pins | dict(scope=profile.scope, expected_requirement=acceptance.launcher.requirement(
+            'C' * 40, scope=profile.scope))
+        with (patch.object(acceptance.launcher, 'verified_cli', return_value=self.cli) as admit,
+              patch.object(acceptance, 'run', return_value=CompletedProcess([], 0, b'', b'')) as run):
+            acceptance.verify(self.root, pins)
+            admit.assert_called_once_with(self.root, **pins)
+            run.assert_called_once_with(self.cli, '--verify-install', self.root,
+                                        *(self.root / path for path in acceptance.MAC_TOOLS), check=False)
+        self.assertIn('Versions/A/FlutterMacOS', ' '.join(acceptance.MAC_TOOLS))
+        self.assertNotIn('ios-release', ' '.join(acceptance.MAC_TOOLS))
+        self.assertIn('signed macOS launcher: digest mismatch',
+                      acceptance.expected_error(profile.record, self.root, profile))
+        for tool in acceptance.MAC_TOOLS:
+            self.assertIn('Incorrect installed digest', acceptance.expected_error(tool, self.root, profile))
+
     def test_bad_hash_never_executes_candidate_and_requires_signature_rejection(self):
         error = ValueError(f'Invalid signed iOS launcher bytes: {self.cli}')
         with (patch.object(acceptance.launcher, 'verified_cli', side_effect=error),

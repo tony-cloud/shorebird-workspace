@@ -52,9 +52,9 @@ class SignedIosInstallerTest(unittest.TestCase):
         with (mock.patch.object(local, 'require_host') as host,
               mock.patch.object(os, 'getuid', return_value=501),
               mock.patch.object(os, 'geteuid', return_value=501)):
-            self.assertTrue(installer._signed_ios_mode(self.args))
+            self.assertTrue(installer._signed_apple_mode(self.args))
             host.assert_called_once_with(local.HOST)
-            for change in ({'apple_signed_ios': False}, {'apple_build_uid': 502}, {'cache_writer': '2'},
+            for change in ({'apple_signed_ios': False}, {'apple_signed_macos': True}, {'apple_build_uid': 502}, {'cache_writer': '2'},
                            {'cache_writer_uid': 2}, {'gradle_user': '3'}, {'gradle_state_root': self.root},
                            {'offline': False}, {'base_url': 'https://bad.invalid'}, {'bundle': None},
                            {'fixture': True}, {'repair': True}, {'quiesced': True}, {'local_scope': None},
@@ -62,23 +62,55 @@ class SignedIosInstallerTest(unittest.TestCase):
                            {'apple_bootstrap_sources_sha256': None},
                            {'apple_scope_sha256': 'A' * 64}, {'apple_mount': None}):
                 with self.subTest(change=change), self.assertRaises(installer.InstallError):
-                    installer._signed_ios_mode(SimpleNamespace(**(vars(self.args) | change)))
+                    installer._signed_apple_mode(SimpleNamespace(**(vars(self.args) | change)))
             with mock.patch.object(os, 'geteuid', return_value=0), self.assertRaisesRegex(ValueError, 'unprivileged'):
-                installer._signed_ios_mode(self.args)
+                installer._signed_apple_mode(self.args)
 
     def test_signed_scope_requires_the_independent_digest_and_exact_ios_binding(self):
         with mock.patch.object(local, 'read_independent_scope', return_value=self.scope) as read:
-            self.assertEqual(installer._signed_ios_inputs(self.args, self.selection)[:3],
+            self.assertEqual(installer._signed_apple_inputs(self.args, self.selection)[:3],
                              (self.scope, b'signer', b'release'))
             with self.assertRaisesRegex(local.ScopeError, 'differs'):
-                installer._signed_ios_inputs(self.args, self.selection | {'catalog_sha256': 'e' * 64})
+                installer._signed_apple_inputs(self.args, self.selection | {'catalog_sha256': 'e' * 64})
             for kind in (local.SCOPE, local.APPLE_SCOPE):
                 read.return_value = self.make_scope(kind)
                 with self.assertRaisesRegex(installer.InstallError, 'independent SHA-256'):
-                    installer._signed_ios_inputs(self.args, self.selection)
+                    installer._signed_apple_inputs(self.args, self.selection)
                 self.args.apple_scope_sha256 = local.sha256(read.return_value)
                 with self.assertRaisesRegex(installer.InstallError, 'ios-arm64'):
-                    installer._signed_ios_inputs(self.args, self.selection)
+                    installer._signed_apple_inputs(self.args, self.selection)
+
+    def test_signed_macos_requires_exact_independent_scope_and_separate_deployment(self):
+        self.args.apple_signed_ios = False
+        self.args.apple_signed_macos = True
+        with (mock.patch.object(local, 'require_host'), mock.patch.object(os, 'getuid', return_value=501),
+              mock.patch.object(os, 'geteuid', return_value=501)):
+            self.assertEqual(installer._signed_apple_mode(self.args), installer.MACOS)
+        with mock.patch.object(local, 'read_independent_scope') as read:
+            for kind in (local.IOS_SCOPE, local.SCOPE):
+                read.return_value = self.make_scope(kind)
+                self.args.apple_scope_sha256 = local.sha256(read.return_value)
+                with self.subTest(kind=kind), self.assertRaisesRegex(installer.InstallError, 'macos-arm64'):
+                    installer._signed_apple_inputs(self.args, self.selection)
+            read.return_value = self.make_scope(local.APPLE_SCOPE)
+            self.args.apple_scope_sha256 = local.sha256(read.return_value)
+            scope, signer, trust, parsed = installer._signed_apple_inputs(self.args, self.selection)
+            self.assertEqual((scope, signer, trust), (read.return_value, b'signer', b'release'))
+            self.assertEqual(parsed['scope'], local.APPLE_SCOPE)
+            self.args.release_trust.write_bytes(b'other')
+            with self.assertRaisesRegex(local.ScopeError, 'differs'):
+                installer._signed_apple_inputs(self.args, self.selection)
+        archive, verified, expected = self.bootstrap()
+        with (mock.patch.object(binding, '_R2_ARCHIVE', self.args.apple_bootstrap_sources_sha256),
+              self.assertRaisesRegex(installer.InstallError, 'frozen iOS')):
+            installer._signed_apple_overlay(self.args, self.stage, self.selection, expected, 'a' * 64, archive, verified)
+        raw = installer._signed_apple_overlay(self.args, self.stage, self.selection, expected, 'a' * 64, archive, verified)
+        record = catalog.strict_loads(raw)
+        self.assertEqual(record['layout'], 'shorebird-apple-signed-macos-v1')
+        self.assertEqual(record['scope'], local.APPLE_SCOPE)
+        self.assertEqual(record['scope_sha256'], local.sha256(scope))
+        self.assertEqual(record['overlay']['kind'], 'identity-only')
+        self.assertEqual(record['overlay']['bootstrap_sources_sha256'], self.args.apple_bootstrap_sources_sha256)
 
     def test_volume_rejects_boot_noowners_remote_and_read_only(self):
         fs = installer.apple_fs
@@ -86,34 +118,34 @@ class SignedIosInstallerTest(unittest.TestCase):
                                 extended_flags=0, filesystem_id=(10, 11))
         root = Path('/Volumes/Test/output')
         with mock.patch.object(fs, '_mount', return_value=mount):
-            self.assertEqual(installer._signed_ios_volume(root), (10, 11))
+            self.assertEqual(installer.signed_apple_volume(root), (10, 11))
             for change in ({'type_name': b'exfat'}, {'flags': 0}, {'flags': fs.MNT_LOCAL | fs.MNT_IGNORE_OWNERSHIP},
                            {'flags': fs.MNT_LOCAL | fs.MNT_RDONLY}, {'flags': fs.MNT_LOCAL | fs.MNT_ROOTFS},
                            {'extended_flags': fs.MNT_EXT_ROOT_DATA_VOL}, {'mounted_at': b'/System/Volumes/Data'}):
                 with (self.subTest(change=change), mock.patch.dict(vars(mount), change),
                       self.assertRaisesRegex(installer.InstallError, 'external APFS')):
-                    installer._signed_ios_volume(root)
+                    installer.signed_apple_volume(root)
 
     def test_rejects_shared_linked_or_overlapping_state(self):
-        with (mock.patch.object(installer, '_signed_ios_volume', return_value=(1, 2)),
+        with (mock.patch.object(installer, 'signed_apple_volume', return_value=(1, 2)),
               mock.patch.object(installer, '_protect_parent'), mock.patch.object(installer, '_mac_acl', return_value=[])):
-            installer._signed_ios_paths(self.args)
+            installer._signed_apple_paths(self.args)
             self.args.apple_state.chmod(0o750)
             with self.assertRaisesRegex(installer.InstallError, '0700'):
-                installer._signed_ios_paths(self.args)
+                installer._signed_apple_paths(self.args)
             self.args.apple_state.chmod(0o700)
             link = self.root / 'alias'
             link.symlink_to(self.args.apple_state)
             for state in (link, self.args.managed_root, self.args.apple_mount / 'state'):
                 with self.subTest(state=state), self.assertRaises(installer.InstallError):
-                    installer._signed_ios_paths(SimpleNamespace(**(vars(self.args) | {'apple_state': state})))
+                    installer._signed_apple_paths(SimpleNamespace(**(vars(self.args) | {'apple_state': state})))
 
     def test_catalog_requires_the_approved_bootstrap_sources_before_extraction(self):
         pin = self.args.apple_bootstrap_sources_sha256
-        installer._signed_ios_sources({installer.SOURCES: {'sha256': pin}}, pin)
+        installer._signed_apple_sources({installer.SOURCES: {'sha256': pin}}, pin)
         for routes in ({}, {installer.SOURCES: {'sha256': 'f' * 64}}):
             with self.subTest(routes=routes), self.assertRaisesRegex(installer.InstallError, 'bootstrap sources'):
-                installer._signed_ios_sources(routes, pin)
+                installer._signed_apple_sources(routes, pin)
 
     def bootstrap(self, overrides=None):
         cli = Path(__file__).resolve().parents[1] / 'shorebird'
@@ -136,7 +168,7 @@ class SignedIosInstallerTest(unittest.TestCase):
     def test_identity_only_substitutions_and_deployment_record(self):
         archive, verified, expected = self.bootstrap()
         original = expected.copy()
-        record = installer._signed_ios_overlay(self.args, self.stage, self.selection, expected, 'a' * 64,
+        record = installer._signed_apple_overlay(self.args, self.stage, self.selection, expected, 'a' * 64,
                                                 archive, verified)
         self.assertEqual(len(binding.IDENTITY_FILES), 5)
         self.assertEqual(expected[binding.RELEASER], original[binding.RELEASER])
@@ -186,7 +218,7 @@ class SignedIosInstallerTest(unittest.TestCase):
             binding.audit(archive, pin, self.selection, verified, self.args.apple_signing_identity)
         with (mock.patch.multiple(binding, _R2_ARCHIVE=pin, _R2_PREIMAGES=preimages),
               mock.patch.object(binding, '_r2_changes', return_value=changes)):
-            raw = installer._signed_ios_overlay(self.args, self.stage, self.selection, expected, 'a' * 64,
+            raw = installer._signed_apple_overlay(self.args, self.stage, self.selection, expected, 'a' * 64,
                                                 archive, verified)
             audit = binding.audit(archive, pin, self.selection, verified, self.args.apple_signing_identity)
         record = catalog.strict_loads(raw)
@@ -207,8 +239,20 @@ class SignedIosInstallerTest(unittest.TestCase):
             if not changes:
                 expected[identity] = members.Member('F', 3, local.sha256(b'bad'))
             with self.subTest(changes=changes), self.assertRaises(ValueError):
-                installer._signed_ios_overlay(self.args, self.stage, self.selection, expected, 'a' * 64,
+                installer._signed_apple_overlay(self.args, self.stage, self.selection, expected, 'a' * 64,
                                                archive, verified)
+
+    def test_rejects_unbound_target_specific_dart_requirement(self):
+        name = binding.IDENTITY_FILES[2]
+        original = (Path(__file__).resolve().parents[1] / 'shorebird' / name).read_bytes()
+        for part in (b'requirement = target._requirement;', b'"org.open-shorebird.signed-$name-cli"',
+                     b'and certificate leaf = H"$_signedAppleIdentity"'):
+            with self.subTest(part=part):
+                self.assertEqual(original.count(part), 1)
+                archive, verified, expected = self.bootstrap({name: original.replace(part, b'other')})
+                with self.assertRaisesRegex(binding.OverlayError, 'target-specific codesign requirement'):
+                    installer._signed_apple_overlay(self.args, self.stage, self.selection, expected,
+                                                    'a' * 64, archive, verified)
 
     def stage_install(self, root):
         expected = {}
@@ -231,7 +275,8 @@ class SignedIosInstallerTest(unittest.TestCase):
 
         def publish(stage, **kwargs):
             self.assertEqual(kwargs, {'identity': self.args.apple_signing_identity, 'mount': self.args.apple_mount,
-                                      'toolchain_id': self.selection['toolchain_id'], 'output': self.args.managed_root})
+                                      'toolchain_id': self.selection['toolchain_id'], 'output': self.args.managed_root,
+                                      'scope': local.IOS_SCOPE})
             data = (stage / installer.MANIFEST).read_bytes()
             self.assertEqual(data, installer._manifest(stage, set(expected), mutable=()))
             self.assertNotIn((installer.APPLE_STATE + '/stamp').encode(), data)
@@ -246,8 +291,8 @@ class SignedIosInstallerTest(unittest.TestCase):
             return destination
 
         with (mock.patch.dict(sys.modules, {'signed_ios_launcher': SimpleNamespace(publish=publish)}),
-              mock.patch.object(installer, '_signed_ios_paths')):
-            self.assertEqual(installer._publish_signed_ios(self.args, self.stage, self.selection, expected), destination)
+              mock.patch.object(installer, '_signed_apple_paths')):
+            self.assertEqual(installer._publish_signed_apple(self.args, self.stage, self.selection, expected), destination)
         self.assertEqual(stat.S_IMODE(self.stage.stat().st_mode), 0o700)
         self.assertEqual(stat.S_IMODE(self.args.apple_state.stat().st_mode), 0o700)
 
@@ -272,7 +317,7 @@ class SignedIosInstallerTest(unittest.TestCase):
                 else:
                     path.write_bytes(b'fake')
                 with self.subTest(case=case), self.assertRaisesRegex(installer.InstallError, 'inventory'):
-                    installer._publish_signed_ios(self.args, root, self.selection, expected)
+                    installer._publish_signed_apple(self.args, root, self.selection, expected)
             publisher.publish.assert_not_called()
 
 

@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-r"""Verify a signed iOS install using the publisher's independently retained pins.
+r"""Verify a signed Apple install using the publisher's independently retained pins.
 
     python3 scripts/verify_signed_ios_install.py --managed-install "$R" \
         --cli-sha256 "$CLI_SHA256" --signing-identity "$CERT_SHA1" \
         --tamper --scratch "$PRIVATE_EXTERNAL_DIRECTORY"
 
+Use --macos for the ARM64 interpreter image. The default target is iOS.
 Omit both --tamper and --scratch to check only the mounted installation.
 Use an existing private 0700 directory on ownership-enforcing external APFS.
 The harness copies only the authenticated CLI and install into a new sparse
@@ -43,7 +44,17 @@ TOOLS = (
     ENGINE + 'Flutter.xcframework/ios-arm64/Flutter.framework/Flutter',
     'bin/internal/tools/patch/patch',
 )
-MEMBERS = (*TOOLS, 'bin/shorebird', '.dart_tool/package_config.json', CATALOG + '.sig')
+MAC_ENGINE = 'flutter/bin/cache/artifacts/engine/darwin-x64-release/'
+MAC_TOOLS = (
+    'flutter/bin/cache/dart-sdk/bin/dart',
+    'flutter/bin/cache/dart-sdk/bin/dartaotruntime',
+    'flutter/bin/cache/dart-sdk/bin/snapshots/dart2bytecode.dart.snapshot',
+    MAC_ENGINE + 'gen_snapshot_arm64',
+    MAC_ENGINE + 'analyze_snapshot_arm64',
+    MAC_ENGINE + 'FlutterMacOS.xcframework/macos-arm64/FlutterMacOS.framework/Versions/A/FlutterMacOS',
+    'bin/internal/tools/patch/patch',
+)
+COMMON = ('bin/shorebird', '.dart_tool/package_config.json', CATALOG + '.sig')
 HDIUTIL = '/usr/bin/hdiutil'
 
 
@@ -57,9 +68,14 @@ def run(*command, check=True, scratch=None):
     return result
 
 
+def tools(profile):
+    return MAC_TOOLS if profile == launcher.MACOS else TOOLS
+
+
 def verify(root, pins, expected=None):
     cli = launcher.verified_cli(root, **pins)
-    result = run(cli, '--verify-install', root, *(root / path for path in TOOLS), check=False)
+    profile = launcher.deployment(pins.get('scope', launcher.SCOPE))
+    result = run(cli, '--verify-install', root, *(root / path for path in tools(profile)), check=False)
     message = result.stderr.decode(errors='replace').strip()
     if expected is None:
         if result.returncode or result.stdout or message:
@@ -71,7 +87,8 @@ def verify(root, pins, expected=None):
 
 
 def reject_cli(root, pins, *, writable=False):
-    reason = 'Expected a read-only local APFS installation' if writable else 'Invalid signed iOS launcher bytes'
+    profile = launcher.deployment(pins.get('scope', launcher.SCOPE))
+    reason = 'Expected a read-only local APFS installation' if writable else f'Invalid signed {profile.platform} launcher bytes'
     try:
         launcher.verified_cli(root, **pins)
     except ValueError as error:
@@ -173,10 +190,11 @@ def mutate(mount, path, case):
             run('/usr/bin/codesign', '--force', '--sign', '-', '--timestamp=none', path, scratch=mount.parent)
             run('/usr/bin/codesign', '--verify', '--strict', path)
             return
-        if case in (SCOPE, launcher.RECORD):
+        if case in (SCOPE, launcher.RECORD, launcher.MACOS.record):
             record = json.loads(path.read_bytes())
             if case == SCOPE:
-                record['scope'] = 'darwin-arm64-ios-arm64-aot-test'
+                record['scope'] = (launcher.SCOPE if record['scope'] == launcher.MACOS.scope
+                                   else launcher.MACOS.scope)
             else:
                 record['build_uid'] = os.getuid() + 1
             path.write_bytes(json.dumps(record, sort_keys=True, separators=(',', ':'), ensure_ascii=False).encode())
@@ -190,20 +208,21 @@ def mutate(mount, path, case):
             stream.write(bytes([byte[0] ^ 1]))
 
 
-def expected_error(case, root):
+def expected_error(case, root, profile=launcher.IOS):
     prefix = 'Shorebird installed members: '
     if case == EXTRA:
         return prefix + f'Unexpected installed member {case}.'
     if case == STATE:
         return prefix + f'Incorrect installed link at {case}.'
-    if case in MEMBERS:
+    if case in (*tools(profile), *COMMON):
         return prefix + f'Incorrect installed digest at {case}.'
-    return f'signed iOS launcher: digest mismatch: {root / case}'
+    return f'signed {profile.platform} launcher: digest mismatch: {root / case}'
 
 
 def tamper(source, pins, scratch):
     check_scratch(scratch)
-    work = Path(tempfile.mkdtemp(prefix='signed-ios-check-', dir=scratch))
+    profile = launcher.deployment(pins.get('scope', launcher.SCOPE))
+    work = Path(tempfile.mkdtemp(prefix=f'{profile.label}-check-', dir=scratch))
     print(f'Scratch directory {work}', flush=True)
     base = work / 'base.sparseimage'
     variant = work / 'variant.sparseimage'
@@ -222,12 +241,12 @@ def tamper(source, pins, scratch):
             reject_cli(mount / relative, pins, writable=True)
         with attached(base, readonly=True) as mount:
             verify(mount / relative, pins)
-            record = json.loads((mount / relative / launcher.RECORD).read_bytes())
+            record = json.loads((mount / relative / profile.record).read_bytes())
             sdk = record['sdk_members_sha256']
             if not re.fullmatch('[a-f0-9]{64}', sdk):
                 raise ValueError('Invalid authenticated SDK digest')
-        cases = ('cli', 'ad-hoc', launcher.VERIFIER, launcher.MEMBERS, launcher.RECORD, SCOPE,
-                 CATALOG, f'flutter/bin/internal/members/{sdk}.tsv', *MEMBERS, EXTRA, STATE)
+        cases = ('cli', 'ad-hoc', launcher.VERIFIER, launcher.MEMBERS, profile.record, SCOPE,
+                 CATALOG, f'flutter/bin/internal/members/{sdk}.tsv', *tools(profile), *COMMON, EXTRA, STATE)
         for case in cases:
             print(f'Checking {case}', flush=True)
             run('/bin/cp', '-c', base, variant, scratch=work)
@@ -240,7 +259,7 @@ def tamper(source, pins, scratch):
                 if cli_case:
                     reject_cli(root, pins)
                 else:
-                    verify(root, pins, expected_error(case, root))
+                    verify(root, pins, expected_error(case, root, profile))
             variant.unlink()
     except BaseException:
         print(f'Check failed. Retained scratch files at {work} for inspection.', file=sys.stderr)
@@ -256,6 +275,7 @@ def main():
     parser.add_argument('--managed-install', required=True)
     parser.add_argument('--cli-sha256', required=True)
     parser.add_argument('--signing-identity', required=True)
+    parser.add_argument('--macos', action='store_true', help='require the signed macOS interpreter deployment')
     parser.add_argument('--tamper', action='store_true')
     parser.add_argument('--scratch', type=Path)
     args = parser.parse_args()
@@ -264,7 +284,9 @@ def main():
     source = Path(args.managed_install)
     if str(source) != args.managed_install:
         parser.error('Use the canonical managed install path')
-    pins = dict(expected_sha256=args.cli_sha256, expected_requirement=launcher.requirement(args.signing_identity))
+    scope = launcher.MACOS.scope if args.macos else launcher.SCOPE
+    pins = dict(expected_sha256=args.cli_sha256, scope=scope,
+                expected_requirement=launcher.requirement(args.signing_identity, scope=scope))
     verify(source, pins)
     print(f'Verified signed install {source}', flush=True)
     if args.tamper:

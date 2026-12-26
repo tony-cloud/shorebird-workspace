@@ -16,7 +16,7 @@
 #include <unistd.h>
 
 #if !defined(__arm64__) || !defined(__APPLE__)
-#error The signed iOS launcher requires native Apple arm64
+#error The signed Apple launcher requires native Apple arm64
 #endif
 
 #define SYSTEM_PATH "PATH=/usr/bin:/bin:/usr/sbin:/sbin"
@@ -26,7 +26,7 @@ static char mount_path[PATH_MAX], root[PATH_MAX];
 static dev_t image;
 
 static _Noreturn void fail(const char *reason, const char *path) {
-    fprintf(stderr, "signed iOS launcher: %s: %s\n", reason, path);
+    fprintf(stderr, "signed " PLATFORM_NAME " launcher: %s: %s\n", reason, path);
     exit(EXIT_FAILURE);
 }
 
@@ -106,12 +106,12 @@ static void verify_tree(void) {
     char verifier[PATH_MAX];
     member(verifier, "/bin/internal/shorebird_sdk_members.pl");
     check_member("/.shorebird-install/members.tsv", MEMBERS_SHA256);
-    check_member("/.shorebird-install/signed-ios.json", DEPLOYMENT_SHA256);
+    check_member(DEPLOYMENT_PATH, DEPLOYMENT_SHA256);
     check_member("/.shorebird-install/local-scope.json", SCOPE_SHA256);
     check_member("/flutter/bin/internal/members/" SDK_SHA256 ".tsv", SDK_SHA256);
     check_member("/flutter/bin/internal/artifact-catalog.v4.json", CATALOG_SHA256);
     check_member("/bin/internal/shorebird_sdk_members.pl", VERIFIER_SHA256);
-    char *args[] = {"/usr/bin/perl", verifier, root, "--signed-ios", MEMBERS_SHA256, NULL};
+    char *args[] = {"/usr/bin/perl", verifier, root, VERIFIER_MODE, MEMBERS_SHA256, NULL};
     char *env[] = {SYSTEM_PATH, "LC_ALL=C", NULL};
     pid_t pid;
     int status;

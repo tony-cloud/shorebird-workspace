@@ -91,7 +91,7 @@ class SignedLauncherTest(unittest.TestCase):
         self.query = mock.start()
         self.addCleanup(mock.stop)
 
-    def fixture(self):
+    def fixture(self, profile=launcher.IOS):
         def write(name, data):
             path = self.stage / name
             path.parent.mkdir(parents=True, exist_ok=True)
@@ -104,11 +104,11 @@ class SignedLauncherTest(unittest.TestCase):
         write(f'flutter/bin/internal/members/{sdk}.tsv', b'sdk')
         record = {
             'toolchain_id': TOOLCHAIN, 'signing_identity': IDENTITY, 'build_uid': 501,
-            'scope': launcher.SCOPE, 'layout': 'shorebird-apple-signed-ios-v1', 'sdk_members_sha256': sdk,
+            'scope': profile.scope, 'layout': profile.layout, 'sdk_members_sha256': sdk,
             'scope_sha256': write('.shorebird-install/local-scope.json', b'scope'),
             'catalog_sha256': write('flutter/bin/internal/artifact-catalog.v4.json', b'catalog'),
         }
-        write(launcher.RECORD, json.dumps(record).encode())
+        write(profile.record, json.dumps(record).encode())
 
     def test_stage_pins_come_from_checked_files(self):
         self.fixture()
@@ -170,8 +170,33 @@ class SignedLauncherTest(unittest.TestCase):
                 launcher.verify_install(self.root, **self.pins)
             run.assert_not_called()
 
-    def publish_fixture(self, *, fail):
-        self.fixture()
+    def test_macos_pins_select_exact_verifier_and_reject_cross_target_records(self):
+        profile = launcher.MACOS
+        self.fixture(profile)
+        pins = launcher._pins(self.stage, TOOLCHAIN, IDENTITY, scope=profile.scope)
+        self.assertEqual(pins['DEPLOYMENT_PATH'], '/.shorebird-install/signed-macos.json')
+        self.assertEqual(pins['VERIFIER_MODE'], '--signed-macos')
+        self.assertIn('identifier "org.open-shorebird.signed-macos-cli"', pins['REQUIREMENT'])
+        path = self.stage / profile.record
+        record = json.loads(path.read_bytes())
+        for mismatch in ({'scope': launcher.IOS.scope}, {'layout': launcher.IOS.layout}):
+            path.write_text(json.dumps(record | mismatch))
+            with self.subTest(mismatch=mismatch), self.assertRaisesRegex(ValueError, 'deployment scope'):
+                launcher._pins(self.stage, TOOLCHAIN, IDENTITY, scope=profile.scope)
+
+    def test_macos_rejects_ios_policy_and_unrecognized_scope_before_entry(self):
+        self.root.mkdir(parents=True)
+        self.cli.write_bytes(b'cli')
+        mac = launcher.requirement(IDENTITY, scope=launcher.MACOS.scope)
+        with patch.object(launcher, '_run') as run:
+            for fields in ({'scope': launcher.MACOS.scope}, {'expected_requirement': mac}, {'scope': 'unknown'},
+                           {'scope': launcher.MACOS.scope, 'expected_requirement': mac, 'expected_sha256': '0' * 64}):
+                with self.subTest(fields=fields), self.assertRaises(ValueError):
+                    launcher.verify_install(self.root, **(self.pins | fields))
+            run.assert_not_called()
+
+    def publish_fixture(self, *, fail, profile=launcher.IOS):
+        self.fixture(profile)
         self.stage.chmod(0o555)
         self.addCleanup(self.stage.chmod, 0o700)
         calls = []
@@ -195,6 +220,8 @@ class SignedLauncherTest(unittest.TestCase):
         with patch.object(launcher, '_compile', side_effect=lambda tmp, cli, pins: cli.write_bytes(b'cli')), \
                 patch.object(launcher, '_run', side_effect=simulate):
             kwargs = dict(identity=IDENTITY, mount=self.mount, toolchain_id=TOOLCHAIN, output=self.output)
+            if profile == launcher.MACOS:
+                kwargs['scope'] = profile.scope
             if fail:
                 with self.assertRaisesRegex(ValueError, 'invalid image'):
                     launcher.publish(self.stage, **kwargs)
@@ -215,6 +242,19 @@ class SignedLauncherTest(unittest.TestCase):
         self.assertEqual(record['image_sha256'], sha(b'image'))
         self.assertEqual(record['deployment_sha256'], sha((self.stage / launcher.RECORD).read_bytes()))
         self.assertEqual(record['managed_install'], str(self.root))
+
+    def test_publisher_signs_and_verifies_the_exact_macos_requirement(self):
+        calls = self.publish_fixture(fail=False, profile=launcher.MACOS)
+        record = json.loads((self.output / 'signed-macos-receipt.json').read_bytes())
+        requirement = launcher.requirement(IDENTITY, scope=launcher.MACOS.scope)
+        self.assertIn('org.open-shorebird.signed-macos-cli', calls[0])
+        self.assertIn('=' + requirement, calls[1])
+        self.assertIn(self.output / 'signed-macos.dmg', calls[2])
+        self.assertIn('=' + requirement, calls[-2])
+        self.assertEqual(calls[-1], (self.cli, '--verify-install', self.root))
+        self.assertEqual(record['cli_requirement'], requirement)
+        self.assertEqual(record['deployment_sha256'], sha((self.stage / launcher.MACOS.record).read_bytes()))
+        self.assertFalse((self.output / 'signed-ios-receipt.json').exists())
 
     def test_failed_verification_detaches_without_receipt(self):
         calls = self.publish_fixture(fail=True)

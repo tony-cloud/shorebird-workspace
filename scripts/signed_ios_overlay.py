@@ -1,4 +1,4 @@
-"""Bind the iOS signing certificate and verify the frozen R2 compatibility changes."""
+"""Bind the Apple signing certificate and verify the frozen R2 compatibility changes."""
 
 from __future__ import annotations
 
@@ -277,6 +277,15 @@ def _binding(source_archive, expected_sha256, selection, catalog, identity):
             if digest != _R2_PREIMAGES[name] or original.count(legacy) != 1:
                 raise OverlayError(f'unrecognized frozen R2 source at {name}')
             bound = original.replace(legacy, current, 1)
+        elif name.endswith('.dart') and b"'=$requirement'," in original:
+            # The dual-target bootstrap selects the identifier from the verified SDK lock.
+            if any(original.count(part) != 1 for part in (
+                b'requirement = target._requirement;',
+                b'"org.open-shorebird.signed-$name-cli"',
+                b'and certificate leaf = H"$_signedAppleIdentity"',
+            )):
+                raise OverlayError(f'unexpected target-specific codesign requirement at {name}')
+            current = b"'-R',\n        '=$requirement',"
         if bound.count(current) != 1 or bound.count(b'-R') != 1 or bound.count(b'/usr/bin/codesign') != 1:
             raise OverlayError(f'unexpected codesign requirement argument at {name}')
         bound = bound.replace(IDENTITY_TOKEN, identity.encode('ascii'))

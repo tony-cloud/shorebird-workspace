@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Exercise the signed iOS bootstrap without mounting or signing a disk image."""
+"""Exercise the signed Apple bootstrap without mounting or signing a disk image."""
 
 import os
 from pathlib import Path
@@ -25,6 +25,8 @@ CACHE = 'flutter/bin/cache'
 ENGINE = f'{CACHE}/artifacts/engine'
 SDK = f'{CACHE}/dart-sdk/bin'
 RELEASE = f'{ENGINE}/ios-release'
+MAC_RELEASE = f'{ENGINE}/darwin-x64-release'
+MAC_ENGINE = f'{MAC_RELEASE}/FlutterMacOS.xcframework/macos-arm64/FlutterMacOS.framework/Versions/A/FlutterMacOS'
 
 
 class SignedIosBootstrapTest(unittest.TestCase):
@@ -108,23 +110,55 @@ class SignedIosBootstrapTest(unittest.TestCase):
         self.assertIn('Signed iOS verification failed', self.shell().stderr)
         for name in ('toolchain_security.json', 'shorebird_install.tsv', 'shorebird_dart_sdk.pins'):
             (self.root / 'bin/internal' / name).unlink()
-        self.assertIn('Signed iOS requires the installed hardened toolchain descriptor', self.shell().stderr)
+        self.assertIn('Signed Apple requires the installed hardened toolchain descriptor', self.shell().stderr)
         self.assertFalse(Path(f'{self.cli}.ran').exists())
 
-    def install(self):
+    @unittest.skipUnless(NATIVE, 'unprivileged native Darwin arm64 verifier')
+    def test_macos_bootstrap_binds_its_own_launcher_and_interpreter_projection(self):
+        self.install(installer.MACOS)
+        result = self.shell()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        args = (self.directory / 'codesign.args').read_text().splitlines()
+        self.assertIn('identifier "org.open-shorebird.signed-macos-cli"', args[3])
+        self.assertEqual(Path(f'{self.cli}.ran').read_text().splitlines(), ['--verify-install', str(self.root)])
+        result = self.verify()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('Invalid signed macOS mount', self.verify(simulate_mount=False).stderr)
+        self.assertIn('Unexpected signed Apple deployment', self.verify(profile=installer.IOS).stderr)
+        engine = self.root / MAC_ENGINE
+        engine.write_bytes(b'fake')
+        self.assertIn('Incorrect installed digest', self.verify(pin=SHA((self.root / installer.MANIFEST).read_bytes())).stderr)
+        engine.rename(engine.with_name('other'))
+        self.assertIn('Missing protected Apple member', self.verify().stderr)
+
+    @unittest.skipUnless(NATIVE, 'unprivileged native Darwin arm64 bootstrap')
+    def test_mixed_signed_records_never_enter_the_launcher(self):
+        self.install(installer.MACOS)
+        (self.root / installer.SIGNED_IOS_RECORD).write_bytes(canonical_json(self.record))
+        self.assertIn('Signed macOS verification failed', self.shell().stderr)
+        self.assertFalse(Path(f'{self.cli}.ran').exists())
+        self.assertIn('Unexpected signed Apple deployment', self.verify().stderr)
+
+    def install(self, profile=installer.IOS):
+        self.profile = profile
         def put(path, data):
             installer._write(self.root, path, data)
+        release = RELEASE if profile == installer.IOS else MAC_RELEASE
+        framework = 'Flutter.xcframework' if profile == installer.IOS else 'FlutterMacOS.xcframework'
         tools = [f'{SDK}/dart', f'{SDK}/dartaotruntime', f'{ENGINE}/darwin-x64/font-subset',
-                 'bin/internal/tools/patch/patch', f'{RELEASE}/gen_snapshot_arm64',
-                 f'{RELEASE}/analyze_snapshot_arm64', f'{RELEASE}/ios_linker',
-                 f'{RELEASE}/Flutter.xcframework/ios-arm64/Flutter.framework/Flutter']
+                 'bin/internal/tools/patch/patch', f'{release}/gen_snapshot_arm64',
+                 f'{release}/analyze_snapshot_arm64']
+        if profile == installer.IOS:
+            tools.extend([f'{RELEASE}/ios_linker', f'{RELEASE}/Flutter.xcframework/ios-arm64/Flutter.framework/Flutter'])
+        else:
+            tools.append(MAC_ENGINE)
         for path in tools:
             put(path, b'tool')
             (self.root / path).chmod(0o755)
         for path in [f'{SDK}/snapshots/dart2bytecode.dart.snapshot',
                      f'{SDK}/snapshots/frontend_server_aot.dart.snapshot', f'{CACHE}/LICENSE.dart_sdk_archive.md',
                      f'{ENGINE}/common/flutter_patched_sdk_product/platform_strong.dill',
-                     f'{RELEASE}/Flutter.xcframework/Info.plist', f'{CACHE}/artifacts/material_fonts/font',
+                     f'{release}/{framework}/Info.plist', f'{CACHE}/artifacts/material_fonts/font',
                      f'{CACHE}/pkg/sky_engine/pubspec.yaml', f'{CACHE}/pkg/flutter_gpu/pubspec.yaml',
                      'tool-packages/cli/pkg/lib/input.dart', *installer.CONFIGS.values()]:
             put(path, b'data')
@@ -145,20 +179,21 @@ class SignedIosBootstrapTest(unittest.TestCase):
             'cli_revision': 'e' * 40, 'flutter_revision': 'f' * 40,
             'flutter_version_metadata': {'frameworkVersion': '3.0.0', 'frameworkCommitDate': '2026-01-01'},
         }
-        scope = canonical_json(local.create_scope(selection, b'signer', b'trust', b'producer', kind=local.IOS_SCOPE))
-        lock = dict(selection, contract_version='3', local_scope=local.IOS_SCOPE, local_scope_sha256=SHA(scope),
+        scope = canonical_json(local.create_scope(selection, b'signer', b'trust', b'producer', kind=profile.scope))
+        lock = dict(selection, contract_version='3', local_scope=profile.scope, local_scope_sha256=SHA(scope),
                     diversification_profile_id='none', assets={'dart-sdk-darwin-arm64.zip': asset})
         installer._install_overlay(self.root, selection, local.HOST, catalog, b'signature', b'signer', b'trust',
-                                   lock, [(SHA(index), index)] * 3, apple=True, signed_state=self.state, expected={})
-        authority = {'layout': installer.SIGNED_IOS_LAYOUT, 'build_uid': os.geteuid(), 'schema_version': 1}
+                                   lock, [(SHA(index), index)] * 3, apple=True, signed_state=self.state,
+                                   signed_profile=profile, expected={})
+        authority = {'layout': profile.layout, 'build_uid': os.geteuid(), 'schema_version': 1}
         put(installer.CACHE_AUTHORITY, canonical_json(authority))
         put(local.SCOPE_PATH, scope)
         put(local.RECORD_PATH, b'producer')
-        self.record = dict(authority, scope=local.IOS_SCOPE, scope_sha256=SHA(scope),
+        self.record = dict(authority, scope=profile.scope, scope_sha256=SHA(scope),
                            toolchain_id=selection['toolchain_id'], catalog_sha256=SHA(catalog),
                            selection_sha256=SHA(canonical_json(selection)), sdk_members_sha256=SHA(index),
                            overlay_sha256='8' * 64, overlay={'files': {}}, state=str(self.state), signing_identity=IDENTITY)
-        put(installer.SIGNED_IOS_RECORD, canonical_json(self.record))
+        put(profile.record, canonical_json(self.record))
 
     def manifest(self):
         names = set(installer._inventory(self.root, mutable=()))
@@ -166,7 +201,7 @@ class SignedIosBootstrapTest(unittest.TestCase):
         (self.root / installer.MANIFEST).write_bytes(manifest)
         return SHA(manifest)
 
-    def verify(self, pin=None, simulate_mount=True):
+    def verify(self, pin=None, simulate_mount=True, profile=None):
         # Keep the real Perl traversal, ACL, mode, UID, link and digest checks.
         # The test directory and its state share a writable temporary volume.
         source = (ROOT / 'flutter' / PERL).read_text()
@@ -175,7 +210,8 @@ class SignedIosBootstrapTest(unittest.TestCase):
             source = source.replace('$info[0] != $signed_device &&', '')
         verifier = self.directory / 'verifier.pl'
         verifier.write_text(source)
-        command = ['/usr/bin/perl', str(verifier), str(self.root), '--signed-ios', pin or self.manifest()]
+        command = ['/usr/bin/perl', str(verifier), str(self.root),
+                   '--' + (profile or self.profile).label, pin or self.manifest()]
         entries = list(installer._fixed_paths(self.root, mutable=()))
         try:
             for _, path, directory in entries:
