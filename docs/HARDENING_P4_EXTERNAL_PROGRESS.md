@@ -1,15 +1,45 @@
 # External P4 operator handoff
 
-P4 remains open until both platforms pass the live release, patch and updater lifecycle. P5 and P6 depend on those results. This handoff follows the [December 4 pause](HARDENING_PAUSE_20261204_EXTERNAL_P4.md).
+P4 is incomplete until both platforms pass the live release, patch and updater lifecycle. P5 and P6 depend on those results. This handoff follows the [December 4 pause](HARDENING_PAUSE_20261204_EXTERNAL_P4.md).
 
-Keep all new work, including caches, logs and temporary files, on external storage (e.g. `/Volumes/TonySD2TAPFS`, mode `0755`; no `.sparseimage` or disk image is required). Historical entries below preserve the `/Volumes/P4AppleProducer` and `/Volumes/P4Android` paths recorded on `TonyCL6APFS` at the time of those runs.
+Keep all new work, including caches, logs and temporary files, on external storage.
+For guarded macOS runs, use an external APFS workspace with ownership enabled.
+Run as the logged-in user without root privileges. Use a signed, read-only
+image for the installation and a separate disposable image for each run's
+publisher home directory.
+
+Earlier work could use external storage directly without a disk image.
+Historical entries below preserve the `/Volumes/P4AppleProducer` and `/Volumes/P4Android` paths recorded on `TonyCL6APFS` at the time of those runs.
+
+## macOS host evidence on 2026-12-27
+
+The user-only SQLite run `sql-live1` at `d87eedf` finalized the release
+for the signed P4 Live test app. On first launch, macOS rejected the
+combination of `sandbox-exec` and App Sandbox with
+`forbidden-sandbox-reinit` before `main`. The run stopped at 3/17 stages.
+The guard probes used synthetic processes without App Sandbox, so they
+did not cover this launch path. Neither database has a valid macOS live
+receipt. The four-pair P4 gate remains closed.
+
+After the publisher `HOME` and empty-shell checks were addressed, preflight
+passed on both SQLite and PostgreSQL 15.14 at `5e4d944`. These checks
+stopped before live execution.
+
+The signed, read-only macOS installation was verified against private
+producer `df807c0`, based on `41d58b6` with a disposable issuer and updated
+pins. It used Dart `0527e36` and updater `5fa4bfb` and predates the LTS
+trust change. The engine had 292 exports, including all five v3 provider
+exports.
+
+- Toolchain ID `sha256:389c7f53da87f8205c472f4e56619e95260c70822764695bb82965b093a26fd9`
+- Normalized engine SHA-256 `e349b2c165da2e14aa849ac71170bb6e03c9645ade2e4c6c86dce5e7d2bfd7dd`
 
 ## Host diagnostic and operator evidence on 2026-12-26
 
 Both [historical Android receipt and event pairs](validation/hardening-p4-android-live-20261224.json)
 passed rechecking. The macOS SQLite receipt for `sqlive11` records an
 interruption at `stock-interpreter-release`. There was no macOS PostgreSQL
-run. The guest remains stopped, and the four-pair P4 gate remains open.
+run. The guest was stopped, and the four-pair P4 gate had not passed.
 
 On this host, use only the opt-in [disposable interpreter fixture](../testapps/license_flavor_patch_test/tool/macos_interpreter/README.md)
 as the logged-in user. The guard blocks the app and its descendants from
