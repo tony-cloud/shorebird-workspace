@@ -171,7 +171,7 @@ end
 scripts.each_with_index do |script, index|
   Tempfile.create(["open-shorebird-ci-run-#{index}", '.sh']) do |file|
     file.write(script.gsub(/\$\{\{[^}]+\}\}/, 'x'))
-    file.flush
+    file.close
     system('bash', '-n', file.path, exception: true)
   end
 end
@@ -186,14 +186,14 @@ if system('pwsh', '--version', out: File::NULL, err: File::NULL)
       [System.Management.Automation.Language.Parser]::ParseFile($Path, [ref]$tokens, [ref]$errors) > $null
       if ($errors.Count) { $errors | ForEach-Object { Write-Error $_ }; exit 1 }
     POWERSHELL
-    parser.flush
+    parser.close
     jobs.each_value do |job|
       job.fetch('steps', []).each do |step|
         next unless step['shell'] == 'pwsh' && step.key?('run')
 
         Tempfile.create(['open-shorebird-ci-run', '.ps1']) do |script|
           script.write(step.fetch('run'))
-          script.flush
+          script.close
           system('pwsh', '-NoLogo', '-NoProfile', '-NonInteractive', '-File', parser.path, script.path, exception: true)
         end
       end
@@ -235,6 +235,8 @@ required_files = %w[
   scripts/validate_artifact_mirror.py
   scripts/verify_native_desktop_arch.py
   scripts/test_native_desktop_arch.py
+  scripts/test_windows_aot_roundtrip.py
+  tools/ios_linker/test/sidecar_line_endings_test.dart
   scripts/prepare_flutter_version_tag.py
   scripts/test_prepare_flutter_version_tag.py
   scripts/test_ci_arm64_contract.py
@@ -462,8 +464,14 @@ assert!(missing_files.empty?, "missing CI support files: #{missing_files.join(',
 required_executables = required_files.select do |path|
   path.start_with?('scripts/') && %w[.sh .rb .py].include?(File.extname(path))
 end
-missing_executable_bits = required_executables.reject do |path|
-  File.executable?(repo_path(repo_root, path))
+if File::ALT_SEPARATOR == '\\'
+  # Windows filesystems don't expose the POSIX executable bit checked out by CI.
+  success, index = capture_command('git', '-C', repo_root, 'ls-files', '--stage', '-z', '--', *required_executables)
+  assert!(success, 'could not read CI support script modes from the Git index')
+  executable_paths = index.split("\0").map { |entry| entry[/\A100755 [0-9a-f]+ 0\t(.+)\z/, 1] }
+  missing_executable_bits = required_executables - executable_paths
+else
+  missing_executable_bits = required_executables.reject { |path| File.executable?(repo_path(repo_root, path)) }
 end
 assert!(
   missing_executable_bits.empty?,
@@ -2050,6 +2058,29 @@ assert!(
   'CLI toolchain pins must come only from the checked-out Flutter gitlink pair helper, never independent stale file copies'
 )
 source_runs = job_runs(jobs.fetch('source-checks')).join("\n")
+windows_condition = "${{ matrix.artifact_os == 'windows' }}"
+sidecar_command = 'dart tools/ios_linker/test/sidecar_line_endings_test.dart'
+windows_sidecar = cli_steps.find { |step| step['name'] == 'Test iOS linker sidecar line endings on native Windows' }
+assert!(
+  source_runs.lines.map(&:strip).include?(sidecar_command) &&
+    windows_sidecar && windows_sidecar['if'] == windows_condition && !windows_sidecar['continue-on-error'] &&
+    windows_sidecar['run'].to_s.strip == sidecar_command,
+  'Source checks and both native Windows CLI jobs must test iOS linker sidecar line endings'
+)
+windows_aot = cli_steps.find { |step| step['name'] == 'Test native Windows AOT patch tools' }
+mirror_build_index = cli_steps.index { |step| step['name'] == 'Build mirror patch artifact' }
+assert!(
+  windows_aot && windows_aot['if'] == windows_condition && !windows_aot['continue-on-error'] &&
+    mirror_build_index && cli_compile_index < cli_steps.index(windows_aot) && cli_steps.index(windows_aot) < mirror_build_index,
+  'Both native Windows CLI jobs must test the compiled AOT patch tools before building the mirror artifact'
+)
+windows_aot_commands = windows_aot.fetch('run').gsub(/[ \t]*\\\r?\n[ \t]*/, ' ').lines.map(&:strip)
+assert!(
+  windows_aot_commands.include?('set -euo pipefail') &&
+    windows_aot_commands.include?('(cd shorebird/packages/open_aot_patch_tools && dart test --reporter expanded)') &&
+    windows_aot_commands.include?("python scripts/test_windows_aot_roundtrip.py --arch '${{ matrix.artifact_arch }}' --tool artifacts/cli/bin/open_aot_patch_tools.exe"),
+  'Windows CLI jobs must run the patch tool tests and round-trip a native AOT patch with the matching executable'
+)
 assert!(
   source_runs.include?('python3 -m py_compile scripts/write_cli_toolchain_pins.py scripts/test_cli_toolchain_pins.py') &&
     source_runs.include?('python3 scripts/test_cli_toolchain_pins.py -v'),
