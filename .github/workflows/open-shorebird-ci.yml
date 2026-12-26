@@ -655,6 +655,14 @@ jobs:
             --binary 'artifacts/cli/bin/open_aot_patch_tools${{ matrix.extension }}' \
             --binary 'artifacts/cli/bin/artifact_proxy${{ matrix.extension }}'
 
+      - name: Test native Windows AOT patch tools
+        if: ${{ matrix.artifact_os == 'windows' }}
+        run: |
+          set -euo pipefail
+          (cd shorebird/packages/open_aot_patch_tools && dart test --reporter expanded)
+          python scripts/test_windows_aot_roundtrip.py --arch '${{ matrix.artifact_arch }}' \
+            --tool artifacts/cli/bin/open_aot_patch_tools.exe
+
       - name: Build mirror patch artifact
         shell: bash
         run: |
