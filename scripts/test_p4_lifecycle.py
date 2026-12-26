@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import shlex
+import shutil
 import ssl
 import subprocess
 import tempfile
@@ -764,6 +765,35 @@ class DisposableAppleTests(unittest.TestCase):
                 with self.subTest(argv=argv), self.assertRaises(SystemExit):
                     live.main(argv)
             start.assert_not_called()
+
+    def test_only_go_metadata_probe_omits_home_and_user_configuration(self):
+        run = live.Lifecycle(self.args, self.work)
+        run.server_bin = self.work / 'server'
+        original = run.env.copy()
+        with (mock_patch.object(live.shutil, 'which', return_value='/usr/bin/go'),
+              mock_patch.object(run, 'command', return_value=b'build info') as command):
+            self.assertEqual(run.read_go_build_info(), b'build info')
+        self.assertEqual(command.call_args.args, ('go-server-build-info', ['/usr/bin/go', 'version', '-m', run.server_bin]))
+        env = command.call_args.kwargs['env']
+        self.assertTrue(command.call_args.kwargs['capture'])
+        self.assertTrue({'HOME', 'XDG_CONFIG_HOME', 'TEST_TELEMETRY_DIR'}.isdisjoint(env))
+        self.assertEqual((env['GOENV'], env['GOTOOLCHAIN']), ('off', 'local'))
+        self.assertEqual(env['TMPDIR'], str(self.work / 'tmp'))
+        self.assertEqual(run.env, original)
+        self.assertEqual(run.env['HOME'], str(self.work / 'home'))
+        self.assertEqual(run.env['XDG_CONFIG_HOME'], str(self.work / 'config'))
+
+    @unittest.skipUnless(shutil.which('go'), 'Go needed to inspect a real embedded build record')
+    def test_go_metadata_probe_leaves_disposable_home_clean_for_guarded_cleanup(self):
+        import p4_guarded_apple as guarded
+        run = live.Lifecycle(self.args, self.work)
+        run.apple = run.host = guarded.GuardedApple(run)
+        # The installed Go command is itself a Go binary with embedded build metadata.
+        run.server_bin = Path(shutil.which('go')).resolve()
+        self.assertIn(b'\tpath\tcmd/go', run.read_go_build_info())
+        self.assertEqual(list((self.work / 'home').iterdir()), [])
+        run.cleanup()
+        self.assertFalse((self.work / 'home').exists())
 
     def test_native_timeout_always_writes_closed_redacted_receipt(self):
         from contextlib import redirect_stderr, redirect_stdout

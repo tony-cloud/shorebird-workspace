@@ -1444,14 +1444,23 @@ class Lifecycle:
         if self.gradle is None:
             raise InputRequired('Managed Flutter create requires compatible local Gradle on PATH or --gradle-bin')
 
-    def prepare_service_inputs(self, server_revision, *, tls_factory=None):
-        self.server_bin = self.args.server_bin.resolve()
-        require(self.server_bin.is_file() and os.access(self.server_bin, os.X_OK), 'Go server binary is unavailable')
+    def read_go_build_info(self):
         go_tool = shutil.which('go', path=self.env.get('PATH'))
         if go_tool is None:
             raise InputRequired('Go tooling is required to inspect the supplied server binary provenance')
-        build_info = self.command('go-server-build-info', [go_tool, 'version', '-m', self.server_bin], capture=True)
-        provenance = server_build_info(build_info)
+        env = self.env
+        if self.disposable:
+            # On macOS the Go CLI uses HOME for telemetry even with an isolated XDG_CONFIG_HOME.
+            # Reading embedded build metadata needs neither a config directory nor a toolchain download.
+            env = {key: value for key, value in self.env.items() if key not in ('HOME', 'XDG_CONFIG_HOME')}
+            env.update(GOENV='off', GOTOOLCHAIN='local')
+        return self.command('go-server-build-info', [go_tool, 'version', '-m', self.server_bin],
+                            env=env, capture=True)
+
+    def prepare_service_inputs(self, server_revision, *, tls_factory=None):
+        self.server_bin = self.args.server_bin.resolve()
+        require(self.server_bin.is_file() and os.access(self.server_bin, os.X_OK), 'Go server binary is unavailable')
+        provenance = server_build_info(self.read_go_build_info())
         require(provenance['vcs_revision'] == server_revision,
                 'Supplied server binary has a different server source revision')
         self.private_inputs.extend(self.work / name for name in ('ip-leaf-key.pem', 'provider-ip-leaf-key.pem'))
