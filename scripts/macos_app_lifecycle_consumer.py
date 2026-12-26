@@ -570,10 +570,18 @@ def validate_receipt(state, receipt, *, variant, pid, started, ended, absent_onl
             'receipt_sha256':transport.sha(transport.encoded(receipt)),'identity_verified':True}
 
 
-def smoke(workspace, work, state, evidence, image):
+def require_execution_pins(engine_code_sha256):
+    require(os.getuid() == os.geteuid() != 0, 'Run as a single non-root user')
+    require(isinstance(engine_code_sha256,str) and transport.SHA.fullmatch(engine_code_sha256),
+            'An independent engine code SHA-256 is required')
+
+
+def smoke(workspace, work, state, evidence, image, *, identity_sha1, engine_code_sha256):
     """Same native Python reader/image as full lifecycle; no engine or paid key."""
+    require_execution_pins(engine_code_sha256)
     results=[]
     with transport.fixture_modules(workspace) as (fixture,lifecycle):
+        fixture.v1.require_guard(state)
         owner=lifecycle.OwnedHostProcesses(); app=Path(state['released_app']); tree=lifecycle.bundle_tree(app)
         require(tree,'Missing verified app tree')
         try:
@@ -585,7 +593,9 @@ def smoke(workspace, work, state, evidence, image):
                         'Unexpected native smoke environment')
                 with (evidence/('smoke-'+variant+'.log')).open('xb') as log:
                     os.fchmod(log.fileno(),0o600)
-                    process=owner.spawn(fixture.app_launch_command(work,state,deletion=True),env=env,stdout=log,stderr=log)
+                    command=fixture.app_launch_command(work,state,deletion=True,identity_sha1=identity_sha1,
+                        engine_code_sha256=engine_code_sha256)
+                    process=owner.spawn(command,env=env,stdout=log,stderr=log)
                     require(process.wait(timeout=30)==0,'Native receipt smoke failed')
                     ended=time.time(); raw=transport.read(path.parent,path.name,16384)
                     require(path.stat().st_mtime>=started,'Native smoke receipt predates launch')
@@ -694,10 +704,21 @@ def preparation_public(work):
 def cleanup_public(value):
     require(isinstance(value,dict),'Missing canonical cleanup result')
     flags={key:value.get(key) is True for key in ('all_variant_keys_deleted','bootstrap_secrets_removed','owned_app_removed',
-        'container_payload_removed','container_removed','cleanup_complete')}
+        'container_payload_removed','isolated_storage_removed','container_removed','cleanup_complete')}
     error=value.get('metadata_removal_errno')
     require(error is None or type(error) is int and error in (1,13),'Invalid metadata cleanup errno')
-    return dict(flags,metadata_removal_errno=error,os_metadata_remainder=bool(value.get('os_metadata_shell_remaining')))
+    return dict(flags,metadata_removal_errno=error,os_metadata_remainder=bool(value.get('os_metadata_shell_remaining')),
+                retained_container=bool(value.get('retained_container')))
+
+
+def validate_cleanup(cleanup):
+    require(all(cleanup.get(k) is True for k in ('all_variant_keys_deleted','bootstrap_secrets_removed',
+        'owned_app_removed','container_payload_removed','isolated_storage_removed')) and
+        cleanup.get('metadata_removal_errno') is None and cleanup.get('os_metadata_remainder') is False and
+        ((cleanup.get('container_removed') is True and cleanup.get('cleanup_complete') is True and
+          cleanup.get('retained_container') is False) or
+         (cleanup.get('container_removed') is False and cleanup.get('cleanup_complete') is False and
+          cleanup.get('retained_container') is True)), 'Incomplete or inconsistent native fixture cleanup')
 
 
 def public_base(manifest, source, python_sha, image, chain):
@@ -720,11 +741,12 @@ def write_public(directory, report):
     transport.write(temporary,transport.encoded(inventory)); os.replace(temporary,Path(directory)/'inventory.json')
 
 
-def validate_public(report, commit, python_sha):
+def validate_public(report, commit, python_sha, engine_code_sha256):
     require(report.get('schema')==SCHEMA and report.get('case_contract')==CONTRACT and
         report.get('runtime_acceptance') is True and report.get('status')=='runtime_passed' and
         report.get('outer_root_removed') is True and report.get('source',{}).get('workspace_commit')==commit and
-        report.get('python_sha256')==python_sha and report.get('signing_mode')=='verify_presigned' and
+        report.get('python_sha256')==python_sha and report.get('engine_code_sha256')==engine_code_sha256 and
+        report.get('signing_mode')=='verify_presigned' and
         report.get('bundle_verified') is True and report.get('target')=={'platform':'macos','arch':'x64','machine':'x86_64','translated':False},
         'Public evidence lacks native pinned pre-signed acceptance')
     capability=report.get('capability_smoke',{}); receipts=capability.get('receipts',[])
@@ -740,10 +762,7 @@ def validate_public(report, commit, python_sha):
             require(entry.get('variant')==variant and entry.get('ffi',{}).get('check_count')==(3 if variant=='free' else 16) and
                 entry.get('provider',{}).get('identity_verified') is True and entry.get('data',{}).get('continuity_verified') is True,
                 'Missing original FFI/provider/data predicates')
-    cleanup=report.get('cleanup',{})
-    require(all(cleanup.get(k) is True for k in ('all_variant_keys_deleted','bootstrap_secrets_removed','owned_app_removed',
-        'container_payload_removed','container_removed','cleanup_complete')) and not cleanup.get('os_metadata_remainder'),
-        'Public evidence has incomplete native cleanup')
+    validate_cleanup(report.get('cleanup',{}))
     require(report.get('replay',{}).get('completed_deliveries',0)>0 and report['replay'].get('authority_and_journal_preserved') is True and
         report['replay'].get('control')=='combined_old_nonce_and_epoch','Missing completed actual replay control')
     lease=report['lease']; require(number(lease['deadline'])<number(lease['wait_completed'])<=number(lease['launch_started']),
@@ -781,13 +800,15 @@ def fixed_worker_command(args, python):
     return [str(python),'-I',str(Path(args.workspace).resolve()/SELF),'_worker','--execute',
         '--workspace',str(Path(args.workspace).resolve()),'--source-commit',args.source_commit,
         '--components',str(Path(args.components).resolve()),'--components-sha256',args.components_sha256,
-        '--certificate-sha1',args.certificate_sha1,'--archive',str(Path(args.archive).resolve()),'--sha256',args.sha256,
+        '--certificate-sha1',args.certificate_sha1,'--engine-code-sha256',args.engine_code_sha256,
+        '--archive',str(Path(args.archive).resolve()),'--sha256',args.sha256,
         '--python',str(python),'--python-sha256',args.python_sha256,'--image',str(Path(args.image).resolve()),
         '--image-sha256',args.image_sha256,'--evidence',str(Path(args.evidence).absolute())]
 
 
 def worker(args):
     require(args.execute,'Explicit execution is required')
+    require_execution_pins(args.engine_code_sha256)
     components=transport.inputs.pinned_json(args.components,args.components_sha256)
     source,python,image=native_context(args.workspace,args.source_commit,components,args.python,args.python_sha256,args.image,args.image_sha256)
     evidence=Path(args.evidence).absolute()
@@ -808,14 +829,16 @@ def worker(args):
             report['scope']=dict(state['release_scope']); report['preparation']=preparation_public(root)
             report['native_source_hashes']=dict(state['native_source_hashes'])
             phase='protected_container_access_unproven'; report['capability_smoke']={'status':'started','started':time.time()}; write_public(public,report)
-            report['capability_smoke']=smoke(args.workspace,root,state,evidence,image)
+            report['capability_smoke']=smoke(args.workspace,root,state,evidence,image,
+                identity_sha1=args.certificate_sha1,engine_code_sha256=args.engine_code_sha256)
             smoke_passed=True; write_public(public,report)
             phase='lifecycle'
             with transport.fixture_modules(args.workspace) as (fixture,lifecycle):
                 lifecycle.require_fresh_fixture(root,state,preserve_scope=True)
                 catalog=transfer_catalog(root,state,manifest)
                 measured=measured_lifecycle(lifecycle.Lifecycle,fixture,lifecycle,catalog)
-                runner=measured(root,state,args.certificate_sha1,verify_presigned=True)
+                runner=measured(root,state,args.certificate_sha1,verify_presigned=True,
+                    engine_code_sha256=args.engine_code_sha256)
                 error=None
                 try: runner.run_cases()
                 except BaseException as caught: error=caught
@@ -842,12 +865,15 @@ def worker(args):
                 for item in catalog.values():
                     data=transport.read(root,'objects/'+item['path'].removeprefix('/storage/dl/'))
                     require(len(data)==item['size'] and transport.sha(data)==item['stored_sha256'],'Immutable signed-transfer object bytes changed')
+                for entry in runner.launches:
+                    inspection=transport.json_file(root,'lifecycle/'+entry['label']+'/signature.json')
+                    require(inspection.get('engine_code_sha256')==args.engine_code_sha256,'Unverified runtime engine code')
+                report['engine_code_sha256']=args.engine_code_sha256
                 exports=transport.json_file(root,'lifecycle/signed-bundle.json')['exports']
                 require(exports==list(fixture.v1.shared.FFI_EXPORTS),'Missing verified released native FFI exports')
                 report['verified_ffi_exports']=list(exports)
                 report.update(auxiliary_evidence(root)); phase='native_cleanup'
-                require(all(report['cleanup'][k] for k in ('all_variant_keys_deleted','bootstrap_secrets_removed','owned_app_removed',
-                    'container_payload_removed','container_removed','cleanup_complete')),'Canonical cleanup is incomplete')
+                validate_cleanup(report['cleanup'])
                 report.update(status='runtime_passed',runtime_acceptance=True,signing_mode='verify_presigned',bundle_verified=True)
             phase='finished'
     except BaseException as error:
@@ -863,7 +889,8 @@ def worker(args):
                 with transport.fixture_modules(args.workspace) as (fixture,_):
                     removed=fixture.v1.remove_owned_container(fixture.v1.container_root(state))
                 report['pre_lifecycle_cleanup']={'keys_ever_provisioned':False,'both_absent_receipts_verified':True,
-                    'container_payload_removed':removed['container_payload_removed'],'container_removed':removed['container_removed']}
+                    'container_payload_removed':removed['container_payload_removed'],'container_removed':removed['container_removed'],
+                    'isolated_storage_removed':removed['isolated_storage_removed'],'retained_container':bool(removed.get('retained_container'))}
             except BaseException as error: report['pre_lifecycle_cleanup_error']=public_error(error,'pre_lifecycle_cleanup')
         elif runner is None and receipt is not None:
             report['container_cleanup_verified']=False
@@ -903,6 +930,7 @@ def worker(args):
 
 def run(args):
     require(args.execute,'Explicit execution is required')
+    require_execution_pins(args.engine_code_sha256)
     components=transport.inputs.pinned_json(args.components,args.components_sha256)
     _,python,image=native_context(args.workspace,args.source_commit,components,args.python,args.python_sha256,args.image,args.image_sha256)
     evidence=Path(args.evidence).absolute()
@@ -961,7 +989,7 @@ def run(args):
         raise ValueError('Native controller or owned cleanup did not finish') from None
     write_public(evidence/'public',report)
     require(code==0,'Native consumer process failed')
-    validate_public(report,args.source_commit,args.python_sha256)
+    validate_public(report,args.source_commit,args.python_sha256,args.engine_code_sha256)
     return {'schema':SCHEMA,'status':'runtime_passed','runtime_acceptance':True,'public_evidence':str(evidence/'public')}
 
 
@@ -974,7 +1002,7 @@ def main(argv=None):
     for command in ('run','_worker'):
         p=sub.add_parser(command); p.add_argument('--execute',action='store_true')
         for name in ('workspace','components','archive','python','image','evidence'): p.add_argument('--'+name,type=Path,required=True)
-        for name in ('source-commit','components-sha256','certificate-sha1','sha256','python-sha256','image-sha256'): p.add_argument('--'+name,required=True)
+        for name in ('source-commit','components-sha256','certificate-sha1','engine-code-sha256','sha256','python-sha256','image-sha256'): p.add_argument('--'+name,required=True)
     args=parser.parse_args(argv)
     try:
         if args.command=='download': result=download(args.repository,args.release_id,args.asset_id,args.sha256,args.output,args.evidence)

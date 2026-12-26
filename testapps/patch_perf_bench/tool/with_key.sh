@@ -1,11 +1,10 @@
 #!/bin/bash
-# usage: with_key.sh KEY_HEX cmd...   Substitutes the disposable key into the
-# AppDelegate placeholder, runs cmd, and always restores the committed file.
-set -u
+# Only the legacy benchmark uses a disposable test key.
+set -eu
 F=$(cd "$(dirname "$0")/.." && pwd)/ios/Runner/AppDelegate.swift
 KEY=$1; shift
+[[ "$KEY" =~ ^[0-9a-fA-F]{64}$ ]] || exit 1
 cp "$F" "$F.orig"
-sed -i '' "s/__PERF_KEY_HEX__/$KEY/" "$F"
-"$@"; rc=$?
-mv "$F.orig" "$F"
-exit $rc
+trap 'mv "$F.orig" "$F"' EXIT
+sed -i '' -e "s/__PERF_KEY_HEX__/$KEY/" -e 's/#if LEGACY_BENCH_KEYS/#if true/g' "$F"
+"$@"

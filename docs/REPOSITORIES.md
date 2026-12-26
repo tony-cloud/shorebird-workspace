@@ -11,8 +11,11 @@ Producers use the [official Flutter 3.47.8 engine](HARDENING_P4_APPLE_MANAGED.md
 `cf636b1dfb818dd6a3ff16e390e93b1a036969c8` for unchanged artifacts.
 
 The [self-hosted server](../shorebird-server/docs/UPSTREAM_COMPATIBILITY.md)
-has no billing provider or store feed. Percentage rollouts and platform
-linking require protocol 1. Protocol 3 retains signed update authority.
+has no billing provider or store feed. Percentage rollouts, platform
+linking and group delivery actions require protocol 1. Protocol 3 commits
+optional release group membership (`patch_groups`) together with signed
+update activation. The activation receipt lists the submitted group names.
+
 The [server self-updater](../shorebird-server/docs/SELF_UPDATE.md) uses
 a dedicated public key pinned into the executable. Tests with disposable
 development keys verified tamper rejection, administrator-authorized rollback
@@ -24,10 +27,10 @@ and watchdog rollback. Production signing and release are separate steps.
 | --- | --- | --- | --- |
 | `dart-sdk` | `https://github.com/tony-cloud/dart-sdk.git` | `tonycloud/dev` | `0527e36d43b591fa90dbfaa6693bc3960e04c395` |
 | `depot_tools` | `https://chromium.googlesource.com/chromium/tools/depot_tools.git` | `main` | `e154c8eda5e63cbe85a765ae9d06e2b7af05139e` |
-| `flutter` | `https://github.com/tony-cloud/flutter.git` | `tonycloud/dev` | `caabff4e3134569c2193ed574d527c8a05612066` |
-| `shorebird` | `https://github.com/tony-cloud/shorebird.git` | `main` | `5584c77ab8b51406d89f39e4c5f79c9aa04ad6ed` |
-| `shorebird-server` | `https://github.com/tony-cloud/shorebird-server.git` | `main` | `a50b2022ac16cea99a5dede0f7bf72e1c18f4c6a` |
-| `updater` | `https://github.com/tony-cloud/shorebird-updater.git` | `main` | `6f5e0cf28b57897ccf70448fcc6de1ff64f7f61a` |
+| `flutter` | `https://github.com/tony-cloud/flutter.git` | `tonycloud/dev` | `24b3c94a20651dbc846213bcbdde59d168893cc7` |
+| `shorebird` | `https://github.com/tony-cloud/shorebird.git` | `main` | `d1546a38fed48fedee17a5d121deb3a9858d287a` |
+| `shorebird-server` | `https://github.com/tony-cloud/shorebird-server.git` | `main` | `e0c89a04aa1770c963d11cc1f4502ef5153842fc` |
+| `updater` | `https://github.com/tony-cloud/shorebird-updater.git` | `main` | `5fa4bfb73f591cdacc33b01914bbd59735a0d53f` |
 
 ## Submodule Policy
 
@@ -41,6 +44,35 @@ Root-owned content should be limited to:
 - bootstrap and test scripts
 - small test fixtures that intentionally combine multiple submodules
 - meta-repository config such as `.gitignore` and `.gitmodules`
+
+## Public AOT tools
+
+[aot-tools](https://github.com/tony-cloud/aot-tools) publishes the Dart patch
+tools and iOS linker. [aot-tools.lock.json](../aot-tools.lock.json) records the
+public commit and SHA-256 digests keyed by public paths. The workspace keeps
+`packages/open_aot_patch_tools` and the single protocol fixture
+`packages/shorebird_code_push_protocol/test/fixtures/selection-v3/content/interpreter-artifact.json`
+under `shorebird/`. It keeps `tools/ios_linker` at the workspace root. Python
+scripts under `tools/ios_linker/scripts/` belong to the workspace alone.
+
+The public base stays pinned to `2b1f176d9ecfc5b3140aa3bc3b5c0db29aa536a9`.
+The lock's `workspace_overrides` section records exact SHA-256 digests for
+four edited files and two additions in `packages/open_aot_patch_tools`.
+The iOS linker and protocol fixture have no overrides.
+
+Run `python3 scripts/verify_aot_tools.py` from the workspace root to check the
+tracked files against the lock offline. CI runs this after submodule checkout.
+To check the lock against public Git objects too, use a local clone with origin
+`https://github.com/tony-cloud/aot-tools.git` and run
+`python3 scripts/verify_aot_tools.py --source ../aot-tools`. The verifier reads
+the pinned commit even if the clone has other changes checked out.
+
+To update the pin, sync the mirror files with the reviewed public commit and
+stage additions and deletions in their respective repositories. Run
+`python3 scripts/verify_aot_tools.py --source ../aot-tools --refresh <full-commit-id>`.
+The command writes the lock only when the workspace matches the new public
+commit with the recorded overrides applied. Review the lock diff alongside
+the linker changes and the updated Shorebird submodule pin.
 
 ## Nested Git Checkouts Observed
 

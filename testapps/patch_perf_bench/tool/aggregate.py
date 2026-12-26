@@ -3,20 +3,24 @@
 
 usage: aggregate.py RESULTS_DIR OUT_JSON [--meta meta.json]
 Files: <RESULTS_DIR>/<LABEL>_run<N>.json for each variant label.
-Frame metrics use only runs with >= 1000 frames (display awake).
+Frame metrics require a validated scrolling window for current runs.
 Per metric: median = median over runs of the per-run median; p90 = median over
 runs of the per-run p90; ratio = variant median / V0 median.
 """
 import glob, json, re, statistics, sys, os
 
+from validate_frames import validate
+
 res, out = sys.argv[1], sys.argv[2]
 meta = {}
 if '--meta' in sys.argv:
     meta = json.load(open(sys.argv[sys.argv.index('--meta') + 1]))
-FRAME_MIN = 1000  # a full 10 s collection at 120 Hz is ~1200 frames; fewer means the display was asleep
+LEGACY_FRAME_MIN = 1000
 runs = {}
 for f in sorted(glob.glob(os.path.join(res, '*_run*.json'))):
-    m = re.match(r'(.+)_run(\d+)\.json', os.path.basename(f))
+    m = re.fullmatch(r'(.+)_run(\d+)\.json', os.path.basename(f))
+    if not m:
+        continue
     runs.setdefault(m.group(1), []).append(json.load(open(f)))
 
 def metrics(d):
@@ -26,7 +30,9 @@ def metrics(d):
     for k, v in d['transitions'].items():
         r['transition/' + k] = (v['median'], v['p90'], v['unit'])
     fr = d['frames']
-    if fr['frames'] < FRAME_MIN:  # screen was off / app not presented: no usable frame data
+    if 'install_id' in d or 'ticks' in fr:
+        validate(d)
+    elif fr['frames'] < LEGACY_FRAME_MIN:
         return r
     r['frames/build_ms'] = (fr['build_ms']['median'], fr['build_ms']['p90'], 'ms')
     r['frames/raster_ms'] = (fr['raster_ms']['median'], fr['raster_ms']['p90'], 'ms')
@@ -50,15 +56,20 @@ base = table.get('V0')
 if base:
     for label, t in table.items():
         for k, v in t['metrics'].items():
+            if k not in base['metrics']:
+                continue
             b = base['metrics'][k]['median']
             v['ratio_to_V0'] = (v['median'] / b) if b else None
 json.dump(dict(meta=meta, variants=table), open(out, 'w'), indent=1)
-labels = [l for l in ('V0', 'V1', 'V2', 'V2o', 'V3', 'V3p') if l in table]
+labels = [l for l in ('V0', 'V1', 'V2', 'V2o', 'V3', 'V3p', 'P0', 'P1', 'P2') if l in table]
 print('| metric | unit | ' + ' | '.join(f'{l} med / p90 (x V0)' for l in labels) + ' |')
 print('|---|---|' + '---|' * len(labels))
 for k in table[labels[0]]['metrics']:
     cells = []
     for l in labels:
+        if k not in table[l]['metrics']:
+            cells.append('n/a')
+            continue
         v = table[l]['metrics'][k]
         r = v.get('ratio_to_V0')
         cells.append(f"{v['median']:.4g} / {v['p90']:.4g}" + (f" ({r:.2f}x)" if r else ''))

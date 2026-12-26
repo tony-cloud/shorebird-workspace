@@ -15,7 +15,7 @@ from pathlib import Path
 from apple_boot_data import BootVolumes
 from artifact_catalog import canonical_json, route_platform, strict_loads
 from artifact_routes import (APPLE_INTERPRETER_ROUTE, BOOTSTRAP_PACKAGES, BOOTSTRAP_SOURCES, ENGINE_PREFIX,
-                             MATERIAL_FONTS_ROUTE, MAVEN_EXTENSIONS, MAVEN_MODULES, maven_route, safe_https_base,
+                             IOS_RELEASE_ROUTE, MATERIAL_FONTS_ROUTE, MAVEN_EXTENSIONS, MAVEN_MODULES, maven_route, safe_https_base,
                              sdk_route)
 from validate_hardening_contracts import toolchain_id
 
@@ -25,7 +25,10 @@ TARGET = 'android-arm64'
 SCOPE = 'darwin-arm64-android-arm64-native-runtime'
 APPLE_SCOPE = 'darwin-arm64-macos-arm64-interpreter-full'
 APPLE_ROUTE = APPLE_INTERPRETER_ROUTE
-SCOPES = (SCOPE, APPLE_SCOPE)
+IOS_SCOPE = 'darwin-arm64-ios-arm64-aot-link'
+IOS_ROUTE = IOS_RELEASE_ROUTE
+APPLE_SCOPES = (APPLE_SCOPE, IOS_SCOPE)
+SCOPES = (SCOPE, *APPLE_SCOPES)
 SCOPE_PATH = '.shorebird-install/local-scope.json'
 RECORD_FILE = 'p4-local-producer-record.json'
 RECORD_PATH = f'.shorebird-install/{RECORD_FILE}'
@@ -53,6 +56,7 @@ CUSTOM = {
 }
 OFFICIAL = tuple(ENGINE_PREFIX + f'darwin-x64/{name}.zip' for name in ('framework', 'gen_snapshot'))
 APPLE_CUSTOM = {**_COMMON, APPLE_ROUTE: (HOST, HOST)}
+IOS_CUSTOM = {**_COMMON, IOS_ROUTE: ('any', 'ios-arm64')}
 APPLE_OFFICIAL = tuple(ENGINE_PREFIX + f'{name}.zip' for name in ('sky_engine', 'flutter_gpu'))
 MATERIAL_FONTS_VERSION = 'bin/internal/material_fonts.version'
 MAX_OFFICIAL_ARCHIVE = 1024 * 1024 * 1024
@@ -70,11 +74,15 @@ def _fixed(scope: str) -> dict:
         return _FIXED
     if scope == APPLE_SCOPE:
         return {**_FIXED, 'contract_version': 2, 'scope': APPLE_SCOPE, 'target': 'macos-arm64'}
+    if scope == IOS_SCOPE:
+        return {**_FIXED, 'contract_version': 2, 'scope': IOS_SCOPE, 'target': 'ios-arm64'}
     raise ScopeError('unknown local P4 producer scope')
 
 
 def artifact_routes(scope: str) -> tuple[dict, tuple[str, ...]]:
     _fixed(scope)
+    if scope == IOS_SCOPE:
+        return IOS_CUSTOM, APPLE_OFFICIAL
     return (APPLE_CUSTOM, APPLE_OFFICIAL) if scope == APPLE_SCOPE else (CUSTOM, OFFICIAL)
 
 
@@ -211,7 +219,7 @@ def validate_catalog(catalog: dict, scope: dict | None = None) -> None:
 def _record_fixed(kind: str) -> dict:
     fixed = _fixed(kind)
     fields = ('contract_version', 'scope', 'provenance', 'host')
-    if kind == APPLE_SCOPE:
+    if kind in APPLE_SCOPES:
         fields += ('target', 'execution', 'security_profile', 'diversification_profile_id')
     return {'schema': 'open-shorebird.p4-local-producer-record', **{key: fixed[key] for key in fields}}
 
@@ -237,7 +245,7 @@ def _check_material_fonts_pin(pin: object) -> None:
 def make_record(build: dict, artifacts: list[dict], *, kind: str = SCOPE,
                 material_fonts: dict | None = None) -> bytes:
     extra = {}
-    if kind == APPLE_SCOPE:
+    if kind in APPLE_SCOPES:
         _check_material_fonts_pin(material_fonts)
         extra['material_fonts'] = material_fonts
     elif material_fonts is not None:
@@ -256,13 +264,13 @@ def validate_record(data: bytes, selection: dict, catalog: dict, scope: dict) ->
     record = strict_loads(data)
     fixed = _record_fixed(scope['scope'])
     fields = {*fixed, 'build', 'artifacts'}
-    if scope['scope'] == APPLE_SCOPE:
+    if scope['scope'] in APPLE_SCOPES:
         fields.add('material_fonts')
     if (not isinstance(record, dict) or set(record) != fields
         or type(record['contract_version']) is not int or canonical_json(record) != data
         or any(record[field] != value for field, value in fixed.items())):
         raise ScopeError('invalid canonical local P4 producer record')
-    if scope['scope'] == APPLE_SCOPE:
+    if scope['scope'] in APPLE_SCOPES:
         _check_material_fonts_pin(record['material_fonts'])
     build = record['build']
     expected = {key: selection[key] for key in ('toolchain_id', 'security_profile', 'diversification_profile_id',

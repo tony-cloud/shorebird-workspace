@@ -362,6 +362,63 @@ sys.exit(7)
             run.cleanup()
             self.assertTrue(report.exists())
 
+    def test_cold_launch_reports_only_fixed_categories(self):
+        with tempfile.TemporaryDirectory() as root:
+            run = self.diagnostic_run(root)
+            tool = run.work / 'xcrun'
+            tool.write_text("""#!/bin/sh
+echo "sentinel.swift:123:45: error: $*"
+echo "The request was denied by service delegate. Device is locked. Bearer sentinel" >&2
+exit 1
+""")
+            tool.chmod(0o700)
+            run.env['PATH'] = root
+            report = run.work / 'build-diagnostics.json'
+            argv = ['xcrun', 'devicectl', 'device', 'process', 'launch', '--device', 'sentinel-device',
+                    'sentinel.bundle', '--', '--bench-token', 'sentinel-token']
+            for enabled in (False, True):
+                run.args.build_diagnostics = enabled
+                with self.assertRaisesRegex(live.LifecycleError, 'cold-launch-base_check exited 1'):
+                    run.command('cold-launch-base_check', argv)
+                self.assertEqual(report.exists(), enabled)
+            self.assertEqual(report.stat().st_mode & 0o777, 0o600)
+            self.assertEqual(json.loads(report.read_bytes()), {
+                'operation': 'cold-launch', 'exit_code': 1,
+                'stdout': {'categories': [], 'locations': []},
+                'stderr': {'categories': ['device-locked', 'launch-denied'], 'locations': []},
+            })
+            self.assertNotIn('sentinel', run.log.read_text())
+            self.assertNotIn('sentinel', json.dumps(run.receipt))
+
+    def test_nested_apple_launch_denial_identifies_only_the_lock_reason(self):
+        denial = (b'Failed to launch sentinel (com.apple.dt.CoreDeviceError Code=10002)\n'
+                  b'    FBSOpenApplicationServiceErrorDomain Code=1 RequestDenied\n')
+        for reason, locked in (
+                (b'FBSOpenApplicationErrorDomain Code=7 Locked', True),
+                (b'(FBSOpenApplicationErrorDomain error 7.)\n    BSErrorCodeDescription = Locked', True),
+                (b'The device "sentinel" must be unlocked before launching the application.', True),
+                (b'FBSOpenApplicationErrorDomain Code=7 Unlocked', False),
+                (b'FBSOpenApplicationErrorDomain Code=7 Device is not locked', False),
+                (b'FBSOpenApplicationErrorDomain Code=71 Locked', False),
+                (b'OtherDomain Code=7 Locked', False),
+                (b'FBSOpenApplicationErrorDomain Code=7 ' + b'x' * 256 + b' Locked', False),
+                (b'The device is unlocked.', False)):
+            with self.subTest(reason=reason):
+                categories = ['device-locked', 'launch-denied'] if locked else ['launch-denied']
+                self.assertEqual(live.build_findings(denial + reason, 'cold-launch'),
+                                 {'categories': categories, 'locations': []})
+
+    def test_launch_signatures_are_specific_to_device_failures(self):
+        for message, category in (
+                (b'Unable to find a device matching sentinel', 'device-unavailable'),
+                (b'Developer Mode is disabled', 'developer-mode-disabled'),
+                (b'The application is not installed', 'app-not-installed'),
+                (b'Operation timed out', 'launch-timeout')):
+            with self.subTest(message=message):
+                self.assertEqual(live.build_findings(message, 'cold-launch'),
+                                 {'categories': [category], 'locations': []})
+                self.assertEqual(live.build_findings(message)['categories'], [])
+
     def test_build_diagnostics_only_for_opted_in_failed_builds(self):
         with tempfile.TemporaryDirectory() as root:
             run = self.diagnostic_run(root)

@@ -534,14 +534,14 @@ class Recorder(ThreadingHTTPServer):
 
     daemon_threads = True
 
-    def __init__(self, upstream, client, server, port=0):
+    def __init__(self, upstream, client, server, port=0, *, host='127.0.0.1', handler=None):
         self.upstream = upstream
         self.client = client
         self.current = DeviceTraffic()
         self.storage_authorization: list[bool] = []
         self.bind_installation = None
         self.authorize_delivery = None
-        super().__init__(('127.0.0.1', port), Proxy)
+        super().__init__((host, port), handler or Proxy)
         self.socket = server.wrap_socket(self.socket, server_side=True)
 
     def handle_error(self, _request, _address):
@@ -681,13 +681,16 @@ class Proxy(BaseHTTPRequestHandler):
             self.send_header('Connection', 'close')
             self.end_headers()
             if self.command != 'HEAD':
-                shutil.copyfileobj(response, self.wfile, 128 * 1024)
+                self.stream_response(response, traffic, delivery)
             self.close_connection = True
         except (OSError, ValueError, LifecycleError, apple.AppleError, wire.WireError, http.client.HTTPException):
             self.close_connection = True
         finally:
             if conn is not None:
                 conn.close()
+
+    def stream_response(self, response, traffic, delivery):
+        shutil.copyfileobj(response, self.wfile, 128 * 1024)
 
     do_GET = do_HEAD = do_POST = do_PUT = do_PATCH = do_DELETE = forward
 
@@ -1044,7 +1047,11 @@ BUILD_FAILURES = {
     'dart-kernel': r'target kernel_snapshot_program failed|kernel snapshot failed',
     'aot-snapshot': r'failed to build the (?:arm64|x64) aot snapshot|gen_snapshot failed',
     'cocoapods': r'error running pod install|cocoapods could not find|cocoapods not installed',
-    'apple-signing': r'codesign failed|code sign error|no signing certificate|requires a provisioning profile',
+    'apple-signing': r'codesign failed|failed to codesign|code sign error|no signing certificate|requires a provisioning profile',
+    'flutter-framework-copy': (r'failed to copy flutter framework|failed to copy framework \(exit\b'
+                               r'|failed to make the copied flutter\.framework writable'
+                               r'|failed to codesign [^\n]{1,1024}/flutter\.framework/flutter\b'),
+    'ios-archive': r'\*\* archive failed \*\*|failed to build ios app|failed to build ipa\b',
     'apple-linker': r'undefined symbols for architecture|linker command failed|ld: (?:library|framework) not found',
     'xcode-script': r'phasescriptexecution failed',
     'xcode-build': r'\*\* build failed \*\*|failed to build macos app|xcodebuild: error',
@@ -1058,10 +1065,29 @@ BUILD_FAILURES = {
 }
 
 
-def build_findings(tail):
+LAUNCH_FAILURES = {
+    'device-locked': (r'\bdevice(?: is| was| remains)? locked\b|\bdeviceislocked\b'
+                      r'|\bunlock (?:the |your )?device\b|\bpasscode locked\b'
+                      r'|\bdevice\b[^\n]{0,120}\bmust be unlocked\b'
+                      r'|\bfbsopenapplicationerrordomain\b\s{1,8}(?:code\s{0,4}=\s{0,4}|error )7\b'
+                      r'[\s\S]{0,192}?(?<!not )\b' r'locked\b'),
+    'device-unavailable': (r'device (?:is )?(?:unavailable|offline|disconnected|not connected|not found)'
+                           r'|no (?:matching )?devices? (?:found|available)|unable to find (?:a |the )?device'
+                           r'|failed to connect to (?:the )?device'),
+    'launch-denied': r'request (?:was )?denied|requestdenied|launch (?:was )?denied|not allowed to launch',
+    'app-not-installed': r'(?:app|application) (?:is )?not installed|applicationnotfound|not installed on (?:the )?device',
+    'developer-mode-disabled': r'developer mode (?:is )?(?:disabled|not enabled)|developermodedisabled',
+    'launch-timeout': r'timed out|timeout expired',
+}
+
+
+def build_findings(tail, operation=None):
     # Error messages can echo any input, including credentials in source snippets.
     # Emit only fixed categories and compiler coordinates, never matched messages or paths.
     text = re.sub(rb'\x1b\[[0-?]*[ -/]*[@-~]', b'', tail).decode('utf-8', 'replace').lower()
+    if operation == 'cold-launch':
+        return {'categories': [label for label, pattern in LAUNCH_FAILURES.items() if re.search(pattern, text)],
+                'locations': []}
     categories = [label for label, pattern in BUILD_FAILURES.items() if re.search(pattern, text)]
     locations = []
     for match in re.finditer(
@@ -1102,7 +1128,7 @@ def observe_build(child, timeout, work, operation):
     finally:
         if child.returncode != 0:
             report = {'operation': operation, 'exit_code': child.returncode,
-                      **{name: build_findings(tail) for name, tail in tails.items()}}
+                      **{name: build_findings(tail, operation) for name, tail in tails.items()}}
             write_diagnostics(work / 'build-diagnostics.json', report)
 
 
@@ -1120,7 +1146,7 @@ class Lifecycle:
     wait_for = staticmethod(wait_for)
     validate_status = staticmethod(validate_status)
 
-    def __init__(self, args, work):
+    def __init__(self, args, work, *, resume=False):
         self.args = args
         self.work = work
         self.project = work / 'app'
@@ -1138,7 +1164,7 @@ class Lifecycle:
                                'XDG_DATA_HOME': 'data', 'PUB_CACHE': 'pub-cache',
                                'GRADLE_USER_HOME': 'gradle-home', 'TMPDIR': 'tmp'}.items():
             path = work / relative
-            path.mkdir(mode=0o700)
+            path.mkdir(mode=0o700, exist_ok=resume)
             self.env[name] = str(path)
         self.android_home = None
         if args.runtime == 'native-aot':
@@ -1182,7 +1208,11 @@ class Lifecycle:
                 timeout=None, diagnose_build=None):
         cwd = cwd or self.work
         args = list(map(str, command))
-        self.event('command-start', step=name, argv=display_argv(args), cwd=str(cwd))
+        launch = (name.startswith('cold-launch-')
+                  and args[:5] == ['xcrun', 'devicectl', 'device', 'process', 'launch'])
+        if launch and self.args.build_diagnostics and not capture and input is None:
+            diagnose_build = 'cold-launch'
+        self.event('command-start', step=name, argv=args[:5] if launch else display_argv(args), cwd=str(cwd))
         try:
             child = subprocess.Popen(args, cwd=cwd, env=env if env is not None else self.env,
                                      stdin=subprocess.DEVNULL if input is None else subprocess.PIPE,
@@ -1373,7 +1403,7 @@ class Lifecycle:
         if self.gradle is None:
             raise InputRequired('Managed Flutter create requires compatible local Gradle on PATH or --gradle-bin')
 
-    def prepare_service_inputs(self, server_revision):
+    def prepare_service_inputs(self, server_revision, *, tls_factory=None):
         self.server_bin = self.args.server_bin.resolve()
         require(self.server_bin.is_file() and os.access(self.server_bin, os.X_OK), 'Go server binary is unavailable')
         go_tool = shutil.which('go', path=self.env.get('PATH'))
@@ -1384,7 +1414,7 @@ class Lifecycle:
         require(provenance['vcs_revision'] == server_revision,
                 'Supplied server binary has a different server source revision')
         self.private_inputs.extend(self.work / name for name in ('ip-leaf-key.pem', 'provider-ip-leaf-key.pem'))
-        self.tls = fixture_tls(self.work)
+        self.tls = (tls_factory or fixture_tls)(self.work)
         self.client_tls = tls_client(self.tls['update-ca.pem'])
         self.config = self.work / 'service-v3.json'
         self.private_inputs.append(self.config)
@@ -1392,13 +1422,16 @@ class Lifecycle:
         self.receipt.setdefault('inputs', {}).update({
             'server_build': provenance,
             'server_sha256': digest(self.server_bin),
-            'tls_fixture_manifest_sha256': TLS_MANIFEST,
             'update_ca_sha256': digest(self.tls['update-ca.der']),
-            'interpreter_provider_ca_sha256': digest(self.tls['provider-ca.der']),
             'update_leaf_pem_sha256': digest(self.tls['ip-leaf.pem']),
-            'interpreter_provider_leaf_pem_sha256': digest(self.tls['provider-ip-leaf.pem']),
-            'tls': 'loopback HTTPS, isolated roots and hostname verification',
         })
+        if tls_factory is None:
+            self.receipt['inputs'].update({
+                'tls_fixture_manifest_sha256': TLS_MANIFEST,
+                'interpreter_provider_ca_sha256': digest(self.tls['provider-ca.der']),
+                'interpreter_provider_leaf_pem_sha256': digest(self.tls['provider-ip-leaf.pem']),
+                'tls': 'loopback HTTPS, isolated roots and hostname verification',
+            })
         self.native_master = b64(secrets.token_bytes(32))
         self.account_session = secrets.token_urlsafe(32)
         self.subject_ref = str(uuid.uuid4())
@@ -1612,11 +1645,11 @@ class Lifecycle:
                                                     self.tls['provider-ip-leaf-key.pem']))
             self.proxy.authorize_delivery = self.authorize_apple_delivery
         self.port = self.proxy.server_port
-        self.origin = f'https://127.0.0.1:{self.port}'
+        self.origin = f'https://{self.proxy.server_address[0]}:{self.port}'
         self.server_env['SERVER_BASE_URL'] = self.origin
         write_json(self.config, self.service_document())
         self.start_server()
-        self.api = Api(self.port, self.client_tls)
+        self.api = Api(self.go_port if self.runtime_profile == 'ios-aot-link' else self.port, self.client_tls)
         session = self.api.send('POST', '/auth/token', {'email': self.admin, 'password': self.admin_password},
                                 authenticated=False)
         self.api.token = session['token']
@@ -1633,6 +1666,15 @@ class Lifecycle:
         self.app_route = '/api/v1/apps/' + self.app_id
         write_json(self.config, self.service_document(self.app_id))
         self.start_server()
+        self.configure_publisher()
+        self.role_policy = self.policy()
+        write_json(self.work / 'update-role-policy.json', self.role_policy)
+        self.receipt['app_id'] = self.app_id
+        self.receipt['service_origin'] = self.origin
+        if self.apple:
+            self.host.validate_runtime()
+
+    def configure_publisher(self):
         manifest = self.store.key('build-manifest')
         self.cli_env = {
             **self.env, 'SHOREBIRD_HOSTED_URL': self.origin,
@@ -1650,12 +1692,6 @@ class Lifecycle:
         self.verifier_env = {name: value for name, value in self.cli_env.items()
                              if name not in ('SHOREBIRD_TOKEN', 'JWT_SECRET', 'DATABASE_URL', 'DEFAULT_ADMIN_PASSWORD',
                                              'SHOREBIRD_BUILD_MANIFEST_SIGNER', 'SHOREBIRD_PATCH_ARTIFACT_SIGNER')}
-        self.role_policy = self.policy()
-        write_json(self.work / 'update-role-policy.json', self.role_policy)
-        self.receipt['app_id'] = self.app_id
-        self.receipt['service_origin'] = self.origin
-        if self.apple:
-            self.host.validate_runtime()
 
     def policy(self, revoked=()):
         return {'expires_at': str(int(time.time()) + 12 * 60 * 60),
@@ -2547,7 +2583,7 @@ def server_build_info(raw):
 
 
 def display_argv(args):
-    scrub = {'--signer', '-storepass:file', '-keypass:file', '--ks-pass', '--pwfile', '-keystore', '--ks', '-i',
+    scrub = {'--bench-token', '--signer', '-storepass:file', '-keypass:file', '--ks-pass', '--pwfile', '-keystore', '--ks', '-i',
              '-D', '--dart-define', '--dart-define-from-file'}
     return ['<private fixture reference>' if (index and args[index - 1] in scrub)
             or item.startswith(('-D', '--dart-define=', '--dart-define-from-file=')) else item
@@ -2586,7 +2622,7 @@ def parser():
     result.add_argument('--build-timeout', type=int, default=1800)
     result.add_argument('--build-diagnostics', action='store_true',
                         help='write private failure categories and compiler locations to WORK_DIR/build-diagnostics.json '
-                             'when a stock CLI release or patch build fails, and installed Android failure '
+                             'when a stock CLI release, patch build or iOS cold launch fails, and installed Android failure '
                              'categories to WORK_DIR/android-diagnostics.json')
     result.add_argument('--observation-timeout', type=int, default=60)
     result.add_argument('--offline-window', type=int, default=75)

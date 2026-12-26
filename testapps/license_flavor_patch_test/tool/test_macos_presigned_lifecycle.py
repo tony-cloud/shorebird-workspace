@@ -31,7 +31,8 @@ class PresignedLifecycleTest(unittest.TestCase):
             key_ids={'pro':'pro-unit','enterprise':'enterprise-unit'},built_phases=list(runner.fixture.BUILD_ORDER),
             assignments=[],api_url='http://127.0.0.1:43101',report_url='http://127.0.0.1:43102/report')
         self.info=self.app/'Contents/Info.plist'
-        self.info.write_bytes(plistlib.dumps({'CFBundleIdentifier':self.state['bundle_id'],'CFBundleExecutable':'Runner'}))
+        self.info.write_bytes(plistlib.dumps({'CFBundleIdentifier':self.state['bundle_id'],'CFBundleExecutable':'Runner',
+            'ShorebirdMacOSStorageMode':'isolated-user-v1'}))
         assets=self.app/'Contents/Resources/flutter_assets'; assets.mkdir(parents=True)
         baseline=assets/'shorebird_replacement_base.sbr'; baseline.write_bytes(b'unit baseline, not executable')
         self.scope=dict(app_id=self.state['app_id'],release_version='1.0.0+1',platform='macos',arch='x86_64',
@@ -164,7 +165,8 @@ class PresignedLifecycleTest(unittest.TestCase):
             controller.state.pop('release_scope')
             with self.assertRaisesRegex(ValueError,'original pinned release scope'): controller.run_cases()
             controller.state['release_scope']=self.scope
-            self.info.write_bytes(plistlib.dumps({'CFBundleIdentifier':'foreign','CFBundleExecutable':'Runner'}))
+            self.info.write_bytes(plistlib.dumps({'CFBundleIdentifier':'foreign','CFBundleExecutable':'Runner',
+            'ShorebirdMacOSStorageMode':'isolated-user-v1'}))
             with self.assertRaisesRegex(ValueError,'foreign application'): controller.run_cases()
             shutil.rmtree(self.app)
             with self.assertRaisesRegex(ValueError,'Missing private pre-signed'): controller.run_cases()
@@ -185,9 +187,11 @@ class PresignedLifecycleTest(unittest.TestCase):
         for presigned in (False,True):
             controlled=mock.Mock(result={'runtime_acceptance':False},evidence=self.work/'unit-evidence')
             controlled.cleanup.return_value=[]
-            arguments=['--execute','--work-dir',str(self.work),'--signing-identity',self.identity]
+            arguments=['--execute','--work-dir',str(self.work),'--signing-identity',self.identity,
+                       '--engine-code-sha256','b'*64]
             if presigned: arguments.append('--verify-presigned')
-            with mock.patch.object(runner.fixture,'load',return_value=copy.deepcopy(self.state)), \
+            with mock.patch.object(runner.v1,'require_guard'), \
+                 mock.patch.object(runner.fixture,'load',return_value=copy.deepcopy(self.state)), \
                  mock.patch.object(runner,'require_native_host') as host,mock.patch.object(runner,'require_fresh_fixture') as fresh, \
                  mock.patch.object(runner,'Lifecycle',return_value=controlled) as create, \
                  mock.patch('sys.stdout',new_callable=io.StringIO):
@@ -195,6 +199,7 @@ class PresignedLifecycleTest(unittest.TestCase):
                 host.assert_called_once()
                 self.assertEqual(fresh.call_args.kwargs,{'preserve_scope':presigned})
                 self.assertIs(create.call_args.kwargs['verify_presigned'],presigned)
+                self.assertEqual(create.call_args.kwargs['engine_code_sha256'],'b'*64)
                 controlled.run_cases.assert_called_once(); controlled.cleanup.assert_called_once()
 
     def test_fresh_gate_preserves_original_scope_in_presigned_mode(self):

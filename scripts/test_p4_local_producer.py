@@ -92,6 +92,14 @@ class NetworkPreflightTest(unittest.TestCase):
                 local_producer.produce(self.args)
             run.assert_called_once_with(['cargo', 'fetch', '--locked', '--target', 'aarch64-apple-darwin'],
                                         self.root / 'updater')
+            self.build.scope = local.IOS_SCOPE
+            with mock.patch.object(local_producer, '_preflight_ios_device_link',
+                                   side_effect=ProducerError('Metal link failed')) as probe:
+                official.reset_mock()
+                with self.assertRaisesRegex(ProducerError, 'Metal link failed'):
+                    local_producer.produce(self.args)
+                probe.assert_called_once()
+                official.assert_not_called()
             self.build.native.assert_not_called()
             self.assertFalse(self.args.output.exists())
 
@@ -121,6 +129,76 @@ class NetworkPreflightTest(unittest.TestCase):
                     (work / 'official' / name).write_bytes(b'changed')
                     with self.assertRaisesRegex(ProducerError, 'changed after preflight'):
                         local_producer._stage_official(self.build, work, pins, fonts)
+
+
+class IOSProducerTest(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name).resolve()
+
+    def test_linker_isolated_from_unlocked_files_and_pinned_to_frozen_source(self):
+        workspace = mock.Mock()
+        entry = 'tools/ios_linker/bin/ios_linker.dart'
+        source = self.root / entry
+        source.parent.mkdir(parents=True)
+        source.write_bytes(b'void main() {}')
+        (source.parent / 'extra.dart').write_bytes(b'ambient')
+        lock = json.dumps({'sha256': {entry: local.sha256(source.read_bytes())}}).encode()
+        workspace.git.return_value = lock
+        local_lock = self.root / 'aot-tools.lock.json'
+        local_lock.write_bytes(lock)
+        stage = self.root / 'stage'
+        with mock.patch.object(local_producer.verify_aot_tools, 'verify', return_value='f' * 40) as verify:
+            proof = local_producer._stage_ios_linker(self.root, workspace, 'a' * 40, stage)
+            verify.assert_called_once_with(self.root)
+            workspace.git.assert_called_once_with('show', 'a' * 40 + ':aot-tools.lock.json')
+            self.assertEqual(proof, {'commit': 'f' * 40, 'lock_sha256': local.sha256(lock)})
+            self.assertEqual((stage / 'bin/ios_linker.dart').read_bytes(), source.read_bytes())
+            self.assertFalse((stage / 'bin/extra.dart').exists())
+            source.write_bytes(b'changed')
+            with self.assertRaisesRegex(local_producer.bundles.BundleError, 'SHA-256'):
+                local_producer._stage_ios_linker(self.root, workspace, 'a' * 40, self.root / 'changed')
+            local_lock.write_bytes(b'{}')
+            with self.assertRaisesRegex(ProducerError, 'frozen workspace'):
+                local_producer._stage_ios_linker(self.root, workspace, 'a' * 40, self.root / 'other')
+
+    def test_compiler_and_probe_use_only_selected_sdk_and_staged_source(self):
+        bundles = local_producer.bundles
+        dart = self.root / 'selected-sdk/bin/dart'
+        source = self.root / 'source'
+        with (mock.patch.object(bundles, '_network_disabled', return_value=['sandbox']),
+              mock.patch.object(bundles, '_run') as compile_exe, mock.patch.object(bundles.subprocess, 'run') as probe):
+            probe.return_value = SimpleNamespace(returncode=64, stderr=b'usage: ios_linker link --base')
+            bundles._compile_ios_linker(dart, source, {})
+            self.assertEqual(compile_exe.call_args.args[0], [
+                'sandbox', str(dart), 'compile', 'exe', 'bin/ios_linker.dart', '-o', str(source / 'ios_linker')])
+            self.assertEqual(compile_exe.call_args.kwargs['cwd'], source)
+            self.assertEqual(probe.call_args.args[0], ['sandbox', str(source / 'ios_linker')])
+            probe.return_value = SimpleNamespace(returncode=1, stderr=b'failed')
+            with self.assertRaisesRegex(bundles.BundleError, 'runnable ios_linker'):
+                bundles._compile_ios_linker(dart, source, {})
+
+    def test_ios_build_packages_native_tools_and_device_framework(self):
+        build = local_producer.LocalBuild.__new__(local_producer.LocalBuild)
+        build.ios_linker_source = self.root / 'source'
+        build.engine = self.root / 'engine'
+        output = build.engine / 'out/ios'
+        build.configure_engine = mock.Mock(return_value=output)
+        build.archive = mock.Mock()
+        framework = output / 'Flutter.xcframework/Info.plist'
+        framework.parent.mkdir(parents=True)
+        framework.touch()
+        with (mock.patch.object(local_producer, 'ninja') as ninja, mock.patch.object(local_producer, 'run')):
+            build.ios()
+        build.configure_engine.assert_called_once_with('ios_release', 'release', ('--ios',), interpreter=True, ios=True)
+        self.assertIn('flutter/shell/platform/darwin/ios:flutter_framework', ninja.call_args.args)
+        build.archive.assert_called_once_with(local.IOS_ROUTE, 'any', 'ios-arm64', {
+            'Flutter.xcframework/Info.plist': framework,
+            'ios_linker': build.ios_linker_source / 'ios_linker',
+            'gen_snapshot_arm64': output / 'artifacts_arm64/gen_snapshot_arm64',
+            'analyze_snapshot_arm64': output / 'artifacts_arm64/analyze_snapshot_arm64',
+        }, output / 'args.gn')
 
 
 class AppleBuildInputsTest(unittest.TestCase):
@@ -153,7 +231,8 @@ class AppleBuildInputsTest(unittest.TestCase):
 
     def new_build(self):
         build = local_producer.LocalBuild.__new__(local_producer.LocalBuild)
-        build.options = SimpleNamespace(mac_sdk_path=self.sdk, metal_toolchain_path=None, metal_toolchain_sha256=None)
+        build.options = SimpleNamespace(scope=local.APPLE_SCOPE, mac_sdk_path=self.sdk,
+                                        metal_toolchain_path=None, metal_toolchain_sha256=None)
         build.apple_build_inputs = {'macos_sdk': local_producer._macos_sdk_identity(self.sdk), 'xcode': self.xcode}
         build.dart = self.root / 'dart'
         build.engine = self.root / 'engine'
@@ -168,6 +247,105 @@ class AppleBuildInputsTest(unittest.TestCase):
     def write_gn(self, output, *fields):
         output.mkdir(parents=True, exist_ok=True)
         (output / 'args.gn').write_text('\n'.join(fields) + '\n', encoding='utf-8')
+
+    def ios_inputs(self):
+        linker = self.toolchain / 'usr/bin/ld'
+        sdk = self.developer / 'Platforms/iPhoneOS.platform/Developer/SDKs/iPhoneOS.sdk'
+        metal = sdk / 'System/Library/Frameworks/Metal.framework/Metal.tbd'
+        clang = self.root / 'flutter/engine/src/flutter/buildtools/mac-arm64/clang/bin/clang++'
+        for path in (linker, metal, clang):
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(path.name.encode())
+            path.chmod(0o755)
+        return {'path': str(linker), 'sha256': local.sha256(b'ld'),
+                'clang_path': str(clang), 'clang_sha256': local.sha256(b'clang++'),
+                'sdk_path': str(sdk), 'metal_tbd_sha256': local.sha256(b'Metal.tbd'),
+                'linker_flag': f'-fuse-ld={linker}', 'deployment_flag': '-miphoneos-version-min=15.0',
+                'enable_lto': False}
+
+    def write_ios_rules(self, output, linker):
+        sdk = self.root / 'iPhoneOS27.0.sdk'
+        sdk.symlink_to(linker['sdk_path'])
+        driver = f'{os.path.relpath(linker["clang_path"], output)} {linker["linker_flag"]}'
+        flags = f'-isysroot {os.path.relpath(sdk, output)} -miphoneos-version-min=15.0 -o out'
+        shared = f'{driver} -shared {flags}'
+        (output / 'toolchain.ninja').write_text(
+            f'rule solink\n  command = if true; then {shared}; else {shared}; fi\n'
+            f'rule link\n  command = {driver} {flags}\n', encoding='utf-8')
+        return (f'ios_device_linker = "{linker["path"]}"', f'ios_device_sdk_path = "{sdk}"')
+
+    def test_ios_inputs_require_active_xcode_and_reject_drift_without_optional_apple_flags(self):
+        expected = self.ios_inputs()
+        build = self.new_build()
+        build.options = SimpleNamespace(scope=local.IOS_SCOPE, mac_sdk_path=None,
+                                        metal_toolchain_path=None, metal_toolchain_sha256=None)
+        prefix = ('/usr/bin/xcrun', '--no-cache', '--sdk', 'iphoneos')
+        commands = {(*prefix, '--find', 'ld'): expected['path'], (*prefix, '--show-sdk-path'): expected['sdk_path']}
+        with (mock.patch.object(local_producer.catalog, 'ROOT', self.root),
+              mock.patch.object(local_producer, '_xcode_identity', return_value=self.xcode),
+              mock.patch.object(local_producer.subprocess, 'check_output',
+                                side_effect=lambda command, **_: commands[tuple(command)]),
+              mock.patch.object(local_producer.subprocess, 'run') as verify):
+            build.apple_build_inputs = local_producer._read_apple_build_inputs(build.options)
+            self.assertEqual(build.apple_build_inputs, {'xcode': self.xcode, 'ios_device_linker': expected})
+            verify.assert_called_once_with(['/usr/bin/codesign', '--verify', '--strict', '-R=anchor apple',
+                                            expected['path']], check=True)
+            for key in ('path', 'clang_path'):
+                path = Path(expected[key])
+                path.write_bytes(b'altered')
+                with self.subTest(key=key), self.assertRaisesRegex(ProducerError, 'inputs changed'):
+                    build.check_apple_build_inputs()
+                path.write_bytes(path.name.encode())
+            for key, message in (((*prefix, '--find', 'ld'), 'default iPhoneOS linker'),
+                                 ((*prefix, '--show-sdk-path'), 'iPhoneOS SDK with Metal')):
+                with mock.patch.dict(commands, {key: expected['clang_path']}), self.assertRaisesRegex(ProducerError, message):
+                    local_producer._read_apple_build_inputs(build.options)
+
+    def test_ios_metal_preflight_uses_bundled_compiler_and_apple_linker(self):
+        linker = self.ios_inputs()
+        inputs = {'xcode': self.xcode, 'ios_device_linker': linker}
+        with mock.patch.object(local_producer.subprocess, 'run') as run:
+            with self.assertRaisesRegex(ProducerError, 'produced no library'):
+                local_producer._preflight_ios_device_link(inputs, self.root)
+            command = run.call_args.args[0]
+            self.assertEqual(command[:10], [linker['clang_path'], linker['linker_flag'], '-shared', '-isysroot',
+                                            linker['sdk_path'], linker['deployment_flag'], '-arch', 'arm64',
+                                            '-framework', 'Metal'])
+            self.assertIn(b'MTLCreateSystemDefaultDevice()', run.call_args.kwargs['input'])
+            self.assertIn('-fno-lto', command)
+            run.side_effect = local_producer.subprocess.CalledProcessError(1, command)
+            with self.assertRaisesRegex(ProducerError, 'Metal link preflight failed'):
+                local_producer._preflight_ios_device_link(inputs, self.root)
+
+    def test_ios_device_rejects_wrong_gn_or_generated_link_flags(self):
+        build = self.new_build()
+        linker = self.ios_inputs()
+        build.apple_build_inputs = {'xcode': self.xcode, 'ios_device_linker': linker}
+        output = self.root / 'out'
+        output.mkdir()
+        ld_field, sdk_field = self.write_ios_rules(output, linker)
+        for fields, message in (((sdk_field,), 'ios_device_linker'),
+                                (('ios_device_linker = "/other"', sdk_field), 'ios_device_linker'),
+                                ((ld_field, f'ios_device_sdk_path = "{self.sdk}"'), 'ios_device_sdk_path')):
+            self.write_gn(output, 'enable_lto = false', *fields)
+            with self.subTest(fields=fields), self.assertRaisesRegex(ProducerError, message):
+                build._check_apple_args(output, engine_target='ios')
+        for fields in ((), ('enable_lto = true',)):
+            self.write_gn(output, ld_field, sdk_field, *fields)
+            with self.subTest(fields=fields), self.assertRaisesRegex(ProducerError, 'enable_lto must be false'):
+                build._check_apple_args(output, engine_target='ios')
+        self.write_gn(output, ld_field, sdk_field, 'enable_lto = false')
+        for target in (None, 'mac', 'android'):
+            with self.subTest(target=target), self.assertRaisesRegex(ProducerError, 'unexpected ios_device_linker'):
+                build._check_apple_args(output, engine_target=target)
+        build._check_apple_args(output, engine_target='ios')
+        path = output / 'toolchain.ninja'
+        rules = path.read_text(encoding='utf-8')
+        for altered in (rules.replace(linker['linker_flag'], '-fuse-ld=lld', 1),
+                        rules.replace(' -o out', ' -fuse-ld=lld -o out'), rules.split('rule link')[0]):
+            path.write_text(altered, encoding='utf-8')
+            with self.assertRaisesRegex(ProducerError, 'unexpected iPhoneOS'):
+                build._check_apple_args(output, engine_target='ios')
 
     def test_sdk_and_xcode_receipt_identities(self):
         alias = self.root / 'MacOSX.sdk'
@@ -228,8 +406,10 @@ class AppleBuildInputsTest(unittest.TestCase):
             build.configure_sdk(options)
             run.assert_called_once_with([sys.executable, 'tools/gn.py', *options], build.dart)
 
-    def test_macos_and_android_use_explicit_host_sdk_but_only_macos_uses_metal(self):
+    def test_engine_builds_use_explicit_host_sdk_but_only_macos_uses_external_metal(self):
         build = self.new_build()
+        linker = self.ios_inputs()
+        build.apple_build_inputs['ios_device_linker'] = linker
         metal = self.root / 'Metal.xctoolchain'
         shader_sdk = self.platform / 'Developer/SDKs/MacOSX.sdk'
         build.apple_build_inputs['metal_toolchain'] = {'path': str(metal)}
@@ -247,24 +427,35 @@ class AppleBuildInputsTest(unittest.TestCase):
             output = build.engine / 'out' / command[2].split('=', 1)[1]
             self.assertFalse(any('mac_sdk_path' in arg for arg in command))
             self.assertEqual(command.count(sdk_arg), 1)
+            self.assertEqual(command.count('--ios-device-linker=' + linker['path']), int('--ios' in command))
+            self.assertEqual(command.count('--no-lto'), int('--ios' in command))
             fields = (f'mac_sdk_path = "{self.sdk}"', f'mac_platform_path = "{platform_link}"',
                       f'mac_host_toolchain_path = "{toolchain_link}"', f'swift_toolchain_path = "{toolchain_link}"')
-            if '--android' in command:
+            if '--android' in command or '--ios' in command:
                 self.assertFalse(any('shorebird_metal_' in arg for arg in command))
-                self.write_gn(output, 'target_os = "android"', *fields)
+                target = 'ios' if '--ios' in command else 'android'
+                if target == 'ios':
+                    output.mkdir(parents=True)
+                    fields += (*self.write_ios_rules(output, linker), 'enable_lto = false')
+                    for flag in ('dart_mixed_mode=true', 'shorebird_mixed_mode=true', 'shorebird_mixed_dev_patch=false'):
+                        self.assertIn(flag, command[-1])
+                self.write_gn(output, f'target_os = "{target}"', *fields)
             else:
                 self.assertEqual(command.count(metal_arg), 1)
                 self.write_gn(output, *fields, f'shorebird_metal_toolchain_path = "{metal}"',
                               f'shorebird_metal_shader_sdk_path = "{shader_sdk}"')
 
-        with mock.patch.object(build_inputs, 'run', side_effect=run) as gn:
+        with (mock.patch.object(build_inputs, 'run', side_effect=run) as gn,
+              mock.patch.object(local_producer, '_xcode_identity', return_value=self.xcode),
+              mock.patch.object(local_producer, '_ios_device_linker_identity', return_value=linker)):
             for label, mode in (('host', 'debug'), ('font', 'release')):
                 self.assertEqual(build.configure_engine(label, mode, ('--mac', '--mac-cpu=arm64'), interpreter=True),
                                  build.engine / 'out' / f'p4_test_{label}')
             for arch in ('arm', 'arm64', 'x64'):
                 build.configure_engine('android_' + arch, 'release', ('--android', '--android-cpu=' + arch),
                                        interpreter=False)
-            self.assertEqual(gn.call_count, 5)
+            build.configure_engine('ios', 'release', ('--ios',), interpreter=True, ios=True)
+            self.assertEqual(gn.call_count, 6)
 
     def test_android_host_sdk_is_checked_at_generation_and_before_publication(self):
         build = self.new_build()
@@ -373,10 +564,12 @@ class AppleBuildInputsTest(unittest.TestCase):
             with (self.subTest(scope=scope),
                   mock.patch.object(local_producer, '_metal_toolchain_identity', return_value=metal_identity) as metal,
                   mock.patch.object(local_producer, '_xcode_identity', return_value=self.xcode),
+                  mock.patch.object(local_producer, '_ios_device_linker_identity') as ios_linker,
                   mock.patch.object(local_producer.subprocess, 'check_output', return_value=f'{shader_sdk}\n') as xcrun):
                 args = SimpleNamespace(scope=scope, mac_sdk_path=self.sdk, metal_toolchain_path=toolchain,
                                        metal_toolchain_sha256='a' * 64)
                 inputs = local_producer._read_apple_build_inputs(args)
+                self.assertEqual(ios_linker.call_count, int(scope == local.IOS_SCOPE))
                 self.assertEqual(inputs['macos_sdk']['path'], str(self.sdk))
                 self.assertEqual(inputs['metal_toolchain'], metal_identity)
                 self.assertEqual(inputs['metal_shader_sdk']['path'], str(shader_sdk))

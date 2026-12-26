@@ -82,7 +82,7 @@ enum MacosInterpreterFixture {
   }
   static var evidenceDirectory: URL {
     URL(fileURLWithPath: NSHomeDirectory(), isDirectory: true)
-      .appendingPathComponent("Library/Application Support/shorebird-macos-fixture", isDirectory: true)
+      .appendingPathComponent("Library/ShorebirdHostTest", isDirectory: true)
   }
   static func query(_ account: String) -> [String: Any] {
     [kSecClass as String: kSecClassGenericPassword,
@@ -146,7 +146,13 @@ enum MacosInterpreterFixture {
     return data
   }
   static func beforeEngine() {
+    precondition(getuid() != 0 && geteuid() == getuid(), "Unprivileged user required")
     precondition(Bundle.main.bundleIdentifier == bundleID, "Wrong disposable bundle")
+    precondition(Bundle.main.object(forInfoDictionaryKey: "ShorebirdMacOSStorageMode") as? String ==
+                 "isolated-user-v1", "Missing isolated storage mode")
+    precondition(NSHomeDirectory().hasSuffix("/Library/Containers/" + bundleID + "/Data") &&
+                 ProcessInfo.processInfo.environment["HOME"] == NSHomeDirectory(),
+                 "Expected the disposable sandbox home")
     let env = ProcessInfo.processInfo.environment
     if let action = env["OPEN_SHOREBIRD_TEST_KEY_ACTION"] {
       guard let account = env["OPEN_SHOREBIRD_TEST_KEY_ID"], allowed.values.contains(account) else {

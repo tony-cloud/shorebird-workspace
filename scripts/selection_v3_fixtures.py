@@ -8,6 +8,7 @@ from copy import deepcopy
 import hashlib
 from pathlib import Path
 import re
+import struct
 
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
@@ -122,7 +123,9 @@ def yaml_and_manifest(release, target, trust, *, arch_list=None, override=None):
     }
     if diversified:
         policy['diversification_profile_id'] = release['diversification_profile_id']
-    if runtime != 'native-aot':
+    if runtime == v.IOS_AOT_LINK:
+        policy['aot_patch_runtime_mode'] = runtime
+    elif runtime != 'native-aot':
         policy.update(aot_patch_runtime_mode='dart-bytecode-interpreter',
                       aot_patch_base_snapshot_hash=target['base_artifact_hash'])
         if runtime == 'interpreter-full':
@@ -206,12 +209,12 @@ def interpreter_envelope(target, expiry):
 
 
 def statement(target, artifact, transport, *, patch='2', cap=CAP):
-    native = target['runtime_profile'] == 'native-aot'
+    native = target['runtime_profile'] in v.NATIVE_FORMATS
     return {
         'schema': 'open-shorebird.patch-artifact', 'version': 3, 'release': RELEASE,
         'target_id': v.target_id(RELEASE, target), **v._pick(target, v.TARGET_SCOPE),
         'patch_number': patch, 'variant_id': 'pro', 'license_type': 'pro',
-        'format': v.NATIVE_FORMAT if native else v.INTERPRETER_FORMAT,
+        'format': v.NATIVE_FORMATS.get(target['runtime_profile'], v.INTERPRETER_FORMAT),
         'encryption': v.NATIVE_ENCRYPTION if native else v.INTERPRETER_ENCRYPTION,
         'artifact_key_id': None if native else 'fixture-content-key',
         'offline_expires_at': cap, 'artifact': blob(artifact), 'transport': blob(transport),
@@ -236,8 +239,8 @@ def key_point(private=PRIVATE_P256):
 
 
 def selection(authority, request, artifact=None, *, epoch='1', end=CAP, issued=NOW,
-              start=NOW - 100, nonce=b'\x8f' * 16, signer='online-1'):
-    native = artifact is not None and artifact['runtime_profile'] == 'native-aot'
+              start=NOW - 100, nonce=b'\x8f' * 16, signer='online-1', transport=None):
+    native = artifact is not None and artifact['runtime_profile'] in v.NATIVE_FORMATS
     digest = None if artifact is None else v.H(C(artifact))
     target = next(target for target in authority.targets.values()
                   if (target['platform'], target['arch']) == (request['platform'], request['arch']))
@@ -262,17 +265,18 @@ def selection(authority, request, artifact=None, *, epoch='1', end=CAP, issued=N
     if artifact is not None:
         delivery = {'download_url': URL, 'wire': artifact['transport'], 'encryption': None}
         if native:
-            delivery, native_data = native_delivery(grant, artifact, nonce)
+            delivery, native_data = native_delivery(grant, artifact, nonce, transport)
     return {'schema': 'open-shorebird.online-selection', 'version': 3, 'signer_key_id': kid(signer),
             'issued_at': str(issued), 'request': request, 'grant': grant,
             'grant_sha256': v.grant_digest(grant), 'delivery': delivery}, native_data
 
 
-def native_delivery(grant, artifact, nonce):
+def native_delivery(grant, artifact, nonce, transport=None):
     nonce_text = v.b64url(nonce)
     aad = v.delivery_aad(grant, artifact, nonce_text)
     secret, iv, identifier = v.derive_native(FIXTURE_MASTER, aad)
-    transport = delta(NATIVE_BASE, NATIVE)
+    if transport is None:
+        transport = delta(NATIVE_BASE, NATIVE)
     encrypted = AESGCM(secret).encrypt(iv, transport, aad)
     return {'download_url': URL, 'wire': blob(encrypted), 'encryption': {
         'algorithm': 'AES-256-GCM', 'kdf': 'HMAC-SHA256',
@@ -319,6 +323,89 @@ class Corpus:
                     'development_root_key_ids': sorted([kid('existing-development-root'), *(kid(label) for label in ROOT_LABELS)])}
         (self.directory / 'manifest.json').write_bytes(C(manifest) + b'\n')
         return manifest
+
+
+def linked_aot_cases(c, packaged, trust, authority, offline_pin, pin, packaged_path, trust_path, release_path):
+    # This alternate generation 1 leaves the original signed target history intact.
+    primary = b'public iOS xcarchive fixture'
+    supplement = b'public ios_supplement fixture'
+    text = b'release instructions'
+    base = b'release data' + text
+    elf = b'\x7fELF\x02\x01\x01\x00public synthetic iOS patch snapshot'
+    header = struct.pack('<8sIIQQIIII32s32sIIII', b'OSBVMC\x00\x01', 1, 16384, 16384, len(elf),
+                         0, 16, 128, 0, hashlib.sha256(text).digest(), hashlib.sha256(elf).digest(),
+                         len(text), len(elf), 0, len(elf))
+    vmcode = header.ljust(16384, b'\0') + elf
+    transport = delta(base, vmcode)
+    linked = target('ios', 'aarch64', v.IOS_AOT_LINK, base, primary, supplement)
+    yaml, manifest = yaml_and_manifest(RELEASE, linked, packaged, override={'native_patch_max_bytes': 32768})
+    linked['manifest_sha256'] = v.H(manifest)
+    c.file('package/ios-aot-link/primary.bin', primary)
+    c.file('package/ios-aot-link/supplement.bin', supplement)
+    c.file('package/ios-aot-link/manifest.json', manifest)
+    c.case('packaged-ios-aot-link-p3', 'package', 'accept', pin=pin, release=release_path, now=NOW,
+           yaml=c.file('package/ios-aot-link/shorebird.yaml', yaml),
+           target=c.file('package/target-ios-aot-link.json', linked))
+    for label, override in (
+        ('protocol-2', {'selection_protocol': 2}),
+        ('native-mode', {'aot_patch_runtime_mode': 'native-aot'}),
+        ('snapshot-hash', {'aot_patch_base_snapshot_hash': v.H(base)}),
+        ('structural', {'aot_patch_structural_updates': True}),
+        ('replacement', {'aot_patch_full_replacement': True}),
+    ):
+        wrong, raw = yaml_and_manifest(RELEASE, linked, packaged, override=override)
+        c.case(f'packaged-ios-aot-link-{label}', 'package', 'scope_mismatch', pin=pin, release=release_path, now=NOW,
+               yaml=c.file(f'package/ios-aot-link/{label}.yaml', wrong),
+               target=c.file(f'package/ios-aot-link/target-{label}.json', {**linked, 'manifest_sha256': v.H(raw)}))
+
+    payload = {**authority, 'targets': [linked]}
+    path, envelope = c.doc('generation-ios-aot-link', 'update-delegation', payload, ('root-c',))
+    context = dict(pin=pin, now=NOW, trust=trust_path)
+    c.case('ios-aot-link-authority', 'authority', 'accept', delegation=path, observed=[packaged_path], **context)
+    for label, changes in (
+        ('wrong-platform', {'targets': [{**linked, 'platform': 'macos'}]}),
+        ('wrong-arch', {'targets': [{**linked, 'arch': 'x86_64'}]}),
+        ('missing-supplement', {'targets': [{**linked, 'supplement': None}]}),
+        ('non-null-abi', {'targets': [{**linked, 'host_abi_hash': 'a' * 64}]}),
+        ('diversified', {'release': {**RELEASE, 'security_profile': 'hardened-diversified',
+                                     'diversification_profile_id': 'sha256:' + 'a' * 64}}),
+    ):
+        name = f'ios-aot-link-authority-{label}'
+        bad, _ = c.doc(name, 'update-delegation', {**payload, **changes}, ('root-c',))
+        c.case(name, 'authority', 'scope_mismatch', delegation=bad, observed=[packaged_path], **context)
+
+    context['delegation'] = path
+    stmt = statement(linked, vmcode, transport)
+    approval, approval_env = c.doc('artifact-ios-aot-link', 'patch-artifact', stmt, ('artifact-1',))
+    c.case('ios-aot-link-signed-vmcode', 'statement', 'accept', statement=approval, native_limit=len(vmcode), **context)
+    c.case('ios-aot-link-native-limit', 'statement', 'malformed', statement=approval,
+           native_limit=len(vmcode) - 1, **context)
+    for label, changes in (
+        ('wrong-base', {'base_artifact_hash': v.H(text)}),
+        ('native-format', {'format': v.NATIVE_FORMATS['native-aot']}),
+        ('interpreter-format', {'format': v.INTERPRETER_FORMAT}),
+        ('artifact-encryption', {'encryption': v.INTERPRETER_ENCRYPTION, 'artifact_key_id': 'fixture-content-key'}),
+        ('artifact-key', {'artifact_key_id': 'fixture-content-key'}),
+    ):
+        name = f'ios-aot-link-artifact-{label}'
+        bad, _ = c.doc(name, 'patch-artifact', {**stmt, **changes}, ('artifact-1',))
+        c.case(name, 'statement', 'scope_mismatch', statement=bad, **context)
+
+    verified = v.verify_authority(envelope, trust, offline_pin, NOW, production=False)
+    request = q(linked, prior(verified))
+    patch, wire = selection(verified, request, stmt, transport=transport)
+    selected, selected_env = c.doc('selection-ios-aot-link', 'online-selection', patch, ('online-1',))
+    c.case('approved-ios-aot-link-delivery', 'selection', 'patch', selection=selected, statement=approval,
+           request=c.file('requests/approved-ios-aot-link-delivery.json', {'selection_protocol': 3, 'request': request}),
+           **context)
+    c.file('responses/ios-aot-link-patch.json', {
+        'version': 3, 'trust': trust, 'delegation': envelope, 'statement': approval_env, 'selection': selected_env,
+    })
+    c.case('ios-aot-link-exact-wire-and-reconstruction', 'native-delivery', 'accept',
+           selection=selected, statement=approval, base=c.file('content/ios-aot-link-base.bin', base),
+           wire=c.file('content/ios-aot-link-delivery.bin', wire), artifact=c.file('content/ios-aot-link-artifact.bin', vmcode),
+           transport=c.file('content/ios-aot-link-transport.zst', transport))
+    return linked, v.cache_handle(patch['grant'], 'native-key', patch['delivery']['encryption']['key_id'])
 
 
 def generate(directory):
@@ -1056,6 +1143,10 @@ def generate(directory):
         'interpreter_original_offline_expires_at': expiry, 'interpreter_floored_offline_expires_at': CAP,
         'generation_1_delegation_sha256': a1.signed.digest, 'generation_3_delegation_sha256': a3.signed.digest,
     }
+    linked, handle = linked_aot_cases(c, packaged, current1, d1, offline_pin, pin, packaged_path,
+                                      current1_path, release_path)
+    known['target_ids'][v.IOS_AOT_LINK] = v.target_id(RELEASE, linked)
+    known['ios_aot_link_delivery_cache_handle'] = handle
     return c.finish(known)
 
 

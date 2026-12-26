@@ -56,16 +56,18 @@ SHA, COMMIT = inputs.SHA, inputs.COMMIT
 CERT = re.compile(r'[A-F0-9]{40}')
 MAX_FILE, MAX_TOTAL, MAX_FILES, MAX_ARCHIVE = inputs.MAX_FILE, 6 * 1024**3, 30000, 2 * 1024**3
 TOOL = 'testapps/license_flavor_patch_test/tool/'
-SOURCES = ('scripts/macos_app_prepared_transport.py', 'scripts/macos_app_build_inputs.py', *(
+DIGEST_MODULE = 'macos_engine_code_digest'
+SOURCES = ('scripts/macos_app_prepared_transport.py', 'scripts/macos_app_build_inputs.py',
+           'scripts/' + DIGEST_MODULE + '.py', *(
     TOOL + name for name in ('macos_interpreter_e2e.py', 'macos_variant_e2e.py', 'macos_variant_lifecycle.py',
                             'ios_device_e2e.py', 'owned_host_processes.py',
                             'macos_interpreter/PatchTestKeysV2.swift.template', 'macos_variant/variant_status.dart.template')))
-MODULES = ('ios_device_e2e', 'owned_host_processes', 'macos_interpreter_e2e',
+MODULES = (DIGEST_MODULE, 'ios_device_e2e', 'owned_host_processes', 'macos_interpreter_e2e',
            'macos_variant_e2e', 'macos_variant_lifecycle')
 LINKS = {'dart-sdk':'dart_sdk', 'flutter':'flutter', 'updater':'updater',
          'shorebird':'shorebird', 'shorebird-server':'server'}
 NATIVE = tuple('app/' + name for name in (
-    'macos/Runner/MainFlutterWindow.swift', 'macos/Runner/PatchTestKeys.swift',
+    'macos/Runner/MainFlutterWindow.swift', 'macos/Runner/PatchTestKeys.swift', 'macos/Runner/Info.plist',
     'macos/Runner/FullFfiFixture.c', 'macos/Runner/FullFfiFixture.h',
     'macos/Runner/Runner-Bridging-Header.h', 'macos/Runner/Release.entitlements',
     'macos/Runner/Configs/Release.xcconfig', 'macos/Runner.xcodeproj/project.pbxproj'))
@@ -160,14 +162,16 @@ def fixture_modules(workspace):
     try:
         # Compile only pinned source bytes, ignoring a caller's writable pycache.
         for name in MODULES:
-            path=Path(directory)/(name+'.py')
+            relative=('scripts/' if name==DIGEST_MODULE else TOOL)+name+'.py'
+            path=Path(workspace)/relative
             spec=importlib.util.spec_from_file_location(name,path)
             module=importlib.util.module_from_spec(spec); sys.modules[name]=module
-            exec(compile(read(workspace,TOOL+name+'.py',inputs.MAX_JSON),str(path),'exec'),module.__dict__)
+            exec(compile(read(workspace,relative,inputs.MAX_JSON),str(path),'exec'),module.__dict__)
         variant=sys.modules['macos_variant_e2e']; lifecycle=sys.modules['macos_variant_lifecycle']
         for name in MODULES:
             module = sys.modules.get(name)
-            require(module is not None and Path(module.__file__).resolve().parent == Path(directory).resolve(),
+            expected=Path(workspace)/('scripts' if name==DIGEST_MODULE else TOOL)
+            require(module is not None and Path(module.__file__).resolve().parent == expected.resolve(),
                     'Fixture verifier imported outside pinned checkout')
         yield variant,lifecycle
     finally:
@@ -596,7 +600,8 @@ def prepare(fixture, destination, workspace, commit, components, build_path, bui
     absent(fixture/'lifecycle')
     require(not list(fixture.glob('runtime-*.json')), 'Preparation contains prior runtime reports')
     original = json_file(fixture,'state.json'); state = project_state(original,fixture)
-    absent(Path.home()/'Library/Containers'/state['bundle_id'])
+    with fixture_modules(workspace) as (variant,_):
+        absent(variant.v1.container_root(state))
     build = inputs.pinned_json(build_path,build_sha); server = inputs.pinned_json(server_pin_path,server_pin_sha)
     provenance(build,server,components)
     secrets_input = json_file(fixture,'secrets.json')
@@ -754,12 +759,14 @@ def cleanup(receipt):
 
 def extract(archive, expected_sha, workspace, commit, components, certificate, evidence):
     root,manifest=validate_archive(archive,expected_sha,workspace,commit,components,certificate)
-    with fixture_modules(workspace) as (_,lifecycle): lifecycle.require_native_host({'arch':'x64'})
     # Unknown permission errors must not be mistaken for an absent container.
     with zipfile.ZipFile(archive) as zipped:
         prefix=str(root).lstrip('/')+'/'
         state=inputs.strict_json(zipped.read(prefix+'state.json')); validate_state(state,root)
-    absent(Path.home()/'Library/Containers'/state['bundle_id']); absent(root)
+    with fixture_modules(workspace) as (variant,lifecycle):
+        lifecycle.require_native_host({'arch':'x64'})
+        absent(variant.v1.container_root(state))
+    absent(root)
     available_ports(state)
     evidence=Path(evidence).absolute()
     require(evidence==evidence.resolve() and not evidence.is_relative_to(root) and evidence.parent.is_dir(), 'Unsafe ownership evidence path')

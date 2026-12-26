@@ -1,35 +1,39 @@
 #!/usr/bin/env python3
 """Isolated macOS full-interpreter fixture; plans are not acceptance.
 
-prepare/base/update/serve/inspect/cleanup require --execute for mutations or
-external commands. Signing and application launches are ALWAYS left to the
-caller. No device operations, toolchain downloads or engine builds exist here.
+Mutations and external commands require --execute. The caller signs the
+app. Launch is a guarded host diagnostic, separate from P4 acceptance.
+No device operations, toolchain downloads or engine builds exist here.
 The caller supplies a source CLI with isolated config-directory support and a
 matching private Flutter SDK/engine. Credentials are disposable test bootstrap
 material, not a production license-provisioning implementation.
 For teardown, run cleanup --execute --begin, perform the final native delete,
 then cleanup --execute. Receipt copies must match the current container record.
 Once cleanup starts, launches are refused and retries use its pinned receipt.
-An OS-protected metadata-only container shell is explicitly incomplete cleanup.
+Cleanup leaves the OS container and its other directories alone.
 """
 from __future__ import annotations
 
 import argparse
 import base64
-import errno
 import hashlib
 import http.server
 import json
 import math
+import mmap
 import os
 from pathlib import Path
+import platform
 import plistlib
 import re
 import secrets
 import shutil
 import signal
 import socket
+import stat
 import subprocess
+import sys
+import tempfile
 import threading
 import time
 from urllib.parse import urlparse
@@ -44,7 +48,18 @@ HELPERS = Path(__file__).with_name('macos_interpreter')
 SCHEMA = 'macos-interpreter-e2e-v1'
 APP_ENTITLEMENTS = {'com.apple.security.app-sandbox': True,
                     'com.apple.security.network.client': True}
-EVIDENCE_RELATIVE = Path('Library/Application Support/shorebird-macos-fixture')
+EVIDENCE_RELATIVE = Path('Library/ShorebirdHostTest')
+STORAGE_KEY = 'ShorebirdMacOSStorageMode'
+STORAGE_MODE = 'isolated-user-v1'
+BUNDLE_PATTERN = r'org\.tonycloud\.shorebird-macos-ffi\.[a-f0-9]{12}'
+SANDBOX_EXEC = '/usr/bin/sandbox-exec'
+# Seatbelt's regex syntax does not need case-insensitive mode for ASCII pairs.
+_FORBIDDEN_COMPONENT = ''.join('[' + c.upper() + c.lower() + ']' if c.isalpha() else c
+                               for c in 'Application Support')
+SANDBOX_PROFILE = f'''(version 1)
+(allow default)
+(deny file-read* file-write* (regex #"/{_FORBIDDEN_COMPONENT}(/|$)"))
+'''
 MACH_MAGICS = {b'\xcf\xfa\xed\xfe', b'\xfe\xed\xfa\xcf',
                b'\xca\xfe\xba\xbe', b'\xbe\xba\xfe\xca',
                b'\xca\xfe\xba\xbf', b'\xbf\xba\xfe\xca'}
@@ -68,18 +83,37 @@ def digest(path):
     return value.hexdigest()
 
 
+def check_path(path):
+    path = Path(path)
+    if any(part.casefold() == 'application support' for part in path.parts):
+        raise ValueError('Refusing an Application Support path')
+    return path
+
+
 def contained(root, path):
-    root, path = Path(root).resolve(), Path(path).resolve()
+    root, path = check_path(root).resolve(), check_path(path).resolve()
     if path == root or not path.is_relative_to(root):
         raise ValueError('Refusing path outside this owned scope')
     return path
 
 
+def require_user():
+    if os.getuid() == 0 or os.geteuid() == 0 or os.getuid() != os.geteuid():
+        raise ValueError('Use an unprivileged account with matching real and effective user IDs')
+
+
+def require_guard(state):
+    require_user()
+    if (sys.platform != 'darwin' or platform.machine() != target_architecture(state)['machine'] or
+            not Path(SANDBOX_EXEC).is_file() or not os.access(SANDBOX_EXEC, os.X_OK)):
+        raise ValueError('Guarded launch requires a matching native Mac and /usr/bin/sandbox-exec')
+
+
 def load(work):
-    state = json.loads((work / 'state.json').read_text())
+    require_user()
+    state = json.loads((check_path(work) / 'state.json').read_text())
     if (state.get('schema') != SCHEMA or state.get('work_dir') != str(work.resolve()) or
-            not re.fullmatch(r'org\.tonycloud\.shorebird-macos-ffi\.[a-f0-9]{12}',
-                             state.get('bundle_id', ''))):
+            not re.fullmatch(BUNDLE_PATTERN, state.get('bundle_id', ''))):
         raise ValueError('Not an owned macOS interpreter fixture')
     target_architecture(state)
     return state
@@ -130,6 +164,7 @@ def prepare_project(app, state):
     window.write_text(source.replace(marker, marker + '    MacosInterpreterFixture.beforeEngine()\n'))
     shared.private_write(runner / 'Release.entitlements', plistlib.dumps(APP_ENTITLEMENTS))
     info = plistlib.loads((runner / 'Info.plist').read_bytes())
+    info[STORAGE_KEY] = STORAGE_MODE
     info['NSAppTransportSecurity'] = {'NSAllowsLocalNetworking': True}
     shared.private_write(runner / 'Info.plist', plistlib.dumps(info))
     app_info = runner / 'Configs/AppInfo.xcconfig'
@@ -177,28 +212,31 @@ def prepare_project(app, state):
 
 def apply_profile(work, phase):
     shared.apply_fixture(work, phase, 'full_replacement_ffi')
-    # Preserve the exact report schema/semantic checks, adding a deterministic
-    # app-container copy because sandbox TMPDIR is not a stable host path.
+    # Keep the report schema while using a deterministic app-container path.
     path = work / 'app/lib/ffi_status.dart'
     source = path.read_text()
-    marker = '  try {\n    File(\n'
+    marker = '''  try {
+    File(
+      '${Directory.systemTemp.path}/license_flavor_patch_ffi_status.json',
+    ).writeAsStringSync(contents, flush: true);
+'''
     if source.count(marker) != 1:
         raise ValueError('Review changed FFI report writer')
     source = source.replace(marker, '''  try {
     final home = Platform.environment['HOME'];
     if (home != null && home.isNotEmpty) {
-      final fallback = File('$home/Library/Application Support/shorebird-macos-fixture/ffi-status.json');
-      fallback.parent.createSync(recursive: true);
-      fallback.writeAsStringSync(contents, flush: true);
+      final report = File('$home/Library/ShorebirdHostTest/ffi-status.json');
+      report.parent.createSync(recursive: true);
+      report.writeAsStringSync(contents, flush: true);
     }
-    File(
 ''')
     path.write_text(source)
 
 
 def prepare(args, work):
+    require_user()
     target = target_architecture({'arch': getattr(args, 'target_arch', 'arm64')})
-    if work.exists() or work.is_symlink():
+    if check_path(work).exists() or work.is_symlink():
         raise ValueError('Use a fresh work directory')
     if work.resolve().is_relative_to(ROOT.resolve()):
         raise ValueError('Private work must be outside the source workspace')
@@ -249,7 +287,7 @@ def prepare(args, work):
 
 
 def native_hashes(work):
-    files = ['macos/Runner/MainFlutterWindow.swift', 'macos/Runner/PatchTestKeys.swift',
+    files = ['macos/Runner/Info.plist', 'macos/Runner/MainFlutterWindow.swift', 'macos/Runner/PatchTestKeys.swift',
              'macos/Runner/FullFfiFixture.c', 'macos/Runner/FullFfiFixture.h',
              'macos/Runner/Runner-Bridging-Header.h', 'macos/Runner/Release.entitlements',
              'macos/Runner/Configs/Release.xcconfig', 'macos/Runner.xcodeproj/project.pbxproj']
@@ -419,20 +457,30 @@ def app_identity(work, state, app):
     app = contained(work, app)
     if app.suffix != '.app':
         raise ValueError('Expected an owned application bundle')
-    info = plistlib.loads((app / 'Contents/Info.plist').read_bytes())
-    if info.get('CFBundleIdentifier') != state['bundle_id']:
+    info_path = app / 'Contents/Info.plist'
+    if (app / 'Contents').is_symlink() or info_path.is_symlink():
+        raise ValueError('Redirected application Info.plist')
+    info = plistlib.loads(info_path.read_bytes())
+    if (not re.fullmatch(BUNDLE_PATTERN, state['bundle_id']) or
+            info.get('CFBundleIdentifier') != state['bundle_id']):
         raise ValueError('Refusing a foreign application bundle')
+    if (info.get(STORAGE_KEY) != STORAGE_MODE or
+            any(key.startswith((STORAGE_KEY + '-', STORAGE_KEY + '~')) for key in info)):
+        raise ValueError('Missing or unsupported isolated storage mode in signed app Info.plist')
     executable = info.get('CFBundleExecutable', '')
-    if not executable or '/' in executable:
+    if not isinstance(executable, str) or not executable or '/' in executable:
         raise ValueError('Invalid app executable')
-    return app, contained(app, app / 'Contents/MacOS' / executable)
+    runner = app / 'Contents/MacOS' / executable
+    if contained(app, runner) != runner or not runner.is_file():
+        raise ValueError('Redirected or missing app executable')
+    return app, runner
 
 
 def code_inventory(app):
     files = set()
     for directory, subdirs, names in os.walk(app, followlinks=False):
         for name in [*subdirs, *names]:
-            path = Path(directory) / name
+            path = check_path(Path(directory) / name)
             if path.is_symlink():
                 contained(app, path)
         for name in names:
@@ -487,7 +535,10 @@ def parse_signature(details, entitlement_output, *, application):
 
 
 def checked(command, log):
-    result = subprocess.run([str(part) for part in command], capture_output=True)
+    if command[0] not in ('codesign', 'otool', 'lipo', 'xcrun'):
+        raise ValueError('Unexpected verification tool')
+    result = subprocess.run(['/usr/bin/' + command[0], *map(str, command[1:])], capture_output=True,
+                            env={'PATH': '/usr/bin:/bin', 'LC_ALL': 'C'})
     output = result.stdout + result.stderr
     shared.private_write(log, output)
     if result.returncode:
@@ -550,16 +601,34 @@ def validate_envelope_metadata(envelope, state):
 
 
 def container_root(state):
-    return Path.home() / 'Library/Containers' / state['bundle_id']
+    require_user()
+    if not re.fullmatch(BUNDLE_PATTERN, state['bundle_id']):
+        raise ValueError('Invalid disposable container identifier')
+    home = check_path(Path.home())
+    root = home / 'Library/Containers' / state['bundle_id']
+    require_direct_path(home, root)
+    return root
+
+
+def require_direct_path(root, path):
+    # Stop at the first symlink before asking for metadata inside its target.
+    current = root
+    for part in check_path(path).relative_to(root).parts:
+        current = current / part
+        try:
+            mode = current.lstat().st_mode
+        except FileNotFoundError:
+            return
+        if stat.S_ISLNK(mode):
+            raise ValueError('Refusing redirected app-container path')
 
 
 def container_file(state, name):
+    if Path(name).name != name or name in ('', '.', '..') or name.casefold() == 'application support':
+        raise ValueError('Invalid container marker')
     root = container_root(state)
     expected = root / 'Data' / EVIDENCE_RELATIVE / name
-    # Resolve both against the Containers directory, not a potentially foreign
-    # container symlink. Never follow a disposable app path into another tree.
-    if root.is_symlink() or expected.resolve() != expected.absolute():
-        raise ValueError('Refusing redirected app-container evidence')
+    require_direct_path(root, expected)
     return expected
 
 
@@ -596,18 +665,137 @@ def require_launch_open(work, state):
     # Re-read the checkpoint so an earlier in-memory state cannot authorize
     # provisioning/launch after cleanup removed its canonical native receipt.
     current = load(work)
-    if current['bundle_id'] != state['bundle_id']:
+    if (current['bundle_id'] != state['bundle_id'] or
+            current.get('released_app') != state.get('released_app')):
         raise ValueError('Disposable session identity changed')
     if (current.get('cleanup_in_progress') or current.get('cleanup') or
             state.get('cleanup_in_progress') or state.get('cleanup')):
         raise ValueError('Cleanup has started; this disposable app cannot launch again')
 
 
-def app_launch_command(work, state):
-    """Caller launches this with OwnedHostProcesses; this helper starts nothing."""
+def require_engine_pin(value):
+    if not isinstance(value, str) or not re.fullmatch(r'[a-f0-9]{64}', value):
+        raise ValueError('Supply --engine-code-sha256 from an independent engine build')
+    return value
+
+
+def engine_code_digest(binary, state):
+    """Measure the exact thin engine after normalizing only signing changes."""
+    require_user()
+    cpu = {'arm64': 0x0100000c, 'x64': 0x01000007}[target_architecture(state)['arch']]
+    with binary.open('rb') as stream, mmap.mmap(stream.fileno(), 0, access=mmap.ACCESS_READ) as image:
+        if image[:8] != b'\xcf\xfa\xed\xfe' + cpu.to_bytes(4, 'little'):
+            raise ValueError('Expected a thin FlutterMacOS engine for this target architecture')
+        for canary in (STORAGE_KEY, STORAGE_MODE):
+            if image.find(canary.encode() + b'\0') < 0:
+                raise ValueError('Engine lacks the isolated storage key or value')
+    # Share the host signing audit's Mach-O normalization. It strips only a
+    # private scratch copy and never invokes signing on the engine or app.
+    previous = sys.path[:]
+    try:
+        sys.path.insert(0, str(ROOT / 'scripts'))
+        from macos_engine_code_digest import code_digest
+    finally:
+        sys.path[:] = previous
+    with tempfile.TemporaryDirectory(prefix='shorebird-engine-measurement-') as scratch:
+        def strip_signature(tool, *args, check):
+            if (tool != 'codesign' or args != ('--remove-signature', Path(scratch) / 'measurement')):
+                raise ValueError('Unexpected engine measurement command')
+            return subprocess.run(['/usr/bin/codesign', *args], check=check, cwd=scratch,
+                                  env={'PATH': '/usr/bin:/bin', 'TMPDIR': scratch, 'LC_ALL': 'C'},
+                                  stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                  stderr=subprocess.STDOUT, timeout=180)
+        return code_digest(binary, Path(scratch), strip_signature)
+
+
+def verify_engine(app, state, inspection, expected):
+    require_engine_pin(expected)
+    framework = app / 'Contents/Frameworks/FlutterMacOS.framework'
+    binary = framework / 'Versions/A/FlutterMacOS'
+    if (contained(app, binary) != binary or
+            contained(app, framework / 'FlutterMacOS') != binary):
+        raise ValueError('Unexpected FlutterMacOS framework layout')
+    reports = inspection['signatures']
+    engines = [report for report in reports if Path(report['path']).name == 'FlutterMacOS']
+    if (len(engines) != 1 or engines[0]['path'] != str(binary) or
+            engines[0]['sha256'] != digest(binary)):
+        raise ValueError('Bundled FlutterMacOS differs from the inspected engine')
+    links = [line.strip().split(' (', 1)[0] for line in reports[0]['dependencies'].splitlines()
+             if 'FlutterMacOS.framework/' in line]
+    if len(links) != 1 or links[0] not in ('@rpath/FlutterMacOS.framework/Versions/A/FlutterMacOS',
+                                          '@rpath/FlutterMacOS.framework/FlutterMacOS'):
+        raise ValueError('Runner does not link the expected FlutterMacOS framework')
+    measured = engine_code_digest(binary, state)
+    if measured != expected:
+        raise ValueError('FlutterMacOS code differs from the independent engine pin')
+    inspection['engine_code_sha256'] = measured
+    shared.write_json(Path(inspection['evidence_directory']) / 'inspection.json', inspection)
+
+
+def app_launch_command(work, state, *, identity_sha1=None, engine_code_sha256=None,
+                       inspection_log=None, deletion=False):
+    """Return only a guarded direct exec after checking the actual signed app."""
     require_launch_open(work, state)
-    _, runner = app_identity(work, state, Path(state['released_app']))
-    return [str(runner)]
+    require_guard(state)
+    require_engine_pin(engine_code_sha256)
+    if load(work).get('cleanup_fence') and not deletion:
+        raise ValueError('Only native deletion may run after the cleanup fence')
+    container_file(state, 'shorebird')  # Validate the sandbox path before the first native write.
+    app, runner = app_identity(work, state, Path(state['released_app']))
+    inspection = inspect_app(work, state, app, identity_sha1 or '')
+    verify_engine(app, state, inspection, engine_code_sha256)
+    if inspection_log is not None:
+        shared.write_json(contained(work, inspection_log), inspection)
+    return [SANDBOX_EXEC, '-p', SANDBOX_PROFILE, str(runner)]
+
+
+def launch_diagnostic(work, state, args):
+    if state.get('variant_schema') or target_architecture(state)['arch'] != 'arm64':
+        raise ValueError('This diagnostic requires the arm64 interpreter fixture')
+    if bool(args.expected_phase) == bool(args.key_action):
+        raise ValueError('Choose either --expected-phase or --key-action')
+    command = app_launch_command(work, state, identity_sha1=args.identity_sha1,
+                                 engine_code_sha256=args.engine_code_sha256,
+                                 deletion=args.key_action == 'delete')
+    env = app_environment(work, state, action=args.key_action, control_only=True)
+    owned = OwnedHostProcesses()
+    try:
+        with (work / f'launch-{time.time_ns()}.log').open('xb') as log:
+            started = time.time()
+            process = owned.spawn(command, env=env, stdout=log, stderr=log, stdin=subprocess.DEVNULL)
+            if args.key_action:
+                if process.wait(timeout=30) != 0:
+                    raise ValueError('Native key control failed')
+                receipt = json.loads(container_file(state, 'key-control.json').read_text())
+                if (receipt.get('schema') != 'macos-interpreter-key-control-v1' or
+                        receipt.get('bundle_id') != state['bundle_id'] or
+                        receipt.get('service') != state['key_service'] or
+                        receipt.get('account') != state['key_id'] or
+                        receipt.get('action') != args.key_action or
+                        receipt.get('result') not in (('deleted', 'absent') if args.key_action == 'delete'
+                                                      else ('stored',)) or
+                        receipt.get('pid') != process.pid or
+                        not started <= receipt.get('time', 0) <= time.time() + 2):
+                    raise ValueError('Missing fresh native key control receipt')
+                return {'key_action': args.key_action, 'result': receipt['result']}
+            deadline = time.monotonic() + 60
+            while time.monotonic() < deadline:
+                if process.poll() is not None:
+                    raise ValueError('Guarded app exited before reporting')
+                record = container_file(state, 'container.json')
+                status = container_file(state, 'ffi-status.json')
+                try:
+                    if record.stat().st_mtime >= started and status.stat().st_mtime >= started:
+                        value = validate_container_record(state, json.loads(record.read_text()), started)
+                        if value['pid'] != process.pid:
+                            raise ValueError('Native receipt belongs to a different process')
+                        return validate_status(work, state, status, started, args.expected_phase)
+                except (FileNotFoundError, json.JSONDecodeError):
+                    pass
+                time.sleep(.1)
+            raise ValueError('Timed out waiting for the guarded app to report')
+    finally:
+        owned.close()
 
 
 def app_environment(work, state, *, action=None, control_only=False, wrong_key=False):
@@ -694,40 +882,44 @@ def pin_cleanup_receipt(work, state, receipt_path):
     return progress
 
 
+def owned_entries(root):
+    # Inspect names before testing the type of an entry. Leave a forbidden
+    # directory untouched even if it appears inside our own scratch payload.
+    with os.scandir(root) as entries:
+        for entry in entries:
+            path = check_path(entry.path)
+            yield path
+            if entry.is_dir(follow_symlinks=False):
+                yield from owned_entries(path)
+
+
+def remove_private_tree(path):
+    for _ in owned_entries(path):
+        pass
+    shutil.rmtree(path)
+
+
 def remove_owned_container(root):
-    if root.is_symlink() or root.parent.resolve() != (Path.home() / 'Library/Containers').resolve():
+    """Delete only the isolated test payload. Never enumerate container siblings."""
+    require_user()
+    if (root.parent != Path.home() / 'Library/Containers' or
+            not re.fullmatch(BUNDLE_PATTERN, root.name)):
         raise ValueError('Refusing foreign container cleanup')
-    if not root.exists():
-        return {'container_removed': True, 'container_payload_removed': True,
-                'os_metadata_shell_remaining': None}
-    metadata = root / '.com.apple.containermanagerd.metadata.plist'
-    # Remove the owned payload first; never follow symlink entries out of it.
-    for entry in sorted(root.iterdir()):
-        if entry == metadata:
-            continue
-        if entry.is_symlink() or not entry.is_dir():
-            entry.unlink()
-        else:
-            shutil.rmtree(entry)
-    if metadata.exists() or metadata.is_symlink():
-        if metadata.is_symlink() or not metadata.is_file():
-            raise ValueError('Unexpected container-manager metadata entry')
-        try:
-            metadata.unlink()
-        except PermissionError as error:
-            if (error.errno not in (errno.EPERM, errno.EACCES) or
-                    (error.filename and Path(error.filename).absolute() != metadata.absolute()) or
-                    list(root.iterdir()) != [metadata]):
-                raise
-            # macOS can protect this exact OS-managed file even for its owner.
-            # Record the remaining shell explicitly; do not claim full removal.
-            return {'container_removed': False, 'container_payload_removed': True,
-                    'os_metadata_shell_remaining': str(root),
-                    'os_metadata_file_remaining': str(metadata),
-                    'metadata_removal_errno': error.errno}
-    root.rmdir()  # Root/directory permission failures remain fatal.
-    return {'container_removed': True, 'container_payload_removed': True,
-            'os_metadata_shell_remaining': None}
+    payload = root / 'Data' / EVIDENCE_RELATIVE
+    require_direct_path(Path.home(), payload)
+    try:
+        payload.lstat()
+    except FileNotFoundError:
+        pass
+    else:
+        remove_private_tree(payload)
+    try:
+        root.lstat()
+        retained = True
+    except FileNotFoundError:
+        retained = False
+    return {'container_removed': not retained, 'container_payload_removed': True,
+            'isolated_storage_removed': True, 'retained_container': str(root) if retained else None}
 
 
 def cleanup(work, state, receipt_path):
@@ -746,16 +938,15 @@ def cleanup(work, state, receipt_path):
         app_identity(work, state, app)
     config = contained(work, work / 'config')
     root = container_root(state)
-    if root.is_symlink() or root.parent.resolve() != (Path.home() / 'Library/Containers').resolve():
-        raise ValueError('Refusing foreign container cleanup')
+    require_direct_path(Path.home(), root / 'Data' / EVIDENCE_RELATIVE)
     progress = pin_cleanup_receipt(work, state, receipt_path)
     # Close our authorized launch surface before removing the native receipt.
     if app and app.exists():
-        shutil.rmtree(app)
+        remove_private_tree(app)
     container = remove_owned_container(root)
     (work / 'secrets.json').unlink(missing_ok=True)
     if config.exists():
-        shutil.rmtree(config)
+        remove_private_tree(config)
     state['cleanup'] = {'time': time.time(), 'key_receipt_verified': True,
                         'key_deletion_evidence': progress['receipt_evidence'],
                         'owned_app_removed': True, **container,
@@ -768,7 +959,8 @@ def cleanup(work, state, receipt_path):
 
 def parser():
     result = argparse.ArgumentParser(description=__doc__)
-    result.add_argument('phase', choices=('prepare', 'serve', 'base', 'update', 'inspect', 'status', 'cleanup'))
+    result.add_argument('phase', choices=('prepare', 'serve', 'base', 'update', 'inspect',
+                                          'engine-digest', 'launch', 'status', 'cleanup'))
     result.add_argument('--work-dir', required=True, type=Path)
     result.add_argument('--execute', action='store_true')
     result.add_argument('--cli', type=Path)
@@ -782,6 +974,9 @@ def parser():
     result.add_argument('--app', type=Path)
     result.add_argument('--signing-identity')
     result.add_argument('--identity-sha1')
+    result.add_argument('--engine-code-sha256', help='Independent signing-normalized FlutterMacOS SHA-256')
+    result.add_argument('--engine-binary', type=Path, help='Independent thin FlutterMacOS for engine-digest')
+    result.add_argument('--key-action', choices=('provision', 'overwrite', 'delete'))
     result.add_argument('--report-file', type=Path)
     result.add_argument('--container-record', type=Path)
     result.add_argument('--after', type=float)
@@ -797,6 +992,18 @@ def main():
     args = parser().parse_args()
     work = args.work_dir.absolute()
     try:
+        require_user()
+        for path in vars(args).values():
+            if isinstance(path, Path):
+                check_path(path)
+        if args.phase == 'engine-digest':
+            if not args.execute or args.engine_binary is None:
+                raise ValueError('engine-digest requires --execute and --engine-binary')
+            engine = args.engine_binary.resolve(strict=True)
+            if engine.is_relative_to(work.resolve()) or any(part.endswith('.app') for part in engine.parts):
+                raise ValueError('Measure an independent engine outside the fixture and application')
+            print(engine_code_digest(engine, {'arch': args.target_arch}))
+            return
         if args.phase == 'prepare':
             if any(getattr(args, name) is None for name in ('cli', 'flutter_root', 'engine_src', 'server')):
                 raise ValueError('prepare requires --cli --flutter-root --engine-src --server')
@@ -811,7 +1018,11 @@ def main():
             print(json.dumps({'prepared': state['bundle_id'], 'work_dir': str(work), 'runtime_acceptance': False}))
             return
         state = load(work)
-        if args.phase in ('base', 'update'):
+        if args.phase == 'launch':
+            result = launch_diagnostic(work, state, args) if args.execute else {}
+            print(json.dumps({'guarded_host_diagnostic': True, 'executed': args.execute,
+                              'runtime_acceptance': False, **result}, indent=2))
+        elif args.phase in ('base', 'update'):
             command = cli_command(work, state, args.phase)
             if args.execute:
                 build_phase(work, state, args.phase)
@@ -827,6 +1038,8 @@ def main():
             app = args.app or Path(state['released_app'])
             if args.execute:
                 result = inspect_app(work, state, app, args.identity_sha1 or '')
+                if args.engine_code_sha256 is not None:
+                    verify_engine(contained(work, app), state, result, args.engine_code_sha256)
                 if args.envelope:
                     envelope = contained(work, args.envelope)
                     result['metadata_preflight'] = validate_envelope_metadata(json.loads(envelope.read_text()), state)
@@ -860,7 +1073,7 @@ def main():
                               'account': state['key_id'], 'service': state['key_service'],
                               'receipt': str(receipt), 'signals_saved_pids': False,
                               'cleanup_fence': state.get('cleanup_fence')}))
-    except (ValueError, OSError, KeyError, RuntimeError) as error:
+    except (ValueError, OSError, KeyError, RuntimeError, subprocess.SubprocessError) as error:
         # External logs/HTTP can contain short-lived credentials. Print only
         # authored ValueErrors; everything else remains a private diagnostic.
         message = str(error) if isinstance(error, ValueError) else type(error).__name__

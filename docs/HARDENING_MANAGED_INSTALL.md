@@ -2,6 +2,8 @@
 
 Run the authenticated installer with a selection provisioned independently of the artifact store. Its JSON names the full `toolchain_id`, `security_profile`, nullable `diversification_profile_id`, `catalog_sha256`, `release_root`, `min_delegations_version`, `engine_revision`, `upstream_engine_revision`, `dart_sdk_revision`, `flutter_revision`, `cli_revision` and `flutter_version_metadata`. Provision the catalog signer policy separately as well. The Flutter version metadata contains `frameworkRevision`, `engineRevision`, `frameworkVersion`, `flutterVersion`, `frameworkCommitDate`, `channel`, `repositoryUrl`, `dartSdkVersion` and `devToolsVersion`.
 
+For the hardened offline iOS ARM64 AOT linker scope on Apple silicon, follow the [direct signed installation and device checks](ios-linker/PROTOCOL_3.md#direct-signed-installation-on-an-external-mac-volume). That layout uses a signed native CLI and a read-only external APFS image. Omit the cache-writer and Gradle options below.
+
 On POSIX, assign an existing non-root account and group to the artifact cache writer. The installer needs permission to assign that group. Reserve a separate Gradle state root and arrange ownership of its `<toolchain-hex>/<host>` directory for the trusted Gradle caller. The Gradle caller and artifact writer use distinct accounts and both belong to the cache group. Both accounts need traversal access to the managed install root and its ancestors. The installer checks the ancestors and the caller's ownership before publishing the link. One managed installation selects one Gradle caller and state directory.
 
 ```sh

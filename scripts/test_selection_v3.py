@@ -4,7 +4,7 @@
 from __future__ import annotations
 
 from copy import deepcopy
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 import io
 import json
 import os
@@ -320,10 +320,15 @@ class Vectors(unittest.TestCase):
         sample = dict(zip(schema.DOCUMENTS, (
             'certificates/generation-3.json', 'certificates/artifact-native.json', 'certificates/selection-base.json',
         )))
+        linked = dict(zip(schema.DOCUMENTS, (
+            'certificates/generation-ios-aot-link.json', 'certificates/artifact-ios-aot-link.json',
+            'certificates/selection-ios-aot-link.json',
+        )))
         for _, document in documents[1:]:
             kind = document['$ref'].split('/')[-1]
-            signed = v.open_signed(kind, self.doc(sample[kind]))
-            Draft202012Validator(document, registry=registry).validate(signed.payload)
+            for path in (sample[kind], linked[kind]):
+                signed = v.open_signed(kind, self.doc(path))
+                Draft202012Validator(document, registry=registry).validate(signed.payload)
         for case in self.manifest['cases']:
             if case['operation'] == 'body' and case['expected'] == 'accept':
                 inputs = case['inputs']
@@ -463,6 +468,80 @@ class Tooling(unittest.TestCase):
             store = provision.Store.open(private, create=False, mode=None)
             verified = rt.verify_bundle(bundle, store.pin_bytes(), strict_history=True)
             self.assertEqual(verified.root['version'], 2)
+
+    def test_sign_linked_aot_checks_release_and_container_before_approval(self):
+        with tempfile.TemporaryDirectory(prefix='selection-v3-linked-aot-') as tmp:
+            scratch = Path(tmp)
+            private = scratch / 'artifact.DEVELOPMENT-ONLY.pem'
+            provision.write_exclusive(private, provision.private_pem(fixture.seed('artifact-1')).encode())
+            document = Vectors.doc('certificates/artifact-ios-aot-link.json')
+            statement = v.open_signed('patch-artifact', document).payload
+            payload = scratch / 'payload.json'
+            payload.write_bytes(C(statement))
+            output = scratch / 'statement.json'
+            artifact = scratch / 'artifact.bin'
+            base = scratch / 'base.bin'
+            vmcode = Vectors.bytes('content/ios-aot-link-artifact.bin')
+            original = Vectors.bytes('content/ios-aot-link-base.bin')
+            artifact.write_bytes(vmcode)
+            base.write_bytes(original)
+            args = ['sign-artifact', '--development', '--at', str(NOW), '--pin', str(CORPUS / 'trust/pin.json'),
+                    '--trust', str(CORPUS / 'trust/current-generation-1.json'),
+                    '--delegation', str(CORPUS / 'certificates/generation-ios-aot-link.json'),
+                    '--pem', str(private), '--payload', str(payload), '--artifact', str(artifact),
+                    '--transport', str(CORPUS / 'content/ios-aot-link-transport.zst'),
+                    '--package-yaml', str(CORPUS / 'package/ios-aot-link/shorebird.yaml'), '--output', str(output)]
+            with redirect_stderr(io.StringIO()) as logs:
+                self.assertEqual(issuer.main(args), 1)
+            self.assertIn('requires --diff-base', logs.getvalue())
+            self.assertFalse(output.exists())
+            args += ['--diff-base', str(base)]
+            self.assertEqual(issuer.main(args), 0)
+            self.assertEqual(json.loads(output.read_bytes()), document)
+            output.unlink()
+            base.write_bytes(b'?' + original[1:])
+            with redirect_stderr(io.StringIO()) as logs:
+                self.assertEqual(issuer.main(args), 1)
+            self.assertIn('artifact_unapproved', logs.getvalue())
+            self.assertFalse(output.exists())
+            base.write_bytes(original)
+
+            # Match the outer digest so each check reaches the inner container.
+            def check_container(changed, *, valid=False):
+                artifact.write_bytes(changed)
+                altered = {**statement, 'artifact': fixture.blob(changed)}
+                if valid:
+                    issuer._check_linked_aot(artifact, base, altered, len(changed))
+                else:
+                    self.assertCode('artifact_unapproved', issuer._check_linked_aot,
+                                    artifact, base, altered, len(changed))
+
+            for position in (0, 8, 16, 48, 80, 112, 128, 16383, len(vmcode) - 1):
+                with self.subTest(mutated_offset=position):
+                    changed = bytearray(vmcode)
+                    changed[position] ^= 1
+                    check_container(changed)
+            for position in (112, 116):
+                with self.subTest(zero_text_size=position):
+                    changed = bytearray(vmcode)
+                    changed[position:position + 4] = bytes(4)
+                    check_container(changed)
+            wrong_elf = bytearray(vmcode)
+            wrong_elf[16384] ^= 1
+            wrong_elf[80:112] = bytes.fromhex(v.H(wrong_elf[16384:]))
+            check_container(wrong_elf)
+            misaligned = bytearray(vmcode)
+            misaligned[12:16] = (16383).to_bytes(4, 'little')
+            misaligned[16:24] = (16383).to_bytes(8, 'little')
+            del misaligned[16383]
+            check_container(misaligned)
+            # A nonzero link is legal. Padding starts immediately after it.
+            linked = bytearray(vmcode)
+            linked[32] = 1
+            linked[136] = linked[120] = 4
+            check_container(linked, valid=True)
+            linked[144] = 1
+            check_container(linked)
 
     def test_artifact_author_and_verify_cli_use_exact_publication_inputs(self):
         with tempfile.TemporaryDirectory(prefix='selection-v3-artifact-cli-') as tmp:
