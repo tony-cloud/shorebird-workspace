@@ -1083,12 +1083,26 @@ assert!(
 # P2 origin model (HARDENING_CONTRACTS.md section 8): the CLI hands Flutter a
 # scoped origin mode, never an implicit all-in-one mirror; the legacy mirror is
 # reachable only through its explicit aliases.
+flutter_overrides = shorebird_process[
+  /if \(executable == 'flutter'\)\s*\{\s*return \{([^{}]*)\};/, 1
+].to_s.gsub(%r{^\s*//[^\n]*}, '').split.join(' ')
 assert!(
-  shorebird_process.include?('return shorebirdEnv.flutterArtifactEnvironment;') &&
+  flutter_overrides.start_with?('...shorebirdEnv.flutterArtifactEnvironment,') &&
     !shorebird_process.include?('defaultFlutterStorageBaseUrl') &&
     !shorebird_process.include?("'FLUTTER_STORAGE_BASE_URL':") &&
+    !shorebird_process.match?(/['"](?:SHOREBIRD_ORIGIN_MODE|FLUTTER_STORAGE_BASE_URL)['"]\s*:/) &&
     !shorebird_process.include?('https://download.shorebird.dev'),
   'Flutter process environment must come from the shared origin resolver, not an implicit all-in-one mirror'
+)
+assert!(
+  flutter_overrides.include?(
+    "downloadTokenEnvVar: ?flutterDownloadAccess.token ?? " \
+    "(platform.environment.containsKey(downloadTokenEnvVar) ? '' : null),"
+  ) && flutter_overrides.include?(
+    "if (flutterDownloadAccess.token == null && " \
+    "platform.environment.containsKey(shorebirdTokenEnvVar)) shorebirdTokenEnvVar: '',"
+  ),
+  'Flutter must clear stale download tokens and isolate the API key when no download token is active'
 )
 assert!(
   shorebird_env.include?("'SHOREBIRD_ORIGIN_MODE'") &&

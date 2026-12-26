@@ -109,7 +109,8 @@ class TransportTest(unittest.TestCase):
             self.state['native_source_hashes'][name[4:]] = transport.sha(value)
         self.app = 'released/Fixture.app'
         self.put(self.app + '/Contents/Info.plist', plistlib.dumps({
-            'CFBundleIdentifier': self.state['bundle_id'], 'CFBundleExecutable': 'Fixture'}), 0o644)
+            'CFBundleIdentifier': self.state['bundle_id'], 'CFBundleExecutable': 'Fixture',
+            'ShorebirdMacOSStorageMode': 'isolated-user-v1'}), 0o644)
         self.put(self.app + '/Contents/MacOS/Fixture', thin(), 0o755)
         self.put(self.app + '/Contents/Frameworks/FlutterMacOS.framework/Versions/A/FlutterMacOS', thin(kind=6), 0o755)
         self.put(self.app + '/Contents/Resources/shorebird_replacement_base.sbr', b'original full baseline', 0o644)
@@ -593,6 +594,15 @@ class TransportTest(unittest.TestCase):
             with original_modules(workspace) as (variant, lifecycle):
                 with mock.patch.object(lifecycle, 'require_native_host'):
                     yield variant, lifecycle
+        home=self.directory/'home'
+        home.mkdir()
+        (home/'Library').symlink_to(self.directory/'redirected')
+        with mock.patch.object(transport, 'fixture_modules', native_modules), \
+                mock.patch.object(transport, 'validate_archive', return_value=(self.root, self.manifest)), \
+                mock.patch.object(Path, 'home', return_value=home), self.assertRaises(ValueError):
+            transport.extract(archive, digest, WORKSPACE, COMMIT, self.pins, CERTIFICATE, self.directory / 'evidence')
+        self.assertFalse(self.root.exists())
+        (home/'Library').unlink()
         with mock.patch.object(transport, 'fixture_modules', native_modules), \
                 mock.patch.object(transport, 'validate_archive', return_value=(self.root, self.manifest)), \
                 mock.patch.object(Path, 'home', return_value=self.directory / 'home'):
@@ -609,6 +619,17 @@ class TransportTest(unittest.TestCase):
         self.assertTrue(self.root.is_dir())
         receipt.write_bytes(saved); transport.cleanup(receipt); transport.cleanup(receipt)
         self.assertFalse(self.root.exists())
+
+    def test_engine_measurement_uses_pinned_checkout_and_restores_embedding_module(self):
+        name='macos_engine_code_digest'
+        self.assertIn('scripts/'+name+'.py',transport.SOURCES)
+        foreign=object()
+        with mock.patch.dict(sys.modules,{name:foreign}):
+            with transport.fixture_modules(WORKSPACE):
+                module=sys.modules[name]
+                self.assertEqual(Path(module.__file__),WORKSPACE/'scripts'/('macos_engine_code_digest.py'))
+                self.assertTrue(callable(module.code_digest))
+            self.assertIs(sys.modules[name],foreign)
 
     def test_source_identity_checks_gitlinks_clean_tree_and_helper_bytes(self):
         self.patch_source.stop()

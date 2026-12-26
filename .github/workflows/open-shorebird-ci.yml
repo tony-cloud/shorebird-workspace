@@ -105,7 +105,7 @@ defaults:
 
 env:
   COPYFILE_DISABLE: "1"
-  SHOREBIRD_UPSTREAM_REVISION: 9cbfa1ae9c5ba84e71bee26a82d2c6215d23f7af
+  SHOREBIRD_UPSTREAM_REVISION: 9789b0516a0c3600871765fac7d03266439822d9
   DART_SDK_CHANNEL: stable
   GO_VERSION: "1.26.10"
   JAVA_VERSION: "17"
@@ -213,6 +213,21 @@ jobs:
         with:
           submodules: recursive
           fetch-depth: 0
+
+      - name: Verify public AOT tools mirrors
+        run: |
+          python3 scripts/verify_aot_tools.py
+          python3 scripts/test_verify_aot_tools.py
+
+      - name: Test signed iOS installation fixtures and selection v3
+        run: |
+          set -euo pipefail
+          python3 -m venv "$RUNNER_TEMP/selection-tests"
+          source "$RUNNER_TEMP/selection-tests/bin/activate"
+          python3 -m pip install 'cryptography>=43' PyYAML 'jsonschema>=4.18'
+          PYTHONPATH=scripts python3 -m unittest -v \
+            test_signed_ios_bootstrap test_signed_ios_installer test_signed_ios_launcher \
+            test_signed_ios_overlay test_verify_signed_ios_install test_selection_v3
 
       - name: Verify upstream source and version
         run: |
@@ -3045,6 +3060,16 @@ jobs:
           submodules: recursive
           fetch-depth: 0
 
+      - name: Test the signed iOS bootstrap on native Apple silicon
+        run: |
+          set -euo pipefail
+          PYTHONPATH=scripts python3 - <<'PY'
+          from test_signed_ios_bootstrap import NATIVE
+          if not NATIVE:
+              raise SystemExit("The signed iOS bootstrap tests require an unprivileged native Darwin arm64 runner")
+          PY
+          python3 scripts/test_signed_ios_bootstrap.py -v
+
       - name: Require iOS cache controls Swift controls
         timeout-minutes: 10
         run: |
@@ -3338,6 +3363,18 @@ jobs:
         with:
           submodules: recursive
           fetch-depth: 0
+
+      - name: Test macOS host guards and storage resolution
+        run: |
+          set -euo pipefail
+          test "$(uname -s)" = Darwin
+          python3 testapps/license_flavor_patch_test/tool/test_macos_host_guard.py -v
+          cd flutter/engine/src
+          source_dir=flutter/shell/platform/darwin/macos/framework/Source
+          xcrun clang++ -std=c++17 -fobjc-arc -I. -framework Foundation -framework Security \
+            "$source_dir/shorebird_macos_storage.mm" "$source_dir/shorebird_macos_storage_test.mm" \
+            -o "$RUNNER_TEMP/shorebird_macos_storage_test"
+          "$RUNNER_TEMP/shorebird_macos_storage_test"
 
       - name: Require macOS provider ledger Swift controls
         timeout-minutes: 10

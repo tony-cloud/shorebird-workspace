@@ -460,7 +460,9 @@ print("PASS: fresh, concurrent, bounded, allowlisted, atomic, fail-closed ledger
             runner.cleanup(self.work, self.state)
             self.assertTrue(self.state['cleanup']['all_variant_keys_deleted'])
             self.assertFalse((self.work / 'secrets.json').exists())
-            self.assertFalse(runner.v1.container_root(self.state).exists())
+            self.assertTrue(self.state['cleanup']['isolated_storage_removed'])
+            self.assertFalse(canonical['pro'].parent.exists())
+            self.assertTrue(runner.v1.container_root(self.state).exists())
 
     def test_plan_cannot_be_mistaken_for_runtime_acceptance(self):
         plan = runner.plan()

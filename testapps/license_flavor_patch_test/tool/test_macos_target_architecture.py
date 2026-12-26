@@ -178,7 +178,8 @@ class TargetArchitectureTest(unittest.TestCase):
         for arch in ('arm64','x64'):
             work,state=self.prepare(arch); machine=base.target_architecture(state)['machine']
             app=work/'released/Test.app'; runner=app/'Contents/MacOS/Runner'; runner.parent.mkdir(parents=True)
-            (app/'Contents/Info.plist').write_bytes(plistlib.dumps({'CFBundleIdentifier':state['bundle_id'],'CFBundleExecutable':'Runner'}))
+            (app/'Contents/Info.plist').write_bytes(plistlib.dumps({'CFBundleIdentifier':state['bundle_id'],'CFBundleExecutable':'Runner',
+            'ShorebirdMacOSStorageMode':'isolated-user-v1'}))
             nested=app/'Contents/Frameworks/Unit.framework/Versions/A/Unit'; nested.parent.mkdir(parents=True)
             # Inert inventory fixtures; every external command is mocked.
             for path in (runner,nested): path.write_bytes(b'\xcf\xfa\xed\xfe'+bytes(16))

@@ -13,15 +13,19 @@ void writeLaunchStatus({
     if (reportUrl.isNotEmpty) {
       unawaited(_reportStatus(Uri.parse(reportUrl), contents));
     }
-    File(
-      '${Directory.systemTemp.path}/license_flavor_patch_status.txt',
-    ).writeAsStringSync(contents, flush: true);
+    if (!Platform.isMacOS) {
+      File(
+        '${Directory.systemTemp.path}/license_flavor_patch_status.txt',
+      ).writeAsStringSync(contents, flush: true);
+    }
 
     final home = Platform.environment['HOME'];
     if (home == null || home.isEmpty) {
       return;
     }
-    final directory = Directory('$home/Library/Application Support');
+    final directory = Platform.isMacOS
+        ? Directory('$home/Library/ShorebirdHostTest')
+        : Directory('$home/Library/Application Support');
     directory.createSync(recursive: true);
     File(
       '${directory.path}/license_flavor_patch_status.txt',

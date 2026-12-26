@@ -362,6 +362,63 @@ sys.exit(7)
             run.cleanup()
             self.assertTrue(report.exists())
 
+    def test_cold_launch_reports_only_fixed_categories(self):
+        with tempfile.TemporaryDirectory() as root:
+            run = self.diagnostic_run(root)
+            tool = run.work / 'xcrun'
+            tool.write_text("""#!/bin/sh
+echo "sentinel.swift:123:45: error: $*"
+echo "The request was denied by service delegate. Device is locked. Bearer sentinel" >&2
+exit 1
+""")
+            tool.chmod(0o700)
+            run.env['PATH'] = root
+            report = run.work / 'build-diagnostics.json'
+            argv = ['xcrun', 'devicectl', 'device', 'process', 'launch', '--device', 'sentinel-device',
+                    'sentinel.bundle', '--', '--bench-token', 'sentinel-token']
+            for enabled in (False, True):
+                run.args.build_diagnostics = enabled
+                with self.assertRaisesRegex(live.LifecycleError, 'cold-launch-base_check exited 1'):
+                    run.command('cold-launch-base_check', argv)
+                self.assertEqual(report.exists(), enabled)
+            self.assertEqual(report.stat().st_mode & 0o777, 0o600)
+            self.assertEqual(json.loads(report.read_bytes()), {
+                'operation': 'cold-launch', 'exit_code': 1,
+                'stdout': {'categories': [], 'locations': []},
+                'stderr': {'categories': ['device-locked', 'launch-denied'], 'locations': []},
+            })
+            self.assertNotIn('sentinel', run.log.read_text())
+            self.assertNotIn('sentinel', json.dumps(run.receipt))
+
+    def test_nested_apple_launch_denial_identifies_only_the_lock_reason(self):
+        denial = (b'Failed to launch sentinel (com.apple.dt.CoreDeviceError Code=10002)\n'
+                  b'    FBSOpenApplicationServiceErrorDomain Code=1 RequestDenied\n')
+        for reason, locked in (
+                (b'FBSOpenApplicationErrorDomain Code=7 Locked', True),
+                (b'(FBSOpenApplicationErrorDomain error 7.)\n    BSErrorCodeDescription = Locked', True),
+                (b'The device "sentinel" must be unlocked before launching the application.', True),
+                (b'FBSOpenApplicationErrorDomain Code=7 Unlocked', False),
+                (b'FBSOpenApplicationErrorDomain Code=7 Device is not locked', False),
+                (b'FBSOpenApplicationErrorDomain Code=71 Locked', False),
+                (b'OtherDomain Code=7 Locked', False),
+                (b'FBSOpenApplicationErrorDomain Code=7 ' + b'x' * 256 + b' Locked', False),
+                (b'The device is unlocked.', False)):
+            with self.subTest(reason=reason):
+                categories = ['device-locked', 'launch-denied'] if locked else ['launch-denied']
+                self.assertEqual(live.build_findings(denial + reason, 'cold-launch'),
+                                 {'categories': categories, 'locations': []})
+
+    def test_launch_signatures_are_specific_to_device_failures(self):
+        for message, category in (
+                (b'Unable to find a device matching sentinel', 'device-unavailable'),
+                (b'Developer Mode is disabled', 'developer-mode-disabled'),
+                (b'The application is not installed', 'app-not-installed'),
+                (b'Operation timed out', 'launch-timeout')):
+            with self.subTest(message=message):
+                self.assertEqual(live.build_findings(message, 'cold-launch'),
+                                 {'categories': [category], 'locations': []})
+                self.assertEqual(live.build_findings(message)['categories'], [])
+
     def test_build_diagnostics_only_for_opted_in_failed_builds(self):
         with tempfile.TemporaryDirectory() as root:
             run = self.diagnostic_run(root)
@@ -676,6 +733,281 @@ sys.exit(7)
         listed['is_rolled_back'] = False
         with self.assertRaisesRegex(live.LifecycleError, 'Go service did not record'):
             run.set_patch_eligibility('paid', 'rollback')
+
+
+
+class DisposableAppleTests(unittest.TestCase):
+    def setUp(self):
+        scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        self.work = Path(scratch.name).resolve()
+        self.argv = ['--runtime', 'interpreter', '--apple-disposable', '--database', 'sqlite',
+                     '--work-dir', str(self.work / 'run'), '--output', str(self.work / 'receipt'),
+                     '--apple-profile', str(self.work / 'public-profile'), '--apple-identity', 'A' * 40,
+                     '--apple-leaf-sha256', 'b' * 64, '--apple-profile-sha256', 'c' * 64,
+                     '--cli-sha256', 'd' * 64, '--engine-code-sha256', 'e' * 64]
+        self.args = live.parser().parse_args(self.argv)
+
+    def test_opt_in_and_all_independent_pins_required_before_any_work(self):
+        from contextlib import redirect_stderr
+        from io import StringIO
+        invalid = [self.argv + [flag, 'other'] for flag in (
+            '--apple-vm-ssh', '--apple-isolated-user', '--dalimaster-source', '--apple-signing-session')]
+        invalid += [[item for item in self.argv if item != '--apple-disposable'],
+                    ['--runtime', 'native-aot', *self.argv[2:]]]
+        for name in ('--apple-profile', '--apple-identity', '--apple-leaf-sha256', '--apple-profile-sha256',
+                     '--cli-sha256', '--engine-code-sha256'):
+            index = self.argv.index(name)
+            invalid.append(self.argv[:index] + self.argv[index + 2:])
+        with mock_patch.object(live, 'fresh_dir') as start, redirect_stderr(StringIO()):
+            for argv in invalid:
+                with self.subTest(argv=argv), self.assertRaises(SystemExit):
+                    live.main(argv)
+            start.assert_not_called()
+
+    def test_native_timeout_always_writes_closed_redacted_receipt(self):
+        from contextlib import redirect_stderr, redirect_stdout
+        from io import StringIO
+        from p4_apple_host_sign import NativeTools
+
+        for when in ('signing', 'cleanup', 'both'):
+            with self.subTest(when=when):
+                work, output = self.work / when, self.work / (when + '.json')
+                argv = [*self.argv, '--work-dir', str(work), '--output', str(output)]
+                failure = subprocess.TimeoutExpired(
+                    ['codesign', '--sign', 'sensitive-identity'], 5,
+                    output=b'sensitive-command-output', stderr=b'sensitive-command-error')
+
+                def execute(run):
+                    with run.stage('stock-release-and-finalize', 'stock-publisher'):
+                        if when != 'cleanup':
+                            NativeTools(work).run('codesign')
+                    run.status = 'passed'
+
+                def cleanup(run):
+                    if when != 'signing':
+                        NativeTools(work).run('codesign')
+
+                logs = StringIO()
+                with (mock_patch.object(live.signed_macos, 'check_directories'),
+                      mock_patch.object(live.Lifecycle, 'run', execute),
+                      mock_patch.object(live.Lifecycle, 'cleanup', cleanup),
+                      mock_patch.object(NativeTools, 'run', side_effect=failure),
+                      redirect_stdout(logs), redirect_stderr(logs)):
+                    self.assertEqual(live.main(argv), 1)
+                receipt = json.loads(output.read_bytes())
+                self.assertEqual((receipt['status'], receipt['live_gate']), ('failed', 'closed'))
+                self.assertEqual(receipt['cleanup'], 'complete' if when == 'signing' else 'failed')
+                if when != 'cleanup':
+                    self.assertEqual(receipt['reason'], 'TimeoutExpired')
+                    self.assertEqual(receipt['failed_stage'], 'stock-release-and-finalize')
+                self.assertNotIn('sensitive-', logs.getvalue() + output.read_text() + (work / 'events.ndjson').read_text())
+
+    def test_guarded_paths_reject_support_and_aliases_before_resolution(self):
+        signed = live.signed_macos
+        alias = self.work / 'alias'
+        alias.symlink_to(self.work, target_is_directory=True)
+        for path in (self.work / 'APpliCation SuppOrt' / 'input', alias / 'input',
+                     Path('relative'), self.work / '..' / 'other'):
+            with self.subTest(path=path), mock_patch.object(Path, 'resolve') as resolve:
+                with self.assertRaises(live.apple.AppleInputError):
+                    signed.check_paths(SimpleNamespace(source=path))
+                resolve.assert_not_called()
+        with mock_patch.object(live.install_toolchain, 'signed_apple_volume') as check:
+            signed.check_directories(self.args.work_dir, self.args.output)
+            self.assertEqual(check.call_count, 2)
+            check.side_effect = live.install_toolchain.InstallError('foreign volume')
+            with self.assertRaisesRegex(ValueError, 'foreign volume'):
+                signed.check_directories(self.args.work_dir, self.args.output)
+
+    def test_signed_producer_admits_only_matching_sdk_trust_and_identity_binding(self):
+        signed, installer = live.signed_macos, live.install_toolchain
+        source_sha = '1' * 64
+        name = 'bound.sh'
+        source = self.work / name
+        source.write_bytes(b'bound')
+        releaser = self.work / signed.overlay.RELEASER
+        releaser.parent.mkdir(parents=True)
+        releaser.write_bytes(b'release')
+        audit = {'files': {name: {'new_sha256': live.digest(source)}}}
+        record = {'sdk_members_sha256': '2' * 64, 'signing_identity': 'D' * 40,
+                  'overlay': audit, 'overlay_sha256': wire.H(live.catalog.canonical_json(audit))}
+        cache = signed.SignedMacOSCache(self.work, {}, b'', frozenset(), record)
+        selected = {'catalog_sha256': '3' * 64, 'dart_sdk_revision': '4' * 40}
+        catalog = {'artifacts': [{'path': installer.SOURCES, 'sha256': source_sha}]}
+        lock = {'assets': {'dart-sdk-darwin-arm64.zip': {'members': {'sha256': '2' * 64}}}}
+        for prefix in ('bin/internal', 'flutter/bin/internal'):
+            directory = self.work / prefix
+            directory.mkdir(parents=True)
+            for filename in (installer.CATALOG, installer.CATALOG + '.sig', 'toolchain_security.json',
+                             'shorebird_release_trust.json', 'shorebird_artifact_trust.json',
+                             'shorebird_dart_sdk.pins'):
+                (directory / filename).write_text(filename)
+
+        def verify():
+            cache.check_producer(self.work, selected, b'scope', catalog,
+                                 b'shorebird_artifact_trust.json', b'shorebird_release_trust.json')
+
+        with (mock_patch.object(signed.dart_sdk_lock, 'from_verified_local_catalog', return_value=lock),
+              mock_patch.object(signed.dart_sdk_lock, 'render', return_value='shorebird_dart_sdk.pins'),
+              mock_patch.object(signed.overlay, 'audit', return_value=audit),
+              mock_patch.object(signed.overlay, 'binding_files', return_value=(name,)),
+              mock_patch.object(signed.overlay, 'signed_release_sha256', return_value=live.digest(releaser)),
+              mock_patch.object(signed.launcher, 'verify_install') as launcher):
+            verify()
+            launcher.assert_called_once_with(self.work)
+            for member in (source, releaser, directory / 'shorebird_release_trust.json',
+                           directory / 'shorebird_artifact_trust.json', directory / 'shorebird_dart_sdk.pins',
+                           directory / installer.CATALOG, directory / 'toolchain_security.json'):
+                with self.subTest(path=member):
+                    original = member.read_bytes()
+                    member.write_bytes(b'bad')
+                    with self.assertRaises(live.apple.AppleError):
+                        verify()
+                    member.write_bytes(original)
+            record['overlay_sha256'] = '5' * 64
+            with self.assertRaisesRegex(live.apple.AppleError, 'source binding'):
+                verify()
+
+    def test_signed_admission_precedes_inventory_and_binds_local_scope(self):
+        signed = live.signed_macos
+        root = self.work / 'mount' / ('1' * 64) / 'darwin-arm64'
+        self.args.managed_install = root
+        selected = dict(toolchain_id='sha256:' + '1' * 64, catalog_sha256='2' * 64)
+        scope = b'independent'
+        with mock_patch.object(signed.launcher, 'verify_install', side_effect=ValueError('rejected')) as verify:
+            with self.assertRaisesRegex(ValueError, 'rejected'):
+                signed.SignedMacOSCache.open(self.args, selected, scope)
+            verify.assert_called_once_with(root, scope=p4_local_scope.APPLE_SCOPE,
+                                           expected_sha256='d' * 64, expected_requirement=signed.launcher.requirement(
+                                               'A' * 40, scope=p4_local_scope.APPLE_SCOPE))
+        record = root / live.install_toolchain.SIGNED_MACOS_RECORD
+        record.parent.mkdir(parents=True)
+        state = self.work / 'state'
+        state.mkdir(mode=0o700)
+        link = root / live.install_toolchain.APPLE_STATE
+        link.parent.mkdir(parents=True)
+        link.symlink_to(state)
+        (root / live.install_toolchain.MANIFEST).write_bytes(b'')
+        expected = dict(schema_version=1, layout=live.install_toolchain.SIGNED_MACOS_LAYOUT,
+                        scope=p4_local_scope.APPLE_SCOPE, scope_sha256=wire.H(scope),
+                        selection_sha256=wire.H(live.catalog.canonical_json(selected)),
+                        signing_identity='A' * 40, build_uid=os.geteuid(), state=str(state), **selected)
+        record.write_bytes(live.catalog.canonical_json(expected))
+        with (mock_patch.object(signed.launcher, 'verify_install') as verify,
+              mock_patch.object(live.install_toolchain, 'signed_apple_volume')):
+            cache = signed.SignedMacOSCache.open(self.args, selected, scope)
+            self.assertEqual(cache.cli, self.work / 'mount/shorebird')
+            cache.verify()
+            self.assertEqual(verify.call_count, 2)
+            for key, value in (('scope', p4_local_scope.IOS_SCOPE), ('scope_sha256', 'f' * 64),
+                               ('signing_identity', 'C' * 40), ('build_uid', os.geteuid() + 1)):
+                with self.subTest(key=key):
+                    record.write_bytes(live.catalog.canonical_json({**expected, key: value}))
+                    with self.assertRaisesRegex(live.apple.AppleError, 'deployment differs'):
+                        signed.SignedMacOSCache.open(self.args, selected, scope)
+
+    def test_signed_apple_dependencies_require_offline_launcher_and_pinned_engine(self):
+        import p4_guarded_apple as guarded
+        self.args.preflight_only = True
+        run = live.Lifecycle(self.args, self.work)
+        run.preflight = Mock()
+        run.start_database = Mock()
+        run.apple = Mock()
+        run.install = self.work / 'install'
+        run.flutter = run.install / 'flutter/bin/flutter'
+        run.cli = self.work / 'shorebird'
+        run.selected = dict(toolchain_id='sha256:' + '1' * 64, catalog_sha256='2' * 64)
+        marker = run.install / 'bin/internal/shorebird_install.tsv'
+        marker.parent.mkdir(parents=True)
+        marker.write_text(run.selected['toolchain_id'] + '\tdarwin-arm64\n')
+        run.apple_cache = Mock()
+        run.apple_cache.names = {'patch', 'macos-full-engine', 'macos-full-gen-snapshot'}
+        run.apple_cache.evidence.return_value = {}
+        self.assertEqual(run.env['HOME'], str(self.work / 'home'))
+        self.assertEqual(run.env['SHOREBIRD_ARTIFACT_BASE_URL'], 'https://local.invalid')
+        self.assertEqual(run.env['SHOREBIRD_ARTIFACT_OFFLINE'], '1')
+
+        def resolver(step, command, **options):
+            self.assertEqual(command[:2], [run.cli, '--flutter'])
+            self.assertIn('--offline', command)
+            if 'precache' in command:
+                return b''
+            tool = command[command.index('--tool') + 1]
+            path = run.install / tool
+            path.write_text(tool)
+            return wire.canonical_json(dict(path=str(path), host='darwin-arm64',
+                                            size=path.stat().st_size, sha256=live.digest(path), **run.selected))
+
+        run.command = Mock(side_effect=resolver)
+        with mock_patch.object(guarded, 'verify_engine_binary', return_value='e' * 64) as measure:
+            run.run()
+        measure.assert_called_once_with(run.install / 'macos-full-engine', 'e' * 64, self.work / 'tmp')
+        self.assertEqual(run.apple_cache.verify.call_count, 8)
+        self.assertEqual(run.status, 'input-ready')
+        self.assertEqual(run.receipt['evidence_class'], 'input-validation')
+        run.start_database.assert_not_called()
+        with mock_patch.object(guarded, 'verify_engine_binary', side_effect=live.apple.AppleError('engine differs')):
+            with self.assertRaisesRegex(live.apple.AppleError, 'engine differs'):
+                run.run()
+        run.start_database.assert_not_called()
+
+    def test_disposable_release_and_patch_use_signed_final_host_and_no_usb_evidence(self):
+        run = live.Lifecycle(self.args, self.work)
+        run.apple = Mock(external_signing=None)
+        run.apple_name = 'p4_live.app'
+        run.apple.native_source_snapshot.return_value = run.apple.source_snapshot
+        run.apple.verify_signed_app.return_value = {'engine_code_sha256': 'e' * 64}
+        run.apple.verify_comparison.return_value = {'manifest_sha256': 'f' * 64}
+        run.apple.artifact_key_ids = {'paid-first': 'key'}
+        run.receipt['apple_disposable'] = {}
+        run.checked_release = Mock(return_value={'id': 123})
+        run.app_route = '/app'
+        run.read_authority = Mock()
+        run.verify_packaged_yaml = Mock(return_value=b'policy')
+        run.write_yaml = Mock()
+        run.authority_sign = Mock()
+        run.apple_release_root = b'pin'
+        run.authority, run.target = Mock(), {}
+        run.selected = {'min_delegations_version': 1}
+        run.patch_key = [{'key_id': 'publisher'}]
+        run.api = Mock()
+        run.api.send.return_value = {'patches': [dict(patch_id=1, patch_number=1,
+                                                       artifacts=[dict(platform='macos', arch=live.ARCH)])]}
+
+        def command(step, args):
+            self.assertEqual(step, 'copy-signed-disposable-release')
+            policy = args[-1] / live.apple.PACKAGED_YAML
+            policy.parent.mkdir(parents=True)
+            policy.write_bytes(b'policy')
+
+        def cli(step, *args, **kwargs):
+            if step == 'stock-prepare-external-host-approval':
+                live.write_json(self.work / 'release-approval/final-hosts.json', {'macos': str(run.distribution)})
+            if step == 'stock-patch-paid-first':
+                live.write_json(self.work / 'publish-paid-first/publication.json', {'envelopes': {live.ARCH: {}}})
+
+        run.command = command
+        run.cli_run = Mock(side_effect=cli)
+        run.release()
+        calls = run.cli_run.call_args_list
+        self.assertIn('--stage-only', calls[0].args)
+        self.assertIn('--no-codesign', calls[0].args)
+        self.assertEqual(calls[1].args[1:], calls[2].args[1:-2])
+        self.assertIn('macos=' + str(self.work / run.apple_name), calls[2].args)
+        self.assertEqual(calls[2].args[-2], '--authority-envelope')
+        run.authority_sign.assert_called_once()
+        statement = SimpleNamespace(digest='statement', payload=dict(
+            patch_number='1', variant_id='paid-first', license_type='paid', signer_key_id='publisher',
+            artifact={'sha256': 'a' * 64}, transport={'sha256': 'b' * 64}))
+        with mock_patch.object(live.wire, 'verify_statement', return_value=statement):
+            run.publish('paid-first', 'paid-first')
+        self.assertEqual(run.apple.sign_app.call_count, 2)
+        self.assertIn('--no-codesign', calls[-1].args)
+        run.apple.verify_comparison.assert_called_once()
+        run.apple.keys.remember.assert_called_once()
+        self.assertNotIn('dalimaster', run.receipt)
+        self.assertEqual(run.installed_evidence, 'installed-macos-disposable')
 
 
 if __name__ == '__main__':

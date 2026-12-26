@@ -76,15 +76,18 @@ def bundle_tree(app):
 
 def cache_root(state):
     require(re.fullmatch(r'[A-Za-z0-9-]+', state['app_id']) is not None, 'Invalid cache app ID')
-    path = v1.container_root(state) / 'Data/Library/Application Support/shorebird/shorebird_updater' / state['app_id']
-    require(path.resolve() == path.absolute(), 'Redirected updater cache')
+    root = v1.container_root(state)
+    path = root / 'Data' / v1.EVIDENCE_RELATIVE / 'shorebird/shorebird_updater' / state['app_id']
+    v1.require_direct_path(root.parent, path)
     return path
 
 
 def cache_snapshot(state, keys=()):
     root = cache_root(state)
     result = {'files': {}, 'journals': {}, 'plaintext_keys_present': False}
-    for path in sorted(root.rglob('*')):
+    if not root.exists():
+        return result
+    for path in sorted(v1.owned_entries(root)):
         require(not path.is_symlink(), 'Redirected updater cache entry')
         if not path.is_file():
             continue
@@ -233,13 +236,15 @@ def require_fresh_fixture(work, state, *, preserve_scope=False):
 
 
 class Lifecycle:
-    def __init__(self, work, state, identity, *, timeout=60, lease_seconds=90, verify_presigned=False):
+    def __init__(self, work, state, identity, *, timeout=60, lease_seconds=90, verify_presigned=False,
+                 engine_code_sha256=None):
         require_native_host(state)
         require(type(verify_presigned) is bool, 'Invalid app signing mode')
         require(re.fullmatch(r'[a-fA-F0-9]{40}', identity or '') is not None,
                 'Pin the expected Developer ID certificate SHA-1')
         self.work, self.state, self.identity = work, state, identity
         self.verify_presigned = verify_presigned
+        self.engine_code_sha256 = engine_code_sha256
         self.app = Path(state['released_app'])
         self.evidence = work / 'lifecycle'
         self.evidence.mkdir(mode=0o700)
@@ -288,6 +293,8 @@ class Lifecycle:
             for index, command in enumerate(v1.signing_plan(self.work, self.state, self.app, self.identity)):
                 v1.checked(command, self.evidence / f'sign-{index}.log')
         inspection = v1.inspect_app(self.work, self.state, self.app, self.identity)
+        if self.engine_code_sha256 is not None:
+            v1.verify_engine(self.app, self.state, inspection, self.engine_code_sha256)
         after = bundle_tree(self.app)
         if self.verify_presigned:
             require(after == before, 'Pre-signed app changed during read-only verification')
@@ -357,7 +364,6 @@ class Lifecycle:
             require(all(owned is self.server for owned in self.owner.owned.values()),
                     'A previous owned app has not finished cleanup')
             require(bundle_tree(self.app) == self.tree, 'Signed bundle changed before launch')
-            self.write(label + '/signature.json', v1.inspect_app(self.work, self.state, self.app, self.identity))
             if offline:
                 self.require_offline()
             with (directory / 'app.log').open('wb') as log:
@@ -365,8 +371,10 @@ class Lifecycle:
                     control_only=key is not None, wrong_key=wrong, check=check)
                 if key is None:
                     environment['OPEN_SHOREBIRD_TEST_PROVIDER_NONCE'] = nonce
-                process = self.owner.spawn(fixture.app_launch_command(self.work, self.state, deletion=key == 'delete'),
-                    env=environment, stdout=log, stderr=log)
+                command = fixture.app_launch_command(
+                    self.work, self.state, deletion=key == 'delete', identity_sha1=self.identity,
+                    engine_code_sha256=self.engine_code_sha256, inspection_log=directory / 'signature.json')
+                process = self.owner.spawn(command, env=environment, stdout=log, stderr=log)
                 entry['pid'] = process.pid
                 if key is not None:
                     require(process.wait(timeout=30) == 0, 'Native key control failed')
@@ -745,6 +753,7 @@ def parser():
     result.add_argument('--work-dir', type=Path, required=True)
     result.add_argument('--target-arch', choices=('arm64','x64'),
                         help='Optional check against prepared target; plan default: arm64')
+    result.add_argument('--engine-code-sha256', help='Independent signing-normalized FlutterMacOS SHA-256')
     result.add_argument('--signing-identity', help='Explicit Developer ID certificate SHA-1')
     result.add_argument('--verify-presigned', action='store_true',
                         help='Verify the existing signed bundle using only the public certificate pin; never sign it')
@@ -763,14 +772,17 @@ def main(argv=None):
             '--execute requires a pinned Developer ID certificate SHA-1')
     require(math.isfinite(args.timeout) and 0 < args.timeout <= 300 and 30 <= args.lease_seconds <= 3600,
             'Invalid timeout or lease duration')
-    work = args.work_dir.expanduser().resolve()
+    v1.require_user()
+    work = v1.check_path(args.work_dir.expanduser()).resolve()
     state = fixture.load(work)
     if args.target_arch is not None:
         require(args.target_arch == v1.target_architecture(state)['arch'], 'Requested target differs from prepared app')
     require_native_host(state)  # Before lifecycle construction, signing or any launch.
+    v1.require_guard(state)
+    v1.require_engine_pin(args.engine_code_sha256)
     require_fresh_fixture(work, state, preserve_scope=args.verify_presigned)
     runner = Lifecycle(work, state, args.signing_identity, timeout=args.timeout, lease_seconds=args.lease_seconds,
-                       verify_presigned=args.verify_presigned)
+                       verify_presigned=args.verify_presigned, engine_code_sha256=args.engine_code_sha256)
     error = None
     try:
         runner.run_cases()

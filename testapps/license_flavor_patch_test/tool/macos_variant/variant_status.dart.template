@@ -10,7 +10,7 @@ const fixtureSchema = __DATA_SCHEMA__;
 // App-owned additive data. Every version preserves unknown keys so a free
 // downgrade and a lower-number paid variant retain later schema fields.
 Map<String, Object?> updateFixtureData() {
-  final directory = Directory('${Platform.environment['HOME']}/Library/Application Support/shorebird-macos-fixture');
+  final directory = Directory('${Platform.environment['HOME']}/Library/ShorebirdHostTest');
   directory.createSync(recursive: true);
   final file = File('${directory.path}/user-data.json');
   final data = file.existsSync()
@@ -55,7 +55,7 @@ Future<void> writeVariantStatus() async {
     throw StateError('Protocol 2 public installation/status API unavailable');
   }
   final data = updateFixtureData();
-  final directory = Directory('${Platform.environment['HOME']}/Library/Application Support/shorebird-macos-fixture');
+  final directory = Directory('${Platform.environment['HOME']}/Library/ShorebirdHostTest');
   final started = DateTime.now().millisecondsSinceEpoch / 1000;
   Future<void> report(String stage, {String? updateStatus, String? error}) async {
     final status = await updater.readSelectionStatus();

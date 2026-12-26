@@ -7,30 +7,36 @@ patch    : flutter_tools AOTSnapshotter with SHOREBIRD_AOT_LINK_BASE (two ELF
            passes + ios_linker pool-hints + assembly build)
            CLI IosPatcher.createAotLinkPatchArtifacts (link --min-link-percent,
            check, diff-base, `patch` bidiff+zstd, hash)
-device   : the updater's own inflate reconstructs the download against the
+host     : the updater's own inflate reconstructs the download against the
            release blob; byte-equal to the vmcode; header verified.
 
 usage: run_cli_e2e.py [--case NAME] [--dd N] [--work DIR]
-GEN_SNAPSHOT selects gen_snapshot (default: the linker branch's ProductARM64SB).
+Defaults use flutter/engine/src/out. Set ENGINE_OUT to another out
+directory, or pin individual inputs with environment variables:
+  HOST_SDK (host dart-sdk directory), DART (linker Dart executable),
+  FLUTTER_DART (Dart for Flutter and CLI tests), IOS_PATCHED_SDK (directory),
+  GEN_SNAPSHOT, PATCH_TOOL, IOS_LINKER_TOOL (path to ios_linker.dart),
+  APP_SRC (patch_perf_bench directory), RUSTUP_TOOLCHAIN (default 1.97.0).
+Both Dart executables default to HOST_SDK/bin/dart. PATCH_TOOL prefers
+ENGINE_OUT/../updater/release/patch, then updater/target/release/patch.
+Resolve the Flutter and CLI test dependencies first. If APP_SRC has no
+package config, the private copy runs dart pub get --offline.
 """
 import argparse
 import hashlib
 import json
 import os
 from pathlib import Path
-import shutil
 import subprocess
 import sys
+import tempfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import run_flutter_app as f  # noqa: E402
 import run_matrix as m  # noqa: E402
 
 WS = m.WS
-SB = WS / '.agents/wt/linker/dart-sdk/xcodebuild/ProductARM64SB/gen_snapshot'
-FLUTTER_DART = WS / 'flutter/bin/cache/dart-sdk/bin/dart'
-PATCH_TOOL = WS / 'updater/target/release/patch'
-TOOL = WS / 'tools/ios_linker/bin/ios_linker.dart'
+FLUTTER_DART = f.FLUTTER_DART
 
 
 def run(cmd, cwd, env_extra, log):
@@ -59,25 +65,28 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('--case', default='f2_ui_string', choices=list(f.CASES))
     ap.add_argument('--dd', type=int, help='enable DD with this caller-tree threshold')
-    ap.add_argument('--work', default=str(WS / '.agents/ios-aot-link-cli-e2e-20261104'))
+    ap.add_argument('--work', default=str(m.WORK / 'cli-e2e'))
     a = ap.parse_args()
-    work = Path(a.work) / (a.case + ('_dd' if a.dd else ''))
-    if work.exists():
-        shutil.rmtree(work)
-    work.mkdir(parents=True)
+    work = Path(a.work).expanduser().resolve() / (a.case + ('_dd' if a.dd else ''))
+    try:
+        work.mkdir(parents=True)
+    except FileExistsError:
+        work = Path(tempfile.mkdtemp(prefix=work.name + '-', dir=work.parent))
+    print(f'work: {work}', flush=True)
     log = work / 'log.txt'
-    gen = Path(os.environ.get('GEN_SNAPSHOT', SB))
-    assert gen.exists(), gen
-    assert PATCH_TOOL.exists(), PATCH_TOOL
+    for path in (m.GEN, m.PATCH_TOOL, m.DART, FLUTTER_DART, m.TOOL, m.PLATFORM,
+                 m.HOST_SDK / 'bin/dartaotruntime',
+                 m.HOST_SDK / 'bin/snapshots/frontend_server_aot.dart.snapshot'):
+        if not path.is_file():
+            raise SystemExit(f'Missing input: {path}')
     sdk = subprocess.check_output(['xcrun', '--sdk', 'iphoneos', '--show-sdk-path'], text=True).strip()
 
     # The project: patch_perf_bench with the aot-link profile in shorebird.yaml.
     project = work / 'app'
-    shutil.copytree(f.APP_SRC, project, symlinks=True)
+    f.prepare_app(project, log)
     (project / 'shorebird.yaml').write_text(
         'app_id: e2e-aot-link\naot_patch_runtime_mode: ios-aot-link\n'
         'patch_verification: strict\n')
-    m.GEN = gen
     # Kernels (release, and the patch with a source edit) as a release build makes them.
     (work / 'release').mkdir()
     (work / 'patch').mkdir()
@@ -95,8 +104,8 @@ def main():
             (project / p).write_text(t)
 
     def cfg(stage, **extra):
-        c = dict(stage=stage, work=str(work), project=str(project), gen_snapshot=str(gen),
-                 dart=str(m.DART), tool=str(TOOL), sdk_root=sdk, patch_tool=str(PATCH_TOOL),
+        c = dict(stage=stage, work=str(work), project=str(project), gen_snapshot=str(m.GEN),
+                 dart=str(m.DART), tool=str(m.TOOL), sdk_root=sdk, patch_tool=str(m.PATCH_TOOL),
                  dill=str(work / stage / 'app.dill'), **extra)
         path = work / f'{stage}.cfg.json'
         path.write_text(json.dumps(c))
@@ -106,9 +115,9 @@ def main():
     cli = WS / 'shorebird/packages/shorebird_cli'
     ft_test = 'test/general.shard/shorebird/shorebird_aot_link_host_e2e_test.dart'
     cli_test = 'test/e2e/ios_aot_link_host_e2e_test.dart'
-    # flutter_tools' test guard only allows writes under the temp dir; this run
-    # writes under .agents on purpose (never the system disk).
-    env = {'TMPDIR': str(WS / '.agents/tmp-aotlink'), 'FLUTTER_TEST_DISABLE_FS_GUARD': 'true'}
+    tmp = work / 'tmp'
+    tmp.mkdir()
+    env = {'TMPDIR': str(tmp), 'FLUTTER_TEST_DISABLE_FS_GUARD': 'true'}
     dd = {'dd_max_bytes': a.dd, 'dd_packages': ['patch_perf_bench']} if a.dd else {}
 
     print('1/4 flutter_tools release build', flush=True)
@@ -131,12 +140,16 @@ def main():
     assert sha256(vmcode) == pat['hash']
     assert pat['release_text_sha256'] == rel['release_text_sha256']
 
-    print('device: updater inflate against the release blob', flush=True)
+    print('host: updater inflate against the release blob', flush=True)
     cargo_env = {**env, 'SHOREBIRD_E2E_BASE': str(base), 'SHOREBIRD_E2E_DIFF': str(diff),
                  'SHOREBIRD_E2E_EXPECTED': str(vmcode), 'SHOREBIRD_E2E_HASH': pat['hash']}
-    cargo = ['cargo', '+1.97.0', 'test', '--offline', '-p', 'updater', '--lib',
+    rust = os.environ.get('RUSTUP_TOOLCHAIN', '1.97.0')
+    cargo = ['cargo', f'+{rust}', 'test', '--offline', '-p', 'updater', '--lib',
              'linked_aot_host_e2e', '--', '--ignored', '--nocapture']
     run(cargo, WS / 'updater', cargo_env, log)
+
+    if 'byte-equal, header verified' not in log.read_text(errors='replace'):
+        raise SystemExit('Updater test did not confirm reconstruction')
 
     # Negative control: a different release blob must not reconstruct the patch.
     tampered = work / 'App.diffbase.tampered'
@@ -148,11 +161,15 @@ def main():
                        stderr=subprocess.STDOUT, text=True)
     with open(log, 'a') as out:
         out.write(f'# negative control exit={r.returncode}\n{r.stdout[-2000:]}\n')
-    assert r.returncode != 0, 'a tampered release blob reconstructed the patch'
+    if not r.returncode or 'linked_aot_host_e2e' not in r.stdout or '1 failed' not in r.stdout:
+        raise SystemExit(f'Expected updater test to reject tampered base. See {log}')
     print(f'  negative control: tampered base rejected (exit {r.returncode})')
 
     summary = {
-        'case': a.case, 'dd': a.dd, 'gen_snapshot': str(gen),
+        'case': a.case, 'dd': a.dd, 'gen_snapshot': str(m.GEN),
+        'host_sdk': str(m.HOST_SDK), 'dart': str(m.DART), 'flutter_dart': str(FLUTTER_DART),
+        'ios_patched_sdk': str(m.IOS_PATCHED_SDK), 'tool': str(m.TOOL),
+        'patch_tool': str(m.PATCH_TOOL), 'app_src': str(f.APP_SRC), 'rust_toolchain': rust,
         'release_supplement_zip_bytes': rel['zip_bytes'],
         'release_supplement_files': rel['files'],
         'link_percent': pat['link_percent'],

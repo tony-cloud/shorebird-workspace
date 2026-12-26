@@ -9,13 +9,16 @@ SCHEMA_DIR = Path(__file__).resolve().parents[1] / 'docs' / 'schemas'
 SCHEMA_ID = 'https://github.com/tony-cloud/shorebird-workspace/docs/schemas/'
 PLATFORMS = ('android', 'ios', 'linux', 'macos', 'windows')
 ARCHES = ('aarch64', 'arm', 'x86', 'x86_64')
-RUNTIMES = ('native-aot', 'interpreter-body', 'interpreter-structural', 'interpreter-full')
+IOS_AOT_LINK = 'ios-aot-link'
+RUNTIMES = ('native-aot', 'interpreter-body', 'interpreter-structural', 'interpreter-full', IOS_AOT_LINK)
 PROFILES = ('hardened', 'hardened-diversified')
 ROLES = ('root', 'build-manifest', 'artifact-catalog', 'patch-artifact', 'online-selection')
 ACTIONS = ('enroll', 'native-key', 'interpreter-key')
 NATIVE_ENCRYPTION = 'transport-aes-256-gcm'
 INTERPRETER_ENCRYPTION = 'artifact-aes-256-gcm'
 NATIVE_FORMAT = 'native-aot-image-v1'
+IOS_AOT_LINK_FORMAT = 'ios-aot-link-vmcode-v1'
+NATIVE_FORMATS = {'native-aot': NATIVE_FORMAT, IOS_AOT_LINK: IOS_AOT_LINK_FORMAT}
 INTERPRETER_FORMAT = 'open-aot-vmcode-encrypted-v1'
 MAX_INT = 9223372036854775807
 MAX_TIME = 253402300799
@@ -39,9 +42,9 @@ def ref(name):
     return {'$ref': f'#/$defs/{name}'}
 
 
-def obj(**fields):
+def obj(*, optional=None, **fields):
     return {'type': 'object', 'additionalProperties': False,
-            'required': list(fields), 'properties': fields}
+            'required': list(fields), 'properties': {**fields, **(optional or {})}}
 
 
 def arr(item, maximum, minimum=0):
@@ -137,6 +140,7 @@ REQUEST_CAS = {
 MUTATION = {**REQUEST_CAS, 'request_id': UUID4}
 SCOPE_CAS = {**MUTATION, 'expected_epoch': REVISION, 'expected_grant_sha256': HEX_NULL}
 RECEIPT = {'version': VERSION, 'generation': COUNTER, 'delegation_sha256': HASH, 'request_id': UUID4}
+ACTIVATION_OPTIONS = {'patch_groups': arr(string(64 * 1024), 10, 1)}
 CHALLENGE_CONTEXT = {
     'action': enum(*ACTIONS),
     **RELEASE_SCOPE,
@@ -177,7 +181,8 @@ DEFS = {
     'patch-artifact': obj(
         schema=const('open-shorebird.patch-artifact'), version=VERSION, release=ref('release'),
         target_id=HASH, **TARGET_SCOPE, patch_number=PATCH_NUM, variant_id=LABEL, license_type=LABEL,
-        format=enum(NATIVE_FORMAT, INTERPRETER_FORMAT), encryption=enum(NATIVE_ENCRYPTION, INTERPRETER_ENCRYPTION),
+        format=enum(NATIVE_FORMAT, INTERPRETER_FORMAT, IOS_AOT_LINK_FORMAT),
+        encryption=enum(NATIVE_ENCRYPTION, INTERPRETER_ENCRYPTION),
         artifact_key_id=nullable(string(128)), offline_expires_at=nullable(TIME),
         artifact=ref('blob'), transport=ref('blob'), issued_at=TIME, signer_key_id=SHA_ID,
     ),
@@ -219,9 +224,9 @@ DEFS = {
     'artifact-finalize-request': obj(version=VERSION, **MUTATION),
     'artifact-finalize-response': obj(**RECEIPT, artifact_id=COUNTER, statement_sha256=HASH),
     'activation-request': obj(version=VERSION, **MUTATION, platform=enum(*PLATFORMS), status=enum('active', 'inactive'),
-                              arches=arr(enum(*ARCHES), 4)),
+                              arches=arr(enum(*ARCHES), 4), optional=ACTIVATION_OPTIONS),
     'activation-response': obj(**RECEIPT, platform=enum(*PLATFORMS), status=enum('active', 'inactive'),
-                               arches=arr(enum(*ARCHES), 4)),
+                               arches=arr(enum(*ARCHES), 4), optional=ACTIVATION_OPTIONS),
     'patch-eligibility-request': obj(version=VERSION, **MUTATION, action=enum('promote', 'rollback', 'rollforward')),
     'patch-eligibility-response': obj(**RECEIPT, patch_id=COUNTER, action=enum('promote', 'rollback', 'rollforward')),
     'mapping-request': obj(version=VERSION, **MUTATION, expected_mapping_revision=REVISION,

@@ -436,10 +436,11 @@ def app_environment(work, state, *, variant=None, action=None, control_only=Fals
     return env
 
 
-def app_launch_command(work, state, *, deletion=False):
+def app_launch_command(work, state, *, deletion=False, identity_sha1=None,
+                       engine_code_sha256=None, inspection_log=None):
     require_open(work, state, deletion=deletion)
-    _, executable = v1.app_identity(work, state, Path(state['released_app']))
-    return [str(executable)]
+    return v1.app_launch_command(work, state, deletion=deletion, identity_sha1=identity_sha1,
+                                 engine_code_sha256=engine_code_sha256, inspection_log=inspection_log)
 
 
 def validate_report(state, report, *, after, variant, previous_data=None, checked=False, accepted_variant=None):
@@ -593,13 +594,13 @@ def cleanup(work, state):
     app = v1.contained(work, state['released_app']) if state.get('released_app') else None
     if app and app.exists():
         v1.app_identity(work, state, app)
-        shutil.rmtree(app)
+        v1.remove_private_tree(app)
     result = v1.remove_owned_container(v1.container_root(state))
     (work / 'secrets.json').unlink(missing_ok=True)
     for name in ('config',):
         path = v1.contained(work, work / name)
         if path.exists():
-            shutil.rmtree(path)
+            v1.remove_private_tree(path)
     state['cleanup'] = dict(result, all_variant_keys_deleted=True, cleanup_complete=result['container_removed'],
                             bootstrap_secrets_removed=True, owned_app_removed=True)
     v1.save(work, state)
@@ -632,6 +633,10 @@ def parser():
 
 def main():
     args = parser().parse_args()
+    v1.require_user()
+    for path in vars(args).values():
+        if isinstance(path, Path):
+            v1.check_path(path)
     work = args.work_dir.expanduser().resolve()
     if args.phase == 'plan' or not args.execute:
         print(json.dumps(plan(args.target_arch), indent=2))

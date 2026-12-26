@@ -76,6 +76,7 @@ class ConsumerTest(unittest.TestCase):
         self.home_patch.start(); self.addCleanup(self.home_patch.stop)
         self.args=SimpleNamespace(execute=True,workspace=WORKSPACE,source_commit=fixtures.COMMIT,
             components=self.directory/'components.json',components_sha256='1'*64,certificate_sha1=fixtures.CERTIFICATE,
+            engine_code_sha256='a'*64,
             archive=self.directory/'prepared.zip',sha256='2'*64,python=Path(sys.executable).resolve(),python_sha256='3'*64,
             image=self.directory/'image.json',image_sha256='4'*64,evidence=self.directory/'consumer')
         self.args.components.write_bytes(transport.encoded(self.fixture.pins)); self.args.components_sha256=transport.inputs.digest(self.args.components)
@@ -145,6 +146,27 @@ class ConsumerTest(unittest.TestCase):
         for forbidden in ('--sign','--cases','--compiler','--shell','--command'): self.assertNotIn(forbidden,command)
         self.assertNotIn('GITHUB_TOKEN',' '.join(command))
         self.assertEqual(command[command.index('--archive')+1],str(self.args.archive))
+        self.assertEqual(command[command.index('--engine-code-sha256')+1],self.args.engine_code_sha256)
+        for action in ('run','_worker'):
+            argv=[action,*command[4:]]
+            with mock.patch.object(consumer,'worker' if action=='_worker' else 'run',
+                    return_value={'status':'passed','runtime_acceptance':True}) as target, mock.patch('sys.stdout',io.StringIO()):
+                self.assertEqual(consumer.main(argv),0)
+                self.assertEqual(target.call_args.args[0].engine_code_sha256,self.args.engine_code_sha256)
+                index=argv.index('--engine-code-sha256')
+                with mock.patch('sys.stderr',io.StringIO()), self.assertRaises(SystemExit):
+                    consumer.main(argv[:index]+argv[index+2:])
+                target.assert_called_once()
+
+    def test_execution_rejects_root_mismatched_ids_and_invalid_engine_pin_before_admission(self):
+        for action in (consumer.run,consumer.worker):
+            for uid,euid,pin in ((0,0,'a'*64),(501,0,'a'*64),(0,501,'a'*64),(501,502,'a'*64),
+                                 (501,501,None),(501,501,'bad')):
+                with self.subTest(action=action.__name__,uid=uid,euid=euid,pin=pin), \
+                        mock.patch.object(os,'getuid',return_value=uid), mock.patch.object(os,'geteuid',return_value=euid), \
+                        mock.patch.object(transport.inputs,'pinned_json') as read, self.assertRaises(ValueError):
+                    action(SimpleNamespace(execute=True,engine_code_sha256=pin))
+                read.assert_not_called()
 
     def test_native_context_checks_image_before_git_and_scrubs_git_environment(self):
         with mock.patch.dict(os.environ,{'ImageOS':IMAGE['image_os'],'ImageVersion':'wrong'}), mock.patch.object(consumer,'source_identity') as identity:
@@ -169,31 +191,51 @@ class ConsumerTest(unittest.TestCase):
         (self.fixture.root/'secrets.json').write_bytes(transport.encoded({**self.fixture.seed,'jwt_secret':'fresh'}))
         return self.fixture.root
 
-    def modules_with_owner(self,owner):
+    def modules_with_owner(self,owner,*,reject_pin=False):
+        def guarded(work,state,*,deletion,identity_sha1,engine_code_sha256):
+            self.assertTrue(deletion)
+            self.assertEqual(identity_sha1,fixtures.CERTIFICATE)
+            self.assertEqual(engine_code_sha256,self.args.engine_code_sha256)
+            if reject_pin: raise ValueError('Engine digest mismatch')
+            return ['/usr/bin/sandbox-exec','-p','synthetic-profile',str(work/'released/Fixture.app/Contents/MacOS/Fixture')]
         original=transport.fixture_modules
         @contextmanager
         def modules(workspace):
             with original(workspace) as (fixture,lifecycle):
-                with mock.patch.object(lifecycle,'OwnedHostProcesses',return_value=owner): yield fixture,lifecycle
+                with mock.patch.object(lifecycle,'OwnedHostProcesses',return_value=owner), \
+                        mock.patch.object(fixture.v1,'require_guard'), mock.patch.object(fixture,'app_launch_command',side_effect=guarded):
+                    yield fixture,lifecycle
         return modules
 
     def receipt_callback(self,process,kwargs,result='absent'):
         env=kwargs['env']; account=env['OPEN_SHOREBIRD_TEST_KEY_ID']
         receipt={'schema':'macos-variant-key-control-v2','session':self.state['session'],'bundle_id':self.state['bundle_id'],
             'service':self.state['key_service'],'account':account,'action':'delete','result':result,'pid':process.pid,'time':time.time()}
-        path=self.home/'Library/Containers'/self.state['bundle_id']/'Data/Library/Application Support/shorebird-macos-fixture'/('key-control-'+account+'.json')
+        path=self.home/'Library/Containers'/self.state['bundle_id']/'Data/Library/ShorebirdHostTest'/('key-control-'+account+'.json')
         transport.write(path,transport.encoded(receipt))
+
+    def run_smoke(self,work,evidence):
+        return consumer.smoke(WORKSPACE,work,self.state,evidence,IMAGE,
+            identity_sha1=self.args.certificate_sha1,engine_code_sha256=self.args.engine_code_sha256)
+
+    def test_smoke_engine_pin_failure_never_falls_back_to_direct_launch(self):
+        work=self.copy_work(); evidence=self.directory/'smoke'; evidence.mkdir()
+        owner=FakeOwner()
+        with mock.patch.object(transport,'fixture_modules',self.modules_with_owner(owner,reject_pin=True)), \
+                consumer.clean_process_environment(IMAGE), self.assertRaisesRegex(ValueError,'Engine digest mismatch'):
+            self.run_smoke(work,evidence)
+        self.assertTrue(owner.closed); self.assertEqual(owner.spawned,[])
 
     def test_native_control_smoke_validates_both_absent_receipts_and_marker(self):
         work=self.copy_work(); evidence=self.directory/'smoke'; evidence.mkdir()
         owner=FakeOwner(self.receipt_callback)
         with mock.patch.object(transport,'fixture_modules',self.modules_with_owner(owner)),consumer.clean_process_environment(IMAGE):
-            report=consumer.smoke(WORKSPACE,work,self.state,evidence,IMAGE)
+            report=self.run_smoke(work,evidence)
         self.assertEqual(report['status'],'capability_smoke_passed'); self.assertFalse(report['runtime_acceptance'])
         self.assertEqual([r['variant'] for r in report['receipts']],['pro','enterprise']); self.assertTrue(owner.closed)
         self.assertEqual(len(owner.spawned),2)
         for command,kwargs,_ in owner.spawned:
-            self.assertEqual(command,[str(work/'released/Fixture.app/Contents/MacOS/Fixture')])
+            self.assertEqual(command,['/usr/bin/sandbox-exec','-p','synthetic-profile',str(work/'released/Fixture.app/Contents/MacOS/Fixture')])
             self.assertNotIn('OPEN_SHOREBIRD_TEST_KEY_HEX',kwargs['env']); self.assertNotIn('GITHUB_TOKEN',kwargs['env'])
         self.assertFalse(list((self.home/'Library/Containers').rglob('capability-*')))
 
@@ -211,7 +253,7 @@ class ConsumerTest(unittest.TestCase):
                     path.write_bytes(transport.encoded(value))
             owner=FakeOwner(callback)
             with self.subTest(failure=failure),mock.patch.object(transport,'fixture_modules',self.modules_with_owner(owner)),consumer.clean_process_environment(IMAGE),self.assertRaises(ValueError):
-                consumer.smoke(WORKSPACE,work,self.state,evidence,IMAGE)
+                self.run_smoke(work,evidence)
             self.assertTrue(owner.closed); self.assertEqual(len(owner.spawned),1)
 
     def test_smoke_marker_permission_failure_is_not_success(self):
@@ -221,7 +263,7 @@ class ConsumerTest(unittest.TestCase):
             if path.name.startswith('capability-'): raise PermissionError(13,'secret-path')
             return original(path,data,*args)
         with mock.patch.object(transport,'fixture_modules',self.modules_with_owner(owner)),mock.patch.object(transport,'write',side_effect=denied),consumer.clean_process_environment(IMAGE),self.assertRaises(PermissionError):
-            consumer.smoke(WORKSPACE,work,self.state,evidence,IMAGE)
+            self.run_smoke(work,evidence)
         self.assertTrue(owner.closed)
 
     def test_receipt_allowlist_rejects_secret_extra_and_bad_identity(self):
@@ -339,7 +381,8 @@ class ConsumerTest(unittest.TestCase):
     def worker_mocks(self,mode='passed'):
         work=self.copy_work(); test=self; instances=[]; original_modules=transport.fixture_modules
         class Runner:
-            def __init__(self,root,state,identity,*,verify_presigned):
+            def __init__(self,root,state,identity,*,verify_presigned,engine_code_sha256):
+                test.assertEqual(engine_code_sha256,test.args.engine_code_sha256)
                 test.assertTrue(verify_presigned); test.assertEqual(identity,fixtures.CERTIFICATE)
                 self.state=state; self.launches=[]; self.cleaned=False; self.root=root; self.work=root
                 self.result={'runtime_acceptance':False,'signing_mode':'verify_presigned','bundle_verified':True}
@@ -353,7 +396,8 @@ class ConsumerTest(unittest.TestCase):
                 for number in range(3):
                     for leaf in ('verify.log','details.log','entitlements.log','certificate.log','certificate-0','arch.log','dependencies.log'):
                         transport.write(directory/(str(number)+'-'+leaf),b'synthetic tool output')
-                return {'evidence_directory':str(directory),'signatures':[{}, {}, {}]}
+                return {'evidence_directory':str(directory),'signatures':[{}, {}, {}],
+                    'engine_code_sha256':'0'*64 if mode=='wrong_engine' and index==62 else test.args.engine_code_sha256}
             def launch(self,label,*,entry):
                 delta=time.time()-entry['started']
                 def freshen(value):
@@ -413,7 +457,7 @@ class ConsumerTest(unittest.TestCase):
                     for index in (60,61):
                         entry=test.entry(index,fixture); self.launch(entry['label'],entry=entry)
                 self.result['cleanup']={key:True for key in ('all_variant_keys_deleted','bootstrap_secrets_removed','owned_app_removed',
-                    'container_payload_removed','container_removed','cleanup_complete')}
+                    'container_payload_removed','isolated_storage_removed','container_removed','cleanup_complete')}
                 if mode=='cleanup_failed': self.result['cleanup']['container_removed']=False
                 transport.write(self.root/'lifecycle/result.json',transport.encoded({**self.result,'launches':self.launches}))
                 for index,entry in enumerate(self.launches,1):
@@ -458,7 +502,7 @@ class ConsumerTest(unittest.TestCase):
         self.assertEqual(len(instances),1); self.assertTrue(instances[0].cleaned)
         self.assertTrue(report['runtime_acceptance']); self.assertEqual(len(report['cases']),62)
         self.assertTrue(report['outer_root_removed']); self.assertFalse(self.fixture.root.exists())
-        consumer.validate_public(report,fixtures.COMMIT,self.args.python_sha256)
+        consumer.validate_public(report,fixtures.COMMIT,self.args.python_sha256,self.args.engine_code_sha256)
         raw=(self.args.evidence/'public/public.json').read_text()
         for private in ('raw-installation-do-not-export','raw private identity','private payload','private_extra','private_journal',
             self.fixture.seed['signing_master_key'],self.fixture.seed['variant_keys']['pro']): self.assertTrue(private not in raw,'Private payload escaped public projection')
@@ -466,9 +510,26 @@ class ConsumerTest(unittest.TestCase):
         for change in (lambda r:r['cases'].pop(),lambda r:r['cases'].append(r['cases'][0]),
             lambda r:r['cases'][0].update(role='extra'),lambda r:r['cases'][0].update(status='failed'),
             lambda r:r.update(signing_mode='sign_locally'),lambda r:r['capability_smoke'].update(status='unproven'),
+            lambda r:r.update(engine_code_sha256='f'*64),lambda r:r['cleanup'].update(isolated_storage_removed=False),
             lambda r:r['cleanup'].update(container_removed=False)):
             invalid=copy.deepcopy(report); change(invalid)
-            with self.subTest(change=change),self.assertRaises(ValueError): consumer.validate_public(invalid,fixtures.COMMIT,self.args.python_sha256)
+            with self.subTest(change=change),self.assertRaises(ValueError): consumer.validate_public(invalid,fixtures.COMMIT,self.args.python_sha256,self.args.engine_code_sha256)
+
+    def test_worker_rejects_unverified_engine_evidence_even_after_complete_cases(self):
+        report,instances=self.invoke_worker('wrong_engine')
+        self.assertTrue(instances[0].cleaned); self.assertFalse(report['runtime_acceptance'])
+
+    def test_retained_os_container_requires_complete_isolated_cleanup(self):
+        flags=dict(all_variant_keys_deleted=True,bootstrap_secrets_removed=True,owned_app_removed=True,
+            container_payload_removed=True,isolated_storage_removed=True,container_removed=False,cleanup_complete=False,
+            retained_container='/private/owned/container')
+        projected=consumer.cleanup_public(flags)
+        consumer.validate_cleanup(projected)
+        self.assertIs(projected['retained_container'],True)
+        self.assertNotIn('/private/',str(projected))
+        for name in ('isolated_storage_removed','retained_container','all_variant_keys_deleted','container_payload_removed'):
+            with self.subTest(name=name), self.assertRaises(ValueError):
+                consumer.validate_cleanup(consumer.cleanup_public({**flags,name:False}))
 
     def test_worker_runtime_failure_still_calls_canonical_cleanup_and_exports_no_raw_error(self):
         report,instances=self.invoke_worker('run_failed')

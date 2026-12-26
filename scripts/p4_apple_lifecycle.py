@@ -265,11 +265,11 @@ def remove_fixture_crashlytics_upload(source):
     return replace_once(replace_once(source, ref[0], ''), phase[0], '')
 
 
-def profile_claims(profile, signer_sha1, now):
+def profile_claims(profile, signer_sha1, now, *, bundle_id=BUNDLE_ID):
     raw = profile.get('Entitlements', {})
     identifier = raw.get('com.apple.application-identifier')
     require(isinstance(identifier, str) and
-            re.fullmatch(r'[A-Z0-9]{10}\.' + re.escape(BUNDLE_ID), identifier) and
+            re.fullmatch(r'[A-Z0-9]{10}\.' + re.escape(bundle_id), identifier) and
             profile.get('Platform') == ['OSX'] and profile.get('ProvisionsAllDevices') is True and
             not profile.get('ProvisionedDevices') and TEAM in profile.get('TeamIdentifier', ()) and
             not any(raw.get(name) for name in FORBIDDEN_ENTITLEMENTS) and
@@ -510,6 +510,9 @@ LAUNCH_FAILURES = {
 
 
 class DaliMaster:
+    observation_tag = b'P4_DALIMASTER '
+    observation_name = 'DaliMaster'
+
     def __init__(self, run):
         self.run = run
         self.keys = ArtifactKeys()
@@ -893,7 +896,7 @@ class DaliMaster:
         nonce, pid = started
         last_log = b''
         empty_nonce_failure = False
-        timeout = 'DaliMaster observation timed out'
+        timeout = f'{self.observation_name} observation timed out'
 
         def diagnose(reason):
             if not getattr(self.run.args, 'build_diagnostics', False):
@@ -915,17 +918,17 @@ class DaliMaster:
             require(len(raw) <= 4 * 1024 * 1024, 'App observation log exceeds its capture limit')
             last_log = raw
             for row in reversed(raw.splitlines()):
-                if b'P4_DALIMASTER {' not in row:
+                if self.observation_tag + b'{' not in row:
                     continue
-                event = json.loads(row.split(b'P4_DALIMASTER ', 1)[1])
+                event = json.loads(row.split(self.observation_tag, 1)[1])
                 if event.get('nonce') == '' and event.get('failed') is True:
                     empty_nonce_failure = True
                 if event.get('nonce') == nonce:
-                    require('failed' not in event, 'DaliMaster observation or native FFI probe failed')
+                    require('failed' not in event, f'{self.observation_name} observation or native FFI probe failed')
                     return event, raw.decode('utf-8', 'replace')
             if not self.owns_process(pid):
                 diagnose('early-exit')
-                raise AppleError('Signed DaliMaster process exited before its observation')
+                raise AppleError(f'Signed {self.observation_name} process exited before its observation')
             return None
 
         try:
@@ -936,7 +939,7 @@ class DaliMaster:
             raise
         if not self.owns_process(pid):
             diagnose('early-exit')
-            raise AppleError('Signed DaliMaster exited after emitting its observation')
+            raise AppleError(f'Signed {self.observation_name} exited after emitting its observation')
         inode = self.owner()
         require(inode is not None and self.container_inode in (None, inode),
                 'Signed fixture did not establish ownership of its isolated container')
@@ -956,7 +959,7 @@ class DaliMaster:
 
         def refused():
             raw = self.read_launch_log()
-            require(len(raw) <= 4 * 1024 * 1024 and b'P4_DALIMASTER {' not in raw,
+            require(len(raw) <= 4 * 1024 * 1024 and self.observation_tag + b'{' not in raw,
                     'Refused full interpreter unexpectedly reached the app entry point')
             outcome = parse_integrity(raw.decode('utf-8', 'replace'))
             return outcome if outcome['outcome'] != 'unknown' else None

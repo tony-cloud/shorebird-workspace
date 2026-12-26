@@ -9,6 +9,7 @@ HOSTS = tuple(f'{os}-{arch}' for os in ('darwin', 'linux', 'windows') for arch i
 MAVEN_MODULES = ('flutter_embedding_release', 'armeabi_v7a_release', 'arm64_v8a_release', 'x86_64_release')
 MAVEN_EXTENSIONS = ('pom', 'jar')
 ENGINE_PREFIX = 'flutter_infra_release/flutter/$engine/'
+IOS_RELEASE_ROUTE = ENGINE_PREFIX + 'ios-release/artifacts.zip'
 APPLE_INTERPRETER_ROUTE = ENGINE_PREFIX + 'darwin-arm64-release/shorebird-interpreter-full.zip'
 MATERIAL_FONTS_ROUTE = re.compile(r'flutter_infra_release/flutter/fonts/[0-9a-f]{40}/fonts\.zip')
 CATALOG_V4 = 'artifact-catalog.v4.json'

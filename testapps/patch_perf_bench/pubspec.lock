@@ -52,4 +52,4 @@ packages:
     source: hosted
     version: "2.4.4"
 sdks:
-  dart: ">=3.14.0-edge.eaefa0a0c7cb4e9043770795bf6b8cdcaf1ab612 <4.0.0"
+  dart: ">=3.14.0-0 <4.0.0"

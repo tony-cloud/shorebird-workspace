@@ -4,6 +4,24 @@ P4 remains open until both platforms pass the live release, patch and updater li
 
 Keep all new work, including caches, logs and temporary files, on external storage (e.g. `/Volumes/TonySD2TAPFS`, mode `0755`; no `.sparseimage` or disk image is required). Historical entries below preserve the `/Volumes/P4AppleProducer` and `/Volumes/P4Android` paths recorded on `TonyCL6APFS` at the time of those runs.
 
+## Host diagnostic and operator evidence on 2026-12-26
+
+Both [historical Android receipt and event pairs](validation/hardening-p4-android-live-20261224.json)
+passed rechecking. The macOS SQLite receipt for `sqlive11` records an
+interruption at `stock-interpreter-release`. There was no macOS PostgreSQL
+run. The guest remains stopped, and the four-pair P4 gate remains open.
+
+On this host, use only the opt-in [disposable interpreter fixture](../testapps/license_flavor_patch_test/tool/macos_interpreter/README.md)
+as the logged-in user. The guard blocks the app and its descendants from
+accessing `Application Support`. The older fixed-identity DaliMaster workflow
+is excluded on this host.
+
+All 77 macOS fixture tests passed, including a real Seatbelt probe with a
+child and grandchild using synthetic paths. The standalone resolver passed.
+Two hardened ARM64 translation units compiled against an older Dart tree.
+No signed app ran. Launch requires a rebuilt interpreter framework matching
+the merged sources, a signed fixture and a pinned Developer ID identity.
+
 ## macOS signing and startup
 
 ### 2026-12-21 producer, guest install, and P5/P6 milestone
@@ -153,7 +171,7 @@ All 29 files matched on readback from the clone under `/opt/p4/work/r2/{store,pr
 
 The first offline precache rejected the parent directory `flutter/bin/cache/shorebird` because it was missing from the inventory. The installer repair at workspace revision `6cd484a` succeeded with the corrected inventory. The layout file has mode `0644` and the private state directory has mode `0700`. All four offline checks passed for precache, the ARM64 engine, `gen_snapshot_arm64` and the patch resolver. See `/Library/P4R2/repair.log` and `/Library/P4R2/check2.log` in the guest.
 
-Follow the [host signing procedure](HARDENING_P4_EXTERNAL_SIGNING.md) and [DaliMaster runtime guide](HARDENING_P4_DALIMASTER_SIGNING.md) for the macOS ARM64 interpreter runs. Include Keychain enrollment and reopen.
+The earlier guest workflow specifies the [host signing procedure](HARDENING_P4_EXTERNAL_SIGNING.md) and [DaliMaster runtime guide](HARDENING_P4_DALIMASTER_SIGNING.md) for macOS ARM64 interpreter runs, including Keychain enrollment and reopen.
 
 ## Earlier Android producer
 

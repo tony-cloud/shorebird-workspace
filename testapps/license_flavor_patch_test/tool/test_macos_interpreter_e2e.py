@@ -20,6 +20,9 @@ class PreparedFixtureTest(unittest.TestCase):
         self.temporary = tempfile.TemporaryDirectory(prefix='macos-interpreter-preparation-')
         self.addCleanup(self.temporary.cleanup)
         self.work = Path(self.temporary.name) / 'session'
+        home = mock.patch.object(runner.Path, 'home', return_value=self.work.resolve() / 'host-home')
+        home.start()
+        self.addCleanup(home.stop)
         self.args = types.SimpleNamespace(
             cli=Path('/private/caller/shorebird'), flutter_root=Path('/private/caller/flutter'),
             engine_src=Path('/private/caller/engine'), engine_name='macos_release_arm64',
@@ -36,6 +39,12 @@ class PreparedFixtureTest(unittest.TestCase):
                         window.index('FlutterViewController()'))
         helper = (app / 'macos/Runner/PatchTestKeys.swift').read_text()
         self.assertIn(self.state['key_service'], helper)
+        self.assertIn('Library/ShorebirdHostTest', helper)
+        self.assertIn('getuid() != 0 && geteuid() == getuid()', helper)
+        self.assertNotIn('Application Support', helper)
+        self.assertIn('macos/Runner/Info.plist', self.state['native_source_hashes'])
+        info = plistlib.loads((app / 'macos/Runner/Info.plist').read_bytes())
+        self.assertEqual(info['ShorebirdMacOSStorageMode'], 'isolated-user-v1')
         self.assertIn(self.state['key_id'], helper)
         self.assertNotIn('aes_key_hex', helper)
         self.assertIn('guard keyID == account else { return nil }', helper)
@@ -78,7 +87,9 @@ class PreparedFixtureTest(unittest.TestCase):
         self.assertEqual((self.work / 'app/lib/unchanged_caller.dart').read_bytes(), caller)
         self.assertFalse((self.work / 'app/lib/removed_library.dart').exists())
         status = (self.work / 'app/lib/ffi_status.dart').read_text()
-        self.assertIn('shorebird-macos-fixture/ffi-status.json', status)
+        self.assertIn('Library/ShorebirdHostTest/ffi-status.json', status)
+        self.assertNotIn('Application Support', status)
+        self.assertNotIn('Directory.systemTemp', status)
         self.assertIn("'schema': 'full-replacement-ffi-v1'", status)
         with self.assertRaises(ValueError):
             runner.prepare(self.args, self.work)
@@ -178,7 +189,8 @@ class PreparedFixtureTest(unittest.TestCase):
         app = self.work / 'released/Test.app'
         (app / 'Contents/MacOS').mkdir(parents=True)
         (app / 'Contents/Info.plist').write_bytes(plistlib.dumps({
-            'CFBundleIdentifier': self.state['bundle_id'], 'CFBundleExecutable': 'Runner'}))
+            'CFBundleIdentifier': self.state['bundle_id'], 'CFBundleExecutable': 'Runner',
+            runner.STORAGE_KEY: runner.STORAGE_MODE}))
         # Only code-inventory/command planning: these bytes are not executable
         # and are never submitted to a signing tool or counted as runtime proof.
         (app / 'Contents/MacOS/Runner').write_bytes(b'\xcf\xfa\xed\xfe' + bytes(16))
@@ -288,69 +300,45 @@ class PreparedFixtureTest(unittest.TestCase):
                     copied.write_bytes(canonical.read_bytes())
                     runner.cleanup(work, state, copied)
                     self.assertTrue(state['cleanup']['key_receipt_verified'])
-                    self.assertTrue(state['cleanup']['cleanup_complete'])
-                    self.assertFalse(runner.container_root(state).exists())
+                    self.assertFalse(state['cleanup']['cleanup_complete'])
+                    self.assertTrue(state['cleanup']['isolated_storage_removed'])
+                    self.assertFalse(canonical.parent.exists())
+                    self.assertTrue(runner.container_root(state).exists())
                     self.assertFalse((work / 'secrets.json').exists())
                     saved = Path(state['cleanup']['key_deletion_evidence'])
                     self.assertEqual(saved.read_bytes(), copied.read_bytes())
                     self.assertEqual(saved.stat().st_mode & 0o777, 0o600)
 
-    def test_only_os_metadata_shell_is_recorded_as_incomplete_after_payload_cleanup(self):
-        home = self.work.resolve() / 'host-home'
-        with mock.patch.object(runner.Path, 'home', return_value=home), \
-                mock.patch.object(runner, 'port_open', return_value=False):
-            app = self.work / 'released/Test.app'
-            (app / 'Contents/MacOS').mkdir(parents=True)
-            (app / 'Contents/Info.plist').write_bytes(plistlib.dumps({
-                'CFBundleIdentifier': self.state['bundle_id'], 'CFBundleExecutable': 'Runner'}))
-            (app / 'Contents/MacOS/Runner').write_bytes(b'fixture; never launched')
-            self.state['released_app'] = str(app)
-            runner.save(self.work, self.state)
-            runner.begin_cleanup(self.work, self.state)
-            canonical = runner.container_file(self.state, 'key-control.json')
-            canonical.parent.mkdir(parents=True)
-            runner.shared.write_json(canonical, self.key_receipt())
-            native_bytes = canonical.read_bytes()
-            root = runner.container_root(self.state)
-            metadata = root / '.com.apple.containermanagerd.metadata.plist'
-            metadata.write_bytes(b'OS managed fixture metadata')
-            config = self.work / 'config'
-            config.mkdir()
-            (config / 'credentials').write_text('disposable')
-            stale_state = copy.deepcopy(self.state)
-            original_unlink = runner.Path.unlink
-            failure_errno = errno.EPERM
-
-            def protected_metadata(path, *args, **kwargs):
-                if path == metadata:
-                    self.assertFalse(app.exists())
-                    self.assertFalse((root / 'Data').exists())
-                    self.assertEqual((self.work / 'cleanup-evidence/native-key-deletion.json').read_bytes(), native_bytes)
-                    raise PermissionError(failure_errno, 'OS-managed metadata protected', str(path))
-                return original_unlink(path, *args, **kwargs)
-
-            # Both permitted errno values are narrowly accepted, including a
-            # retry after the canonical Data receipt has already been removed.
-            for failure_errno in (errno.EPERM, errno.EACCES):
-                with mock.patch.object(runner.Path, 'unlink', new=protected_metadata):
-                    runner.cleanup(self.work, self.state, canonical)
-                result = self.state['cleanup']
-                self.assertFalse(result['cleanup_complete'])
-                self.assertFalse(result['container_removed'])
-                self.assertFalse(result['owned_app_and_container_removed'])
-                self.assertTrue(result['owned_app_removed'])
-                self.assertTrue(result['container_payload_removed'])
-                self.assertEqual(result['os_metadata_shell_remaining'], str(root))
-                self.assertEqual(list(root.iterdir()), [metadata])
-                self.assertFalse((self.work / 'secrets.json').exists())
-                self.assertFalse(config.exists())
+    def test_cleanup_never_enumerates_container_or_removes_siblings(self):
+        runner.begin_cleanup(self.work, self.state)
+        canonical = runner.container_file(self.state, 'key-control.json')
+        canonical.parent.mkdir(parents=True)
+        runner.shared.write_json(canonical, self.key_receipt())
+        root = runner.container_root(self.state)
+        metadata = root / '.com.apple.containermanagerd.metadata.plist'
+        metadata.write_bytes(b'OS managed fixture metadata')
+        sibling = canonical.parent.parent / 'other-data'
+        sibling.mkdir()
+        foreign = sibling / 'sentinel'
+        foreign.write_bytes(b'preserve')
+        (canonical.parent / 'redirect').symlink_to(sibling, target_is_directory=True)
+        stale_state = copy.deepcopy(self.state)
+        with mock.patch.object(runner, 'port_open', return_value=False), \
+                mock.patch.object(runner.Path, 'iterdir', side_effect=AssertionError('no sibling enumeration')):
+            for _ in range(2):
+                runner.cleanup(self.work, self.state, canonical)
+                self.assertFalse(self.state['cleanup']['cleanup_complete'])
+                self.assertTrue(self.state['cleanup']['isolated_storage_removed'])
+                self.assertEqual(self.state['cleanup']['retained_container'], str(root))
+                self.assertFalse(canonical.parent.exists())
+                self.assertEqual(metadata.read_bytes(), b'OS managed fixture metadata')
+                self.assertEqual(foreign.read_bytes(), b'preserve')
             with self.assertRaisesRegex(ValueError, 'cannot launch'):
                 runner.app_environment(self.work, stale_state, action='provision')
             with self.assertRaisesRegex(ValueError, 'cannot launch'):
                 runner.app_launch_command(self.work, stale_state)
             with self.assertRaisesRegex(ValueError, 'cannot launch'):
                 runner.begin_cleanup(self.work, stale_state)
-            # Even a cleanup checkpoint cannot override a later native control.
             canonical.parent.mkdir(parents=True)
             runner.shared.write_json(canonical, self.key_receipt('provision', 'stored'))
             with self.assertRaisesRegex(ValueError, 'Latest native key control changed'):
@@ -368,7 +356,7 @@ class PreparedFixtureTest(unittest.TestCase):
             original_rmtree = runner.shutil.rmtree
 
             def protected_data(path, *args, **kwargs):
-                if Path(path) == root / 'Data':
+                if Path(path) == canonical.parent:
                     raise PermissionError(errno.EACCES, 'Payload removal refused', str(path))
                 return original_rmtree(path, *args, **kwargs)
 
@@ -382,35 +370,20 @@ class PreparedFixtureTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'cannot launch'):
                 runner.app_environment(self.work, self.state, action='overwrite')
 
-    def test_metadata_exception_rejects_wrong_errno_or_other_remaining_content(self):
-        home = self.work.resolve() / 'host-home'
-        with mock.patch.object(runner.Path, 'home', return_value=home):
-            root = runner.container_root(self.state)
-            root.mkdir(parents=True)
-            metadata = root / '.com.apple.containermanagerd.metadata.plist'
-            metadata.write_bytes(b'OS metadata')
-            original_unlink = runner.Path.unlink
-
-            def wrong_errno(path, *args, **kwargs):
-                if path == metadata:
-                    raise PermissionError(errno.EIO, 'Unexpected error', str(path))
-                return original_unlink(path, *args, **kwargs)
-
-            with mock.patch.object(runner.Path, 'unlink', new=wrong_errno):
-                with self.assertRaises(PermissionError):
-                    runner.remove_owned_container(root)
-
-            def another_entry(path, *args, **kwargs):
-                if path == metadata:
-                    (root / 'unexpected').write_text('still owned payload')
-                    raise PermissionError(errno.EPERM, 'Protected metadata', str(path))
-                return original_unlink(path, *args, **kwargs)
-
-            with mock.patch.object(runner.Path, 'unlink', new=another_entry):
-                with self.assertRaises(PermissionError):
-                    runner.remove_owned_container(root)
-
-
+    def test_redirected_payload_and_foreign_bundle_cleanup_are_refused(self):
+        canonical = runner.container_file(self.state, 'key-control.json')
+        canonical.parent.parent.mkdir(parents=True)
+        foreign = self.work / 'foreign'
+        foreign.mkdir()
+        canonical.parent.symlink_to(foreign, target_is_directory=True)
+        root = runner.container_root(self.state)
+        with self.assertRaisesRegex(ValueError, 'redirected'):
+            runner.remove_owned_container(root)
+        with self.assertRaisesRegex(ValueError, 'redirected'):
+            runner.container_file(self.state, 'key-control.json')
+        with self.assertRaisesRegex(ValueError, 'foreign'):
+            runner.remove_owned_container(root.parent / 'org.unrelated.bundle')
+        self.assertTrue(foreign.exists())
 
 
 class SigningAndMetadataTest(unittest.TestCase):

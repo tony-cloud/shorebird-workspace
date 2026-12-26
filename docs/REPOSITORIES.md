@@ -1,7 +1,7 @@
 # Repository Inventory
 
-The current CLI fork includes Shorebird CLI 1.6.159 from
-[upstream main](https://github.com/shorebirdtech/shorebird/commit/9cbfa1ae9c5ba84e71bee26a82d2c6215d23f7af).
+The current CLI fork includes Shorebird CLI 1.6.162 from
+[upstream main](https://github.com/shorebirdtech/shorebird/commit/9789b0516a0c3600871765fac7d03266439822d9).
 CI checks that this commit is an ancestor of the pinned CLI fork. The CLI
 pins Flutter with macOS SDK selection for Android host tools. The
 [P4 handoff](HARDENING_P4_EXTERNAL_PROGRESS.md) records the earlier revisions
@@ -11,8 +11,11 @@ Producers use the [official Flutter 3.47.8 engine](HARDENING_P4_APPLE_MANAGED.md
 `cf636b1dfb818dd6a3ff16e390e93b1a036969c8` for unchanged artifacts.
 
 The [self-hosted server](../shorebird-server/docs/UPSTREAM_COMPATIBILITY.md)
-has no billing provider or store feed. Percentage rollouts and platform
-linking require protocol 1. Protocol 3 retains signed update authority.
+has no billing provider or store feed. Percentage rollouts, platform
+linking and group delivery actions require protocol 1. Protocol 3 commits
+optional release group membership (`patch_groups`) together with signed
+update activation. The activation receipt lists the submitted group names.
+
 The [server self-updater](../shorebird-server/docs/SELF_UPDATE.md) uses
 a dedicated public key pinned into the executable. Tests with disposable
 development keys verified tamper rejection, administrator-authorized rollback
@@ -20,14 +23,14 @@ and watchdog rollback. Production signing and release are separate steps.
 
 ## Active Top-Level Repositories
 
-| Path | Remote URL | Branch | Pinned commit |
+| Path | Remote URL | Branch in `.gitmodules` | Pinned commit |
 | --- | --- | --- | --- |
-| `dart-sdk` | `https://github.com/tony-cloud/dart-sdk.git` | `tonycloud/dev` | `1599596cb5ab57885c69b8c07fe5e28272767d5d` |
+| `dart-sdk` | `https://github.com/tony-cloud/dart-sdk.git` | `tonycloud/dev` | `9781b10464a9c7944bc652ea7ddb2dd1f269565e` |
 | `depot_tools` | `https://chromium.googlesource.com/chromium/tools/depot_tools.git` | `main` | `e154c8eda5e63cbe85a765ae9d06e2b7af05139e` |
-| `flutter` | `https://github.com/tony-cloud/flutter.git` | `tonycloud/dev` | `98887d3e76f82311e4da85cdb3a9e6d6f910a0a8` |
-| `shorebird` | `https://github.com/tony-cloud/shorebird.git` | `main` | `b2e0166874dbc4ce7e2749de0fcfa67f7f075e75` |
-| `shorebird-server` | `https://github.com/tony-cloud/shorebird-server.git` | `main` | `239adac3b15fad6b1f8256fae8156f1d39475b67` |
-| `updater` | `https://github.com/tony-cloud/shorebird-updater.git` | `main` | `2d91f734f4019cdb8998466f1ae1aa92faa25508` |
+| `flutter` | `https://github.com/tony-cloud/flutter.git` | `tonycloud/dev` | `288fac2f27b5101c7ac3e25e83c27b55cce72572` |
+| `shorebird` | `https://github.com/tony-cloud/shorebird.git` | `main` | `225ed46e853e0977e5c899537e845d633e74354e` |
+| `shorebird-server` | `https://github.com/tony-cloud/shorebird-server.git` | `main` | `e0c89a04aa1770c963d11cc1f4502ef5153842fc` |
+| `updater` | `https://github.com/tony-cloud/shorebird-updater.git` | `main` | `5fa4bfb73f591cdacc33b01914bbd59735a0d53f` |
 
 ## Submodule Policy
 
@@ -41,6 +44,35 @@ Root-owned content should be limited to:
 - bootstrap and test scripts
 - small test fixtures that intentionally combine multiple submodules
 - meta-repository config such as `.gitignore` and `.gitmodules`
+
+## Public AOT tools
+
+[aot-tools](https://github.com/tony-cloud/aot-tools) publishes the Dart patch
+tools and iOS linker. [aot-tools.lock.json](../aot-tools.lock.json) records the
+public commit and SHA-256 digests keyed by public paths. The workspace keeps
+`packages/open_aot_patch_tools` and the single protocol fixture
+`packages/shorebird_code_push_protocol/test/fixtures/selection-v3/content/interpreter-artifact.json`
+under `shorebird/`. It keeps `tools/ios_linker` at the workspace root. Python
+scripts under `tools/ios_linker/scripts/` belong to the workspace alone.
+
+The public base is pinned to `794c35c8929da0fe3c78bb9d70f336b39e927a2b`.
+The lock's `workspace_overrides` section records exact SHA-256 digests for
+four edited files and two additions in `packages/open_aot_patch_tools`.
+The iOS linker and protocol fixture have no overrides.
+
+Run `python3 scripts/verify_aot_tools.py` from the workspace root to check the
+tracked files against the lock offline. CI runs this after submodule checkout.
+To check the lock against public Git objects too, use a local clone with origin
+`https://github.com/tony-cloud/aot-tools.git` and run
+`python3 scripts/verify_aot_tools.py --source ../aot-tools`. The verifier reads
+the pinned commit even if the clone has other changes checked out.
+
+To update the pin, sync the mirror files with the reviewed public commit and
+stage additions and deletions in their respective repositories. Run
+`python3 scripts/verify_aot_tools.py --source ../aot-tools --refresh <full-commit-id>`.
+The command writes the lock only when the workspace matches the new public
+commit with the recorded overrides applied. Review the lock diff alongside
+the linker changes and the updated Shorebird submodule pin.
 
 ## Nested Git Checkouts Observed
 
