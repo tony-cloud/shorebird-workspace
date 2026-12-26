@@ -39,9 +39,9 @@ def ref(name):
     return {'$ref': f'#/$defs/{name}'}
 
 
-def obj(**fields):
+def obj(*, optional=None, **fields):
     return {'type': 'object', 'additionalProperties': False,
-            'required': list(fields), 'properties': fields}
+            'required': list(fields), 'properties': {**fields, **(optional or {})}}
 
 
 def arr(item, maximum, minimum=0):
@@ -137,6 +137,7 @@ REQUEST_CAS = {
 MUTATION = {**REQUEST_CAS, 'request_id': UUID4}
 SCOPE_CAS = {**MUTATION, 'expected_epoch': REVISION, 'expected_grant_sha256': HEX_NULL}
 RECEIPT = {'version': VERSION, 'generation': COUNTER, 'delegation_sha256': HASH, 'request_id': UUID4}
+ACTIVATION_OPTIONS = {'patch_groups': arr(string(64 * 1024), 10, 1)}
 CHALLENGE_CONTEXT = {
     'action': enum(*ACTIONS),
     **RELEASE_SCOPE,
@@ -219,9 +220,9 @@ DEFS = {
     'artifact-finalize-request': obj(version=VERSION, **MUTATION),
     'artifact-finalize-response': obj(**RECEIPT, artifact_id=COUNTER, statement_sha256=HASH),
     'activation-request': obj(version=VERSION, **MUTATION, platform=enum(*PLATFORMS), status=enum('active', 'inactive'),
-                              arches=arr(enum(*ARCHES), 4)),
+                              arches=arr(enum(*ARCHES), 4), optional=ACTIVATION_OPTIONS),
     'activation-response': obj(**RECEIPT, platform=enum(*PLATFORMS), status=enum('active', 'inactive'),
-                               arches=arr(enum(*ARCHES), 4)),
+                               arches=arr(enum(*ARCHES), 4), optional=ACTIVATION_OPTIONS),
     'patch-eligibility-request': obj(version=VERSION, **MUTATION, action=enum('promote', 'rollback', 'rollforward')),
     'patch-eligibility-response': obj(**RECEIPT, patch_id=COUNTER, action=enum('promote', 'rollback', 'rollforward')),
     'mapping-request': obj(version=VERSION, **MUTATION, expected_mapping_revision=REVISION,

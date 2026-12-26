@@ -286,6 +286,29 @@ class Vectors(unittest.TestCase):
             for path in (*self.manifest['files'], 'manifest.json'):
                 self.assertEqual((directory / path).read_bytes(), self.bytes(path), path)
 
+    def test_optional_activation_patch_groups(self):
+        for kind in ('activation-request', 'activation-response'):
+            validator = Draft202012Validator(schema.DEFS[kind])
+            original = self.doc(f'admin/{kind}.json')
+            for extra in ({}, {'patch_groups': ['one']}, {'patch_groups': ['z', 'a'] * 5}):
+                body = original | extra
+                validator.validate(body)
+                self.assertEqual(v.body(kind, C(body)), body)
+            missing = original | {'patch_groups': ['one']}
+            del missing['request_id']
+            invalid = [missing, original | {'unknown': ['one']}]
+            invalid.extend(original | {'patch_groups': groups}
+                           for groups in ([], ['one'] * 11, None, 'one', [None], [''], ['a\tb']))
+            for body in invalid:
+                with self.subTest(kind=kind, body=body):
+                    self.assertFalse(validator.is_valid(body))
+                    with self.assertRaises(v.WireError):
+                        v.body(kind, C(body))
+        for kind in ('patch-eligibility-request', 'patch-eligibility-response'):
+            body = self.doc(f'admin/{kind}.json') | {'patch_groups': ['one']}
+            with self.assertRaises(v.WireError):
+                v.body(kind, C(body))
+
     def test_generated_schemas_are_current(self):
         documents = list(schema.schemas())
         registry = Registry().with_resources((document['$id'], Resource.from_contents(document))

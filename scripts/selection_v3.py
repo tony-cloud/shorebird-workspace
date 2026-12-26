@@ -187,10 +187,10 @@ def _shape(value, schema, path):
         require(value in schema['enum'], 'malformed', f'{path} enum')
     match schema.get('type'):
         case 'object':
-            require(isinstance(value, dict) and value.keys() == schema['properties'].keys(),
+            require(isinstance(value, dict) and set(schema['required']) <= value.keys() <= schema['properties'].keys(),
                     'malformed', f'{path} member set')
-            for key, sub in schema['properties'].items():
-                _shape(value[key], sub, f'{path}.{key}')
+            for key, item in value.items():
+                _shape(item, schema['properties'][key], f'{path}.{key}')
         case 'array':
             require(isinstance(value, list) and schema['minItems'] <= len(value) <= schema['maxItems'],
                     'malformed', f'{path} array length')
