@@ -150,9 +150,12 @@ class GuardedAppleTests(unittest.TestCase):
 
         def native_command(tool, *args, **kwargs):
             self.assertEqual(tool, 'codesign')
+            if '--sign' not in args:
+                self.assertNotIn('--keychain', args)
             output = b''
             if '--sign' in args:
                 self.assertIn(self.signer, args)
+                self.assertEqual(args[args.index('--keychain') + 1], host.home / 'Library/Keychains/login.keychain-db')
                 self.assertIn('--timestamp', args)
                 self.assertIn('runtime', args)
                 signed.append(args[-1])
@@ -217,14 +220,25 @@ class GuardedAppleTests(unittest.TestCase):
         self.run.args = SimpleNamespace(apple_profile=public, apple_identity=self.signer,
                                         apple_profile_sha256=apple.wire.H(public.read_bytes()),
                                         apple_leaf_sha256=apple.wire.H(self.cert), engine_code_sha256=host.engine_pin)
-        self.run.command = Mock(side_effect=lambda step, *a, **kw: (
-            plistlib.dumps(self.profile) if step == 'verify-disposable-developer-id-profile' else
-            f'  1) {self.signer} "Developer ID Application: Synthetic ({apple.TEAM})"\n'.encode()))
+        published_home = str(self.work / 'publisher-home')
+        self.run.env = {'HOME': published_home}
+
+        def command(step, argv, **kwargs):
+            self.assertEqual(kwargs.get('env', self.run.env)['HOME'], published_home)
+            if step == 'verify-disposable-developer-id-profile':
+                self.assertNotIn(host.login_keychain, argv)
+                return plistlib.dumps(self.profile)
+            self.assertEqual(argv, ['/usr/bin/security', 'find-identity', '-v', '-p', 'codesigning',
+                                    host.home / 'Library/Keychains/login.keychain-db'])
+            return f'  1) {self.signer} "Developer ID Application: Synthetic ({apple.TEAM})"\n'.encode()
+
+        self.run.command = Mock(side_effect=command)
         with patch.object(self.guard, 'require_guard'), patch.object(host, 'check_user'), \
                 patch('pwd.getpwuid', return_value=SimpleNamespace(pw_dir=str(host.home))), \
                 patch.object(guarded, 'datetime') as clock:
             clock.now.return_value = self.now
             host.preflight()
+            self.assertEqual(self.run.env, {'HOME': published_home})
             self.assertEqual(self.run.receipt['host']['app_group'], host.group)
             self.assertEqual(self.run.receipt['apple_disposable']['certificate_sha256'], self.run.args.apple_leaf_sha256)
             for field in ('apple_profile_sha256', 'apple_leaf_sha256'):
@@ -232,6 +246,13 @@ class GuardedAppleTests(unittest.TestCase):
                     host.preflight()
             host.cleanup()
             self.assertFalse(host.container.exists())
+
+    def test_redirected_login_keychain_is_not_used(self):
+        keychains = self.host.home / 'Library/Keychains'
+        keychains.parent.mkdir(parents=True)
+        keychains.symlink_to(self.work / 'foreign', target_is_directory=True)
+        with self.assertRaisesRegex(ValueError, 'redirected'):
+            _ = self.host.login_keychain
 
     def test_stale_container_and_redirected_controls_block_first_launch(self):
         self.assertEqual(self.host.clean_slot(), b'')

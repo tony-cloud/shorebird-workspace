@@ -209,6 +209,12 @@ class GuardedApple(apple.DaliMaster):
         require(os.getuid() == self.uid == os.stat('/dev/console').st_uid,
                 'Use the same foreground user for the disposable macOS app')
 
+    @property
+    def login_keychain(self):
+        # The publisher's private HOME has no login keychain search list.
+        # Give only the two identity-consuming commands an explicit keychain.
+        return direct(self.home / 'Library/Keychains/login.keychain-db')
+
     def preflight(self):
         import pwd
         from p4_apple_host_sign import PROFILE_MAX, read_file, valid_digest
@@ -236,7 +242,7 @@ class GuardedApple(apple.DaliMaster):
                 plistlib.loads(cms), self.signer_sha1, datetime.now(timezone.utc).replace(tzinfo=None))
             need(self.certificate == args.apple_leaf_sha256, 'Developer ID certificate pin mismatch')
             identities = self.run.command('check-disposable-developer-id-identity', [
-                '/usr/bin/security', 'find-identity', '-v', '-p', 'codesigning',
+                '/usr/bin/security', 'find-identity', '-v', '-p', 'codesigning', self.login_keychain,
             ], capture=True)
             identity = (rb'^\s*\d+\) ' + self.signer_sha1.encode() +
                         rb' "Developer ID Application: .+ \(' + TEAM.encode() + rb'\)"$')
@@ -334,8 +340,8 @@ class GuardedApple(apple.DaliMaster):
             order = [APP_FRAMEWORK] if tampered else sorted(set(layout) - {'.'})
             for name in [*order, '.']:
                 options = ['--entitlements', entitlements] if name == '.' else []
-                native.run('codesign', '--force', '--sign', self.signer_sha1, '--options', 'runtime',
-                           '--timestamp', *options, app / name)
+                native.run('codesign', '--force', '--sign', self.signer_sha1, '--keychain', self.login_keychain,
+                           '--options', 'runtime', '--timestamp', *options, app / name)
 
     def verify_signed_app(self, app):
         from p4_apple_host_sign import verify_signatures
