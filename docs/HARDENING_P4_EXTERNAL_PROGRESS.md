@@ -1,6 +1,6 @@
 # External P4 operator handoff
 
-P4 is incomplete until both platforms pass the live release, patch and updater lifecycle. P5 and P6 depend on those results. This handoff follows the [December 4 pause](HARDENING_PAUSE_20261204_EXTERNAL_P4.md).
+The macOS gate is open. P4 still needs Android and macOS results from the same server revision. P5 and P6 depend on those results. This handoff follows the [December 4 pause](HARDENING_PAUSE_20261204_EXTERNAL_P4.md).
 
 Keep all new work, including caches, logs and temporary files, on external storage.
 For guarded macOS runs, use an external APFS workspace with ownership enabled.
@@ -13,13 +13,45 @@ Historical entries below preserve the `/Volumes/P4AppleProducer` and `/Volumes/P
 
 ## macOS host evidence on 2026-12-27
 
+The [merged macOS ARM64 matrix](validation/hardening-p4-macos-live-20261227.json)
+opens `macos_gate`. Both the baseline and the merged interpreter passed
+17/17 live stages on SQLite v1.33.1 and 17/17 on PostgreSQL 15.14.
+Each of the four runs verified cleanup and 41 guarded launches. On every
+launch, both read and write probes on a synthetic external path returned
+`EPERM`.
+
+The baseline at `b59a89e` used private producer `df807c0` based on
+`41d58b6`. After Windows candidate `30c7262` merged as `8b717bc`, the
+fresh macOS build used matching private freeze `2477d0ed`, Dart `9781b104`
+and server `e0c89a0`.
+
+- Toolchain ID `sha256:08f6d3877007f7f38368ab813d59598843320b13d14f72b444b61a7df5eccd38`
+- Engine code SHA-256 `2c6d511256146ae82d992e5a9adac0996253e6b5f2c5fc8e09806826696cf9cf`
+
+The disposable signed fixture ran as the logged-in user with standard
+App Sandbox alone. It kept Shorebird state under `Library/ShorebirdHostTest`
+and did not access the user’s actual Application Support directory. macOS
+could still use paths inside the app’s private container. With sandboxing
+disabled, compatibility coverage is limited to CLI and pure storage tests.
+
+After the merge, the [Windows x64 job](https://github.com/tony-cloud/shorebird-workspace/actions/runs/52071270325)
+in the push workflow passed all 16 signed lifecycle stages and confirmed
+that seven binaries were native x64.
+
+The [historical Android pairs](validation/hardening-p4-android-live-20261224.json)
+used server `a50b202`. They cannot be combined with the macOS pairs from
+`e0c89a0`, so the four-pair `live_gate` remains closed. Provider callbacks
+were unobserved.
+
+### Earlier launch failure on 2026-12-27
+
 The user-only SQLite run `sql-live1` at `d87eedf` finalized the release
 for the signed P4 Live test app. On first launch, macOS rejected the
 combination of `sandbox-exec` and App Sandbox with
 `forbidden-sandbox-reinit` before `main`. The run stopped at 3/17 stages.
 The guard probes used synthetic processes without App Sandbox, so they
-did not cover this launch path. Neither database has a valid macOS live
-receipt. The four-pair P4 gate remains closed.
+did not cover this launch path. Neither database had a valid macOS live
+receipt at that point. The App Sandbox runs above supersede this result.
 
 After the publisher `HOME` and empty-shell checks were addressed, preflight
 passed on both SQLite and PostgreSQL 15.14 at `5e4d944`. These checks
@@ -42,8 +74,8 @@ interruption at `stock-interpreter-release`. There was no macOS PostgreSQL
 run. The guest was stopped, and the four-pair P4 gate had not passed.
 
 On this host, use only the opt-in [disposable interpreter fixture](../testapps/license_flavor_patch_test/tool/macos_interpreter/README.md)
-as the logged-in user. The guard blocks the app and its descendants from
-accessing `Application Support`. The older fixed-identity DaliMaster workflow
+as the logged-in user. The original guard blocked the app and its descendants from
+accessing `Application Support` in the synthetic probes. The older fixed-identity DaliMaster workflow
 is excluded on this host.
 
 All 77 macOS fixture tests passed, including a real Seatbelt probe with a
@@ -221,6 +253,6 @@ All 12 Rust runtime tests passed, including the cases added in `bff5e3f`. With s
 
 ## Live evidence
 
-Run the macOS ARM64 interpreter and Android ARM64 native-AOT fixtures against SQLite and PostgreSQL in separate work directories. Record redacted receipts for stock release and patch publication, cold launch, offline use, expiry, revocation, rejection and recovery under the [P4 exit conditions](HARDENING_P4_IMPLEMENTATION.md#commands-and-live-exit-conditions). Keep VM and emulator results separate from physical-device and store evidence in the [phase contract](HARDENING_IMPLEMENTATION_CONTRACT.md).
+Rerun the Android ARM64 native-AOT fixture on SQLite and PostgreSQL with the same server revision as the macOS ARM64 interpreter. Use separate work directories. Record redacted receipts for stock release and patch publication, cold launch, offline use, expiry, revocation, rejection and recovery under the [P4 exit conditions](HARDENING_P4_IMPLEMENTATION.md#commands-and-live-exit-conditions). Keep VM and emulator results separate from physical-device and store evidence in the [phase contract](HARDENING_IMPLEMENTATION_CONTRACT.md).
 
-Run `python3 scripts/p4_matrix.py` with `--pair RECEIPT EVENTS` four times in one invocation, once per platform and database combination. The validator checks receipts against installed observations. All 14 synthetic tests passed. The validator does not authenticate receipts, and the four live runs are still required.
+Run `python3 scripts/p4_matrix.py` with `--pair RECEIPT EVENTS` four times in one invocation, once per platform and database combination. The validator checks receipts against installed observations. The validator does not authenticate receipts. All four pairs must use the same server revision.
