@@ -2340,21 +2340,41 @@ class Lifecycle:
                 selection.get('patch_number') == descriptor['target']['patch_number'],
                 'Installed durable grant differs from the authenticated assignment')
 
-    def apply_paid(self, variant, from_content):
-        self.assign(variant)
-        assigned = self.current_grant
-        key_checks = self.apple.keys.checkpoint() if self.apple else None
-        event, traffic = self.launch('update', from_content)
+    def check_paid_update(self, variant, assigned, event, traffic, key_checks, *, activated=None):
         grant = self.synchronize(traffic, 'patch')
         number = self.patches[variant]['patch_number']
         require(self.current_grant == assigned and grant['descriptor']['offline_valid_until'] is None and
                 grant['descriptor']['target']['patch_number'] == str(number) and
                 event['next'] == number and 200 in traffic.statuses('redeem') and
-                200 in traffic.statuses('delivery') and event['provider']['wrapping'] and
-                event['provider']['wrapped_entries'] >= 1,
-                'Paid update lacks verified download, key redemption or observed activation')
+                event['provider']['wrapping'] and event['provider']['wrapped_entries'] >= 1,
+                'Paid update lacks the assigned grant, key redemption or next patch')
+        if self.disposable:
+            require(type(event['result']) is int and event['result'] == 1 and
+                    (event['selection'] or {}).get('next_reason') == 'ready',
+                    'Paid macOS update did not install the selected patch')
+        if 200 not in traffic.statuses('delivery'):
+            # Interpreter ciphertext can outlive its grant. Only a previously activated
+            # artifact can satisfy a regrant without a new transfer.
+            require(self.disposable and activated is not None and
+                    'delivery' not in traffic.attempts and not traffic.statuses('delivery'),
+                    'Paid update lacks a successful delivery')
+            previous, previous_hash = activated
+            require(grant['generation'] == previous['generation'] and assigned[1] != previous_hash and
+                    int(grant['descriptor']['epoch']) > int(previous['descriptor']['epoch']) and
+                    grant['statement_sha256'] == previous['statement_sha256'] and
+                    grant['descriptor']['target'] == previous['descriptor']['target'] and
+                    all(traffic.statuses(op) == [200] and traffic.attempts.count(op) == 1
+                        for op in ('authority', 'check', 'challenge', 'redeem')),
+                    'Paid regrant lacks the activated artifact or a fresh key exchange')
         self.check_apple_key_service(key_checks, expected=grant['statement_sha256'])
         self.check_installed_grant(event, assigned)
+
+    def apply_paid(self, variant, from_content, *, activated=None):
+        self.assign(variant)
+        assigned = self.current_grant
+        key_checks = self.apple.keys.checkpoint() if self.apple else None
+        event, traffic = self.launch('update', from_content)
+        self.check_paid_update(variant, assigned, event, traffic, key_checks, activated=activated)
         cold, _ = self.launch('probe', variant, ui=True)
         self.check_installed_grant(cold, assigned)
         return assigned
@@ -2422,8 +2442,14 @@ class Lifecycle:
                    former_generation=former_authority.generation, generation=self.authority.generation,
                    previous_grant_sha256=old_grant[1], cold_boot='base', provider_callbacks='unobserved')
 
-    def recover_revoked_authority(self):
+    def recover_revoked_authority(self, *, missing_variant=None):
+        assigned = self.current_grant
+        key_checks = self.apple.keys.checkpoint() if missing_variant else None
         recovered, traffic = self.launch('update', 'base')
+        if missing_variant:
+            self.check_paid_update(missing_variant, assigned, recovered, traffic, key_checks)
+            self.check_installed_grant(self.cold_offline(missing_variant), assigned)
+            return
         self.synchronize(traffic, 'patch')
         require(200 in traffic.statuses('redeem') and recovered['next'] == self.patches['paid-first']['patch_number'],
                 'Current authority and delivery did not recover the paid patch')
@@ -2542,14 +2568,14 @@ class Lifecycle:
             self.entitlement_resolution_race()
         with self.stage('higher-variant-then-authorized-lower-patch'):
             self.apply_paid('paid-second', 'base')
-            self.apply_paid('paid-first', 'paid-second')
+            activated = self.apply_paid('paid-first', 'paid-second')
         with self.stage('stock-rollback-and-rollforward', 'stock-publisher-and-' + self.installed_evidence):
             self.set_patch_eligibility('paid-first', 'rollback')
             _, traffic = self.launch('update', 'paid-first')
             self.synchronize(traffic, 'base')
             self.launch('probe', 'base', ui=True)
             self.set_patch_eligibility('paid-first', 'rollforward')
-            self.apply_paid('paid-first', 'base')
+            activated = self.apply_paid('paid-first', 'base', activated=activated)
         with self.stage('bounded-offline-grant-and-expiry'):
             expiry = int(time.time()) + self.args.offline_window
             self.assign('paid-first', until=expiry)
@@ -2566,20 +2592,37 @@ class Lifecycle:
                     'Offline BASE after deadline lacks observed expiry status')
             _, traffic = self.launch('update', 'base')
             self.synchronize(traffic, 'base')
-            self.apply_paid('paid-first', 'base')
+            self.apply_paid('paid-first', 'base', activated=activated)
         for fault in ('revocation-without-selection', 'revocation-with-forged-selection'):
             with self.stage(fault):
                 self.observe_revocation(fault)
                 self.recover_revoked_authority()
         with self.stage('higher-generation-revocation-while-delivery-unavailable'):
+            # A rotated online key still authorizes the same interpreter bytes.
+            # Select the variant pruned after paid-first booted, leaving the
+            # device on its previous grant until it sees the new authority.
+            restored_variant = 'paid-second' if self.disposable else 'paid-first'
+            if self.disposable:
+                self.assign(restored_variant)
             self.rotate()
+            key_checks = self.apple.keys.checkpoint() if self.disposable else None
             event, traffic = self.launch('update', 'paid-first', fault='missing-delivery')
             self.synchronize(traffic, 'patch')
             require(404 in traffic.statuses('delivery') and event['next'] == 0 and
                     (event['selection'] or {}).get('generation') == self.authority.generation,
                     'New generation did not reach the device while delivery was unavailable')
-            self.cold_offline('base')
-            self.recover_revoked_authority()
+            cold = self.cold_offline('base')
+            if self.disposable:
+                require(not {'challenge', 'redeem'}.intersection(traffic.attempts) and
+                        self.current_grant[0]['descriptor']['target']['patch_number'] ==
+                        str(self.patches[restored_variant]['patch_number']),
+                        'Unavailable delivery selected another patch or reached key provisioning')
+                for observed in (event, cold):
+                    self.check_installed_grant(observed, self.current_grant)
+                    require(observed['next'] == 0 and observed['selection']['next_reason'] == 'content_unavailable',
+                            'Missing delivery did not preserve the new grant without content')
+                self.check_apple_key_service(key_checks, expected=None)
+            self.recover_revoked_authority(missing_variant=restored_variant if self.disposable else None)
         signed_package = 'app' if self.apple else 'apk'
         with self.stage(f'tampered-signed-{signed_package}-admission-refusal-and-recovery'):
             tampered = self.host.tampered(self.distribution)
@@ -2594,7 +2637,9 @@ class Lifecycle:
                     integrity['code'] == 'config_digest_mismatch' and not traffic.attempts,
                     'Tampered packaged configuration did not refuse before service operations')
             self.host.install(self.distribution)
-            recovered = self.cold_offline('paid-first')
+            recovered = self.cold_offline(restored_variant)
+            if self.disposable:
+                self.check_installed_grant(recovered, self.current_grant)
             require(recovered['integrity']['outcome'] == 'passed' and bool(recovered['provider']['signing']),
                     'Restored package did not recover with app data and provider state intact')
         self.assert_storage_credentials()

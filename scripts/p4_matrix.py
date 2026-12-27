@@ -107,9 +107,11 @@ def digest(value):
 
 def check_observations(receipt, observations):
     apple = receipt['runtime'] == 'interpreter'
+    disposable = 'apple_disposable' in receipt
     numbers = {'base': 0}
     statements = {}
-    marker = generation = enrolled_provider = None
+    artifacts = {}
+    marker = generation = enrolled_provider = traffic = None
     request_types = dict.fromkeys((
         'app_id', 'release_version', 'platform', 'arch', 'runtime_profile', 'base_artifact_hash',
         'toolchain_id', 'security_profile', 'manifest_sha256', 'client_id_hash', 'channel', 'nonce',
@@ -133,7 +135,7 @@ def check_observations(receipt, observations):
                     'unexpected refusal attempts')
 
     def launch(content, *, fault=None, offline=False, race=False, tampered=False, probe=False):
-        nonlocal marker
+        nonlocal marker, traffic
         app = take('app-observation')
         if marker is None:
             marker = app['app_data_sha256']
@@ -185,9 +187,13 @@ def check_observations(receipt, observations):
                 and check['request_datatypes'] == request_types and check['generation'] == generation
                 and check['target'] == check['outcome'] == outcome and check['patch_number'] == number
                 and digest(check['grant_sha256']), 'invalid protocol-3 selection')
-        if 'apple_disposable' in receipt:
-            require(check['statement_sha256'] == statements.get(content),
-                    'signed selection differs from published interpreter statement')
+        if disposable:
+            require(check['statement_sha256'] == statements.get(content)
+                    and check['installed_sha256'] == artifacts.get(content),
+                    'signed selection differs from published interpreter artifact')
+            require(check['operations'] == traffic['operations']
+                    and traffic['attempts'] == [name for name, _ in check['operations']],
+                    'signed check differs from device traffic')
         return check
 
     def installed(app, check):
@@ -216,17 +222,30 @@ def check_observations(receipt, observations):
                     and all(row == dict(status=200, statement_sha256=statement) for row in resolutions),
                     'publisher resolved a different interpreter statement')
 
-    def paid(before, after):
+    def provisioned(app, check, after, *, activated=None):
+        operations = check['operations']
+        require(app['next'] == numbers[after] and ['redeem', 200] in operations,
+                'paid patch was not provisioned')
+        if disposable:
+            require(type(app['result']) is int and app['result'] == 1 and app['selection']['next_reason'] == 'ready'
+                    and app['provider']['wrapping'] and positive(app['provider']['wrapped_entries']),
+                    'paid macOS update lacks a ready patch or stored wrapped key')
+        installed(app, check)
+        if ['delivery', 200] not in operations:
+            require(disposable and activated is not None and 'delivery' not in traffic['attempts']
+                    and all(check[key] == activated[key] for key in
+                            ('generation', 'statement_sha256', 'installed_sha256', 'patch_number'))
+                    and int(check['epoch']) > int(activated['epoch'])
+                    and check['grant_sha256'] != activated['grant_sha256']
+                    and all(traffic['attempts'].count(name) == 1 and [name, 200] in operations
+                            for name in ('authority', 'check', 'challenge', 'redeem')),
+                    'missing fresh transfer or authenticated regrant of previously activated bytes')
+        publisher(after)
+
+    def paid(before, after, *, activated=None):
         app = launch(before)
         check = signed(after)
-        operations = check['operations']
-        require(app['next'] == numbers[after] and ['redeem', 200] in operations
-                and ['delivery', 200] in operations, 'paid patch was not provisioned')
-        if 'apple_disposable' in receipt:
-            require(app['provider']['wrapping'] and positive(app['provider']['wrapped_entries']),
-                    'paid macOS update lacks a stored wrapped key')
-        installed(app, check)
-        publisher(after)
+        provisioned(app, check, after, activated=activated)
         installed(launch(after, probe=True), check)
         return check
 
@@ -249,9 +268,11 @@ def check_observations(receipt, observations):
                 if 'apple_disposable' in receipt:
                     artifact = take('verified-interpreter-artifact')
                     statement = artifact['statement_sha256']
-                    require(artifact['variant'] == variant and digest(statement) and statement not in statements.values(),
+                    require(artifact['variant'] == variant and digest(statement) and statement not in statements.values()
+                            and digest(artifact['artifact_sha256']),
                             'invalid published interpreter statement')
                     statements[variant] = statement
+                    artifacts[variant] = artifact['artifact_sha256']
                 patch = take('published-patch')
                 number = patch['patch_number']
                 require(patch['variant'] == variant and positive(number) and number > max(numbers.values()),
@@ -295,14 +316,14 @@ def check_observations(receipt, observations):
             signed('base')
         elif phase == 'higher-variant-then-authorized-lower-patch':
             paid('base', 'paid-second')
-            paid('paid-second', 'paid-first')
+            activated = paid('paid-second', 'paid-first')
         elif phase == 'stock-rollback-and-rollforward':
             require(take('stock-patch-eligibility')['action'] == 'rollback', 'missing rollback')
             launch('paid-first')
             signed('base')
             launch('base', probe=True)
             require(take('stock-patch-eligibility')['action'] == 'rollforward', 'missing rollforward')
-            paid('base', 'paid-first')
+            activated = paid('base', 'paid-first', activated=activated)
         elif phase == 'bounded-offline-grant-and-expiry':
             launch('paid-first')
             signed('paid-first')
@@ -311,7 +332,7 @@ def check_observations(receipt, observations):
             require(expired['selection']['next_reason'] == 'expired', 'missing offline expiry')
             launch('base')
             signed('base')
-            paid('base', 'paid-first')
+            paid('base', 'paid-first', activated=activated)
         elif 'revocation' in phase:
             former = generation
             generation = take('verified-release-authority')['generation']
@@ -319,13 +340,23 @@ def check_observations(receipt, observations):
             require(generation == str(int(former) + 1) == rotation['generation']
                     and rotation['prior_key_id'] != rotation['active_key_id'], 'invalid signer rotation')
             missing = phase.startswith('higher-generation-')
+            variant = 'paid-second' if disposable and missing else 'paid-first'
             app = launch('paid-first', fault='missing-delivery' if missing else phase)
-            operations = signed('paid-first')['operations']
+            selected = signed(variant)
+            operations = selected['operations']
             cold = launch('base', offline=True)
             require(app['next'] == 0, 'revoked patch still selected')
             if missing:
                 require(['delivery', 404] in operations and app['selection']['generation'] == generation,
                         'missing unavailable delivery')
+                if disposable:
+                    require(all(name not in ('challenge', 'redeem') for name, _ in operations),
+                            'unavailable delivery reached provisioning')
+                    for observed in (app, cold):
+                        installed(observed, selected)
+                        require(observed['next'] == 0 and observed['selection']['next_reason'] == 'content_unavailable',
+                                'missing cold fallback for unavailable content')
+                    publisher()
             else:
                 publisher()
                 revoked = take('revocation-before-invalid-selection')
@@ -336,10 +367,15 @@ def check_observations(receipt, observations):
                         and state['grant_sha256'] is None and state['next_reason'] == 'no_authorization',
                         'invalid revocation observation')
             recovered = launch('base')
-            check = signed('paid-first')
-            require(['redeem', 200] in check['operations'] and recovered['next'] == numbers['paid-first'],
-                    'missing authority recovery')
-            installed(launch('paid-first', offline=True), check)
+            check = signed(variant)
+            if disposable and missing:
+                require(check['grant_sha256'] == selected['grant_sha256'] and check['epoch'] == selected['epoch'],
+                        'recovery changed the unavailable grant')
+                provisioned(recovered, check, variant)
+            else:
+                require(['redeem', 200] in check['operations'] and recovered['next'] == numbers[variant],
+                        'missing authority recovery')
+            installed(launch(variant, offline=True), check)
         elif phase.startswith('tampered-signed-'):
             if apple:
                 refused = take('macos-interpreter-startup-refusal')
@@ -347,7 +383,9 @@ def check_observations(receipt, observations):
             else:
                 refused = launch('base', tampered=True)
             integrity = refused['integrity']
-            restored = launch('paid-first', offline=True)
+            restored = launch('paid-second' if disposable else 'paid-first', offline=True)
+            if disposable:
+                installed(restored, check)
             require(integrity['outcome'] == 'refused' and integrity['code'] == 'config_digest_mismatch'
                     and restored['integrity']['outcome'] == 'passed' and restored['provider']['signing'],
                     'invalid tamper or restore observation')

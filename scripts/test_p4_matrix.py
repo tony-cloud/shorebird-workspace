@@ -20,6 +20,11 @@ def fixture(root, runtime, database):
     folder = root / runtime / database
     folder.mkdir(parents=True)
     receipt, events = folder / 'receipt.json', folder / 'events.ndjson'
+    write_fixture(receipt, events, runtime, database)
+    return receipt, events
+
+
+def write_fixture(receipt, events, runtime, database, *, disposable=False):
     platform, abi, profile, environments = matrix.HOSTS[runtime]
     apple = runtime == 'interpreter'
     target = digest(runtime + database)
@@ -61,6 +66,7 @@ def fixture(root, runtime, database):
                          client_id_hash='str', channel='str', nonce='str', prior='dict')
     numbers = {'base': 0, 'paid-first': 7, 'paid-second': 9}
     generation = 1
+    epoch = 1
     signing = ['device_local_keychain' if apple else 'software']
     passed = dict(outcome='passed', code=None, micros=100)
     refused = dict(outcome='refused', code='config_digest_mismatch', micros=None)
@@ -76,13 +82,15 @@ def fixture(root, runtime, database):
         provider = dict(store='AppleDataProtectionKeychain' if apple else 'AndroidKeyStore',
                         signing=signing if enrolled else [], wrapping=signing if wrapped else [],
                         wrapped_entries=int(wrapped))
-        state = dict(version=3, generation=str(generation), epoch='1', grant_sha256=digest(target + selected),
+        state = dict(version=3, generation=str(generation), epoch=str(epoch),
+                     grant_sha256=digest(target + selected + str(epoch)),
                      patch_number=str(numbers[selected]) if selected != 'base' else None,
                      next_reason=reason or ('selected_base' if selected == 'base' else 'ready'))
         if reason == 'no_authorization':
             state.update(epoch='0', grant_sha256=None)
         emit('app-observation', phase=name, nonce=digest(str(len(rows)))[:32], process_id=len(rows),
-             content=content, running=numbers[content], next=numbers[selected], result=result,
+             content=content, running=numbers[content], next=0 if reason == 'content_unavailable' else numbers[selected],
+             result=result,
              integrity=refused if tampered else passed, provider=None if tampered else provider,
              selection=state, app_data_sha256=digest(work))
         if not race:
@@ -92,21 +100,26 @@ def fixture(root, runtime, database):
             emit('offline-apple-launch', process_id=rows[-2]['process_id'],
                  owned_update_and_publisher_services='stopped')
 
-    def update(content, selected, *, fault=None, status=200):
+    def update(content, selected, *, fault=None, status=200, cached=False):
         nonlocal wrapped
-        operations = [('check', 200)]
+        operations = [('authority', 200), ('check', 200)]
         if status == 404:
             operations.append(('delivery', 404))
         elif selected != 'base' and not fault:
-            operations += [('challenge', 200), ('redeem', 200), ('delivery', 200)]
+            if not cached:
+                operations.append(('delivery', 200))
+            operations += [('challenge', 200), ('redeem', 200)]
             wrapped = True
-        launch(content, selected='base' if fault else selected, result=-1 if fault else int(selected != 'base'),
+        missing = disposable and status == 404
+        launch(content, selected='base' if fault and not missing else selected,
+               reason='content_unavailable' if missing else None, result=-1 if fault else int(selected != 'base'),
                fault=fault, operations=operations)
         outcome = 'base' if selected == 'base' else 'patch'
-        emit('signed-device-check', phase=name, generation=str(generation), epoch='1',
+        emit('signed-device-check', phase=name, generation=str(generation), epoch=str(epoch),
              request_datatypes=request_types, request_protocol=3, target=outcome, outcome=outcome,
              patch_number=None if selected == 'base' else str(numbers[selected]),
-             operations=operations, grant_sha256=digest(target + selected),
+             operations=operations, grant_sha256=digest(target + selected + str(epoch)),
+             installed_sha256=None if selected == 'base' else digest(selected + '-artifact'),
              statement_sha256=None if selected == 'base' else digest(selected))
 
     def publisher(variant=None):
@@ -117,8 +130,8 @@ def fixture(root, runtime, database):
                  completed_key_response_statements=statements,
                  authorized_and_denied_resolutions=[dict(status=200, statement_sha256=h) for h in statements])
 
-    def paid(before, after):
-        update(before, after)
+    def paid(before, after, *, cached=False):
+        update(before, after, cached=cached)
         publisher(after)
         launch(after)
 
@@ -135,7 +148,8 @@ def fixture(root, runtime, database):
         elif name == 'stock-patch-finalization-and-mapping':
             for variant in ('paid-first', 'paid-second'):
                 if apple:
-                    emit('verified-interpreter-artifact', variant=variant, statement_sha256=digest(variant))
+                    emit('verified-interpreter-artifact', variant=variant, statement_sha256=digest(variant),
+                         artifact_sha256=digest(variant + '-artifact'))
                 emit('published-patch', variant=variant, patch_number=numbers[variant], patch_id=numbers[variant])
         elif name == 'account-binding-and-provider-proof':
             emit('authorized-enrollment', binding_revision='1', installation_key_id='p256-sha256:' + digest(work))
@@ -167,21 +181,30 @@ def fixture(root, runtime, database):
             update('paid-first', 'base')
             launch('base')
             emit('stock-patch-eligibility', action='rollforward', patch_id=7)
-            paid('base', 'paid-first')
+            epoch += 1
+            paid('base', 'paid-first', cached=disposable)
         elif name == 'bounded-offline-grant-and-expiry':
             update('paid-first', 'paid-first')
             launch('paid-first', offline=True)
             launch('base', reason='expired', offline=True)
             update('base', 'base')
-            paid('base', 'paid-first')
+            epoch += 1
+            paid('base', 'paid-first', cached=disposable)
         elif 'revocation' in name:
             generation += 1
+            epoch = 1
             emit('verified-release-authority', target_id=target, generation=str(generation))
             emit('online-signer-revocation', generation=str(generation), prior_key_id=digest(str(generation - 1)),
                  active_key_id=digest(str(generation)))
-            if name.startswith('higher-generation'):
-                update('paid-first', 'paid-first', fault='missing-delivery', status=404)
-                launch('base', offline=True)
+            outage = name.startswith('higher-generation')
+            variant = 'paid-second' if disposable and outage else 'paid-first'
+            if outage:
+                update('paid-first', variant, fault='missing-delivery', status=404)
+                if disposable:
+                    launch('base', selected=variant, offline=True, reason='content_unavailable')
+                    publisher()
+                else:
+                    launch('base', offline=True)
             else:
                 update('paid-first', 'paid-first', fault=name)
                 launch('base', reason='no_authorization', offline=True)
@@ -189,23 +212,25 @@ def fixture(root, runtime, database):
                 emit('revocation-before-invalid-selection', fault=name, cold_boot='base', generation=str(generation),
                      former_generation=str(generation - 1), provider_callbacks='unobserved',
                      previous_grant_sha256=digest(target + 'paid-first'))
-            update('base', 'paid-first')
-            launch('paid-first', offline=True)
+            update('base', variant)
+            if disposable and outage:
+                publisher(variant)
+            launch(variant, offline=True)
         elif name.startswith('tampered-signed-'):
             if apple:
                 emit('macos-interpreter-startup-refusal', integrity=refused, dart_observation=False,
                      nonce=digest('refusal')[:32], process_id=len(rows))
             else:
                 launch('base', tampered=True, result=-1)
-            launch('paid-first', offline=True)
+            launch('paid-second' if disposable else 'paid-first', offline=True)
         rows.append(dict(type='stage-finish', phase=name, status='passed'))
     rows.append(dict(type='storage-authorization-observation', requests=2, authorization_header_seen=False))
     receipt.write_text(json.dumps(data))
     events.write_text(''.join(json.dumps(row) + '\n' for row in rows))
-    return receipt, events
 
 
 def disposable_fixture(receipt, events):
+    write_fixture(receipt, events, 'interpreter', json.loads(receipt.read_text())['database'], disposable=True)
     data = json.loads(receipt.read_text())
     host, inputs = data['host'], data['inputs']
     data['app_id'] = str(uuid.UUID(digest(data['database'])[:32]))
@@ -422,6 +447,71 @@ class MatrixTest(unittest.TestCase):
         provider.update(signing=[])
         self.reject_event('app-observation', dict(provider=provider),
                           phase='paid-assignment-before-enrollment', pair=2)
+
+    def test_disposable_regrants_require_fresh_proof_and_exact_cold_activation(self):
+        for pair in self.pairs[2:]:
+            disposable_fixture(*pair)
+        self.run_cli(self.pairs, 0)
+        for phase in ('stock-rollback-and-rollforward', 'bounded-offline-grant-and-expiry'):
+            for kind, index, change in (
+                ('signed-device-check', -1, dict(installed_sha256=digest('other'))),
+                ('signed-device-check', -1, dict(statement_sha256=digest('paid-second'))),
+                ('app-observation', -2, dict(result=0)),
+                ('app-observation', -1, dict(rendered_content='base')),
+                ('device-traffic-summary', -2, dict(attempts=['authority', 'check', 'delivery', 'challenge', 'redeem'])),
+                ('publisher-key-requests', -1, dict(completed_key_response_statements=[digest('paid-second')])),
+            ):
+                with self.subTest(phase=phase, kind=kind, change=change):
+                    self.reject_event(kind, change, phase=phase, index=index, pair=2)
+        path = self.pairs[2][1]
+        raw = path.read_text()
+        for key in ('epoch', 'grant_sha256'):
+            rows = [json.loads(line) for line in raw.splitlines()]
+            lower = [row for row in rows if row['type'] == 'signed-device-check'
+                     and row['phase'] == 'higher-variant-then-authorized-lower-patch'][-1]
+            regrant = [row for row in rows if row.get('phase') == 'stock-rollback-and-rollforward']
+            [row for row in regrant if row['type'] == 'signed-device-check'][-1][key] = lower[key]
+            for app in [row for row in regrant if row['type'] == 'app-observation'][-2:]:
+                app['selection'][key] = lower[key]
+            path.write_text(''.join(json.dumps(row) + '\n' for row in rows))
+            self.run_cli(self.pairs, 1)
+
+    def test_disposable_delivery_is_required_for_fresh_content_and_outage_recovery(self):
+        for pair in self.pairs[2:]:
+            disposable_fixture(*pair)
+        path = self.pairs[2][1]
+        raw = path.read_text()
+        outage = 'higher-generation-revocation-while-delivery-unavailable'
+        rollforward = 'stock-rollback-and-rollforward'
+        for phase, index, change, expected in (
+            ('paid-patch-reconstruction-and-perpetual-offline', 0, 'remove-delivery', 1),
+            ('higher-variant-then-authorized-lower-patch', 1, 'remove-delivery', 1),
+            (outage, 0, 'remove-delivery', 1),
+            (outage, 1, 'remove-delivery', 1),
+            (rollforward, 1, 'remove-challenge', 1),
+            (rollforward, 1, 'remove-redeem', 1),
+            (rollforward, 1, 'failed-delivery', 1),
+            (rollforward, 1, 'fresh-delivery', 0),
+        ):
+            with self.subTest(phase=phase, change=change, index=index):
+                rows = [json.loads(line) for line in raw.splitlines()]
+                selected = [i for i, row in enumerate(rows) if row['type'] == 'signed-device-check'
+                            and row['phase'] == phase][index]
+                check, traffic = rows[selected], rows[selected - 1]
+                self.assertEqual(traffic['type'], 'device-traffic-summary')
+                if change.startswith('remove-'):
+                    operations = [op for op in check['operations'] if op[0] != change.removeprefix('remove-')]
+                else:
+                    operations = check['operations']
+                    operations.insert(2, ['delivery', 200 if change == 'fresh-delivery' else 404])
+                check['operations'] = traffic['operations'] = operations
+                traffic['attempts'] = [op[0] for op in operations]
+                path.write_text(''.join(json.dumps(row) + '\n' for row in rows))
+                self.run_cli(self.pairs, expected)
+        path.write_text(raw)
+        self.reject_event('app-observation', dict(content='paid-second', running=9), phase=outage, pair=2)
+        self.reject_event('app-observation', dict(content='paid-first', running=7), phase=outage, index=-1, pair=2)
+        self.reject_event('publisher-key-requests', dict(http_requests=0), phase=outage, index=-1, pair=2)
 
     def test_disposable_launch_actions_and_run_identity(self):
         pairs = self.pairs[2:]

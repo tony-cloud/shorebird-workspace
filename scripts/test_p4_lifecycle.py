@@ -722,6 +722,48 @@ exit 1
         with self.assertRaises(live.LifecycleError):
             live.Lifecycle.check_installed_grant({'selection': {**accepted, 'grant_sha256': 'b' * 64}}, grant)
 
+    def test_disposable_regrant_requires_the_activated_artifact_and_fresh_key_exchange(self):
+        run = live.Lifecycle.__new__(live.Lifecycle)
+        run.disposable = True
+        run.patches = {'paid-first': {'patch_number': 1}}
+        target = dict(patch_number='1', artifact_hash='a' * 64)
+        grant = dict(generation='1', statement_sha256='b' * 64,
+                     descriptor=dict(epoch='9', target=target, offline_valid_until=None))
+        run.current_grant = grant, 'c' * 64
+        run.synchronize = Mock(return_value=grant)
+        run.check_apple_key_service = Mock()
+        state = dict(generation='1', grant_sha256='c' * 64, epoch='9', patch_number='1', next_reason='ready')
+        app = dict(next=1, result=1, selection=state, provider=dict(wrapping=['key'], wrapped_entries=4))
+        previous = {**grant, 'descriptor': dict(grant['descriptor'], epoch='7')}
+        actions = ['authority', 'check', 'challenge', 'redeem']
+
+        def check(activated=(previous, 'd' * 64), *, observed=app, attempts=actions, delivery=None):
+            ops = [(name, 200) for name in attempts if name != 'delivery']
+            if delivery is not None:
+                ops.append(('delivery', delivery))
+            traffic = live.DeviceTraffic(attempts=attempts, operations=ops)
+            run.check_paid_update('paid-first', run.current_grant, observed, traffic, 3, activated=activated)
+
+        check()
+        run.check_apple_key_service.assert_called_once_with(3, expected=grant['statement_sha256'])
+        check(None, attempts=actions + ['delivery'], delivery=200)
+        for prior in (None, (previous, 'c' * 64), (grant, 'd' * 64),
+                      (dict(previous, generation='2'), 'd' * 64),
+                      (dict(previous, statement_sha256='e' * 64), 'd' * 64),
+                      (dict(previous, descriptor=dict(previous['descriptor'],
+                                                      target=dict(target, artifact_hash='e' * 64))), 'd' * 64)):
+            with self.subTest(prior=prior), self.assertRaises(live.LifecycleError):
+                check(prior)
+        for changes in (dict(attempts=actions + ['delivery']), dict(delivery=404),
+                        dict(attempts=actions[:-1]), dict(attempts=['authority', 'check', 'redeem']),
+                        dict(observed=dict(app, result=True)), dict(observed=dict(app, next=0)),
+                        dict(observed=dict(app, selection=dict(state, next_reason='content_unavailable')))):
+            with self.subTest(changes=changes), self.assertRaises(live.LifecycleError):
+                check(**changes)
+        run.disposable = False
+        with self.assertRaises(live.LifecycleError):
+            check()
+
     def test_stock_patch_action_checks_cli_receipt_and_go_state(self):
         run = live.Lifecycle.__new__(live.Lifecycle)
         run.app_id = '7f91ab8a-6111-49c3-911a-06f40931e0b7'
