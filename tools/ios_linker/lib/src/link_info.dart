@@ -1,6 +1,7 @@
 // Parser for the link info files written by gen_snapshot
 // (--print_link_info_to). See docs/ios-linker/COMPILER_LINKER.md.
 
+import 'dart:convert';
 import 'dart:io';
 
 class PoolEntry {
@@ -63,7 +64,7 @@ class LinkInfo {
     final text = File(path).readAsStringSync();
     final byOffset = <int, CodeEntry>{};
     var first = true;
-    for (final line in text.split('\n')) {
+    for (final line in LineSplitter.split(text)) {
       if (line.isEmpty) continue;
       if (first) {
         if (!line.startsWith('#osb-link-info ')) {

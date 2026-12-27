@@ -25,10 +25,10 @@ and watchdog rollback. Production signing and release are separate steps.
 
 | Path | Remote URL | Branch in `.gitmodules` | Pinned commit |
 | --- | --- | --- | --- |
-| `dart-sdk` | `https://github.com/tony-cloud/dart-sdk.git` | `tonycloud/dev` | `0527e36d43b591fa90dbfaa6693bc3960e04c395` |
+| `dart-sdk` | `https://github.com/tony-cloud/dart-sdk.git` | `tonycloud/dev` | `9781b10464a9c7944bc652ea7ddb2dd1f269565e` |
 | `depot_tools` | `https://chromium.googlesource.com/chromium/tools/depot_tools.git` | `main` | `e154c8eda5e63cbe85a765ae9d06e2b7af05139e` |
-| `flutter` | `https://github.com/tony-cloud/flutter.git` | `tonycloud/dev` | `36d5f93cda1e5654e3f8edb14bfb68abd38722eb` |
-| `shorebird` | `https://github.com/tony-cloud/shorebird.git` | `main` | `38a7b46eb8911f627487335c897018e6e3f831ea` |
+| `flutter` | `https://github.com/tony-cloud/flutter.git` | `tonycloud/dev` | `c86bd026300afe6f5f29a15dd3c211d9480b69ac` |
+| `shorebird` | `https://github.com/tony-cloud/shorebird.git` | `main` | `b96f533dadb47b6c521b4f18a3156b983381351b` |
 | `shorebird-server` | `https://github.com/tony-cloud/shorebird-server.git` | `main` | `e0c89a04aa1770c963d11cc1f4502ef5153842fc` |
 | `updater` | `https://github.com/tony-cloud/shorebird-updater.git` | `main` | `5fa4bfb73f591cdacc33b01914bbd59735a0d53f` |
 
@@ -55,7 +55,7 @@ public commit and SHA-256 digests keyed by public paths. The workspace keeps
 under `shorebird/`. It keeps `tools/ios_linker` at the workspace root. Python
 scripts under `tools/ios_linker/scripts/` belong to the workspace alone.
 
-The public base stays pinned to `2b1f176d9ecfc5b3140aa3bc3b5c0db29aa536a9`.
+The public base is pinned to `794c35c8929da0fe3c78bb9d70f336b39e927a2b`.
 The lock's `workspace_overrides` section records exact SHA-256 digests for
 four edited files and two additions in `packages/open_aot_patch_tools`.
 The iOS linker and protocol fixture have no overrides.
