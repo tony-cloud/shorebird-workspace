@@ -16,7 +16,8 @@ private final class P4Observation {
   init?() {
     let args = ProcessInfo.processInfo.arguments
     guard getuid() != 0, getuid() == geteuid(),
-          args.count == 6, args[1] == "--p4-live", args[2] == runId,
+          args.count == 7, args[1] == "--p4-live", args[2] == runId,
+          args[3].utf8.count == 32,
           args[3].range(of: "^[a-f0-9]{32}$", options: .regularExpression) != nil,
           ["probe", "update", "enroll", "refused-update", "cleanup"].contains(args[4]),
           args[5] == appId, let account = getpwuid(getuid()),
@@ -31,9 +32,28 @@ private final class P4Observation {
                                          nil) as? Bool == true else { return nil }
     nonce = args[3]
     action = args[4]
+    let suffix = "/.p4-sandbox-\(nonce)/canary"
+    let canary = args[6]
+    guard canary.hasSuffix(suffix),
+          SHA256.hash(data: Data(canary.dropLast(suffix.count).utf8))
+            .map({ String(format: "%02x", $0) }).joined() == "__CANARY_PARENT_SHA256__",
+          Self.denied(canary, O_RDONLY), Self.denied(canary, O_WRONLY) else { return nil }
+    let proof = "P4_SANDBOX \(nonce) \(getpid()) \(getuid()) \(action) __BUNDLE_ID__ " +
+      "isolated-user-v1 container=verified read=EPERM write=EPERM\n"
+    FileHandle.standardError.write(Data(proof.utf8))
+    // Wait for the caller to recheck and remove the probe before claiming storage.
+    var accepted: UInt8 = 0
+    guard Darwin.read(STDIN_FILENO, &accepted, 1) == 1, accepted == 1 else { return nil }
     support = URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("Library/ShorebirdHostTest")
     ownerFile = support.appendingPathComponent("p4-owner")
     aliasFile = support.appendingPathComponent("p4-alias")
+  }
+
+  private static func denied(_ path: String, _ access: Int32) -> Bool {
+    let fd = Darwin.open(path, access | O_NOFOLLOW | O_NONBLOCK)
+    if fd < 0 { return errno == EPERM }
+    Darwin.close(fd)
+    return false
   }
 
   // Claim the empty storage slot before the engine can initialize its updater.

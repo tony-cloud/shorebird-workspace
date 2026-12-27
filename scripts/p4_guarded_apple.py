@@ -113,12 +113,13 @@ def profile_claims(profile, signer, now):
     return prefix + '.' + BUNDLE_ID, profile_id, certificate
 
 
-def native_observer(group, run_id, app_id, previous):
+def native_observer(group, run_id, app_id, previous, canary_parent):
     require(re.fullmatch(r'[A-Z0-9]{10}\.' + re.escape(BUNDLE_ID), group) and
             re.fullmatch(r'[a-f0-9]{32}', run_id) and str(uuid.UUID(app_id)) == app_id,
             'Invalid disposable observation identity')
     template = (LIVE / 'macos/Observation.swift.template').read_text()
     for token, value in {'GROUP': group, 'RUN_ID': run_id, 'APP_ID': app_id, 'BUNDLE_ID': BUNDLE_ID,
+                         'CANARY_PARENT_SHA256': wire.H(str(direct(canary_parent)).encode()),
                          'PREVIOUS': base64.b64encode(previous).decode()}.items():
         template = template.replace('__' + token + '__', value)
     shared = (apple.TEMPLATE / 'macos/P4Observation.swift').read_text()
@@ -205,8 +206,9 @@ class GuardedApple(apple.DaliMaster):
         self.previous = b''
 
     def check_user(self):
-        _guard().require_guard(STATE)
-        require(os.getuid() == self.uid == os.stat('/dev/console').st_uid,
+        _guard().require_user()
+        require(sys.platform == 'darwin' and platform.machine() == _guard().target_architecture(STATE)['machine']
+                and os.getuid() == self.uid == os.stat('/dev/console').st_uid,
                 'Use the same foreground user for the disposable macOS app')
 
     @property
@@ -220,7 +222,6 @@ class GuardedApple(apple.DaliMaster):
         from p4_apple_host_sign import PROFILE_MAX, read_file, valid_digest
         args = self.run.args
         try:
-            _guard().require_guard(STATE)
             self.uid = os.getuid()
             self.check_user()
             self.home = direct(Path(pwd.getpwuid(self.uid).pw_dir))
@@ -270,7 +271,7 @@ class GuardedApple(apple.DaliMaster):
     def prepare(self, version, account_file):
         self.check_user()
         project = self.run.project
-        observer = native_observer(self.group, self.run_id, self.run.app_id, self.previous)
+        observer = native_observer(self.group, self.run_id, self.run.app_id, self.previous, self.run.work.parent)
         prepare_project(project, version, account_file, observer, self.entitlements)
         lock_digest = sha256(LIVE / 'macos/pubspec.lock')
         self.run.apple_managed_command('resolve-disposable-p4-flutter-dependencies',
@@ -451,6 +452,64 @@ class GuardedApple(apple.DaliMaster):
         self.installed = measurements
         self.app = app
 
+    @contextmanager
+    def sandbox_canary(self, nonce):
+        # Keep the probe on the checked external volume, outside the app's cwd and bundle.
+        work = direct(self.run.work)
+        directory = work.parent / ('.p4-sandbox-' + nonce)
+        require(work.stat().st_dev == work.parent.stat().st_dev and not directory.is_relative_to(self.home),
+                'Expected a separate external directory for the sandbox probe')
+        directory.mkdir(mode=0o700)
+        folder = directory.lstat()
+        path = directory / 'canary'
+        try:
+            require(stat.S_ISDIR(folder.st_mode) and stat.S_IMODE(folder.st_mode) == 0o700
+                    and folder.st_uid == self.uid, 'Expected a private sandbox probe directory')
+            fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+            with os.fdopen(fd, 'r+b') as probe:
+                original = os.fstat(probe.fileno())
+
+                def verify_access():
+                    current = direct(path).lstat()
+                    require(os.path.samestat(original, current) and stat.S_ISREG(current.st_mode)
+                            and stat.S_IMODE(current.st_mode) == 0o600 and current.st_uid == self.uid
+                            and current.st_nlink == 1 and current.st_size == 0,
+                            'Expected an unchanged, private sandbox probe')
+                    # Reopen by name as the caller to exclude an ordinary permissions failure.
+                    with os.fdopen(os.open(path, os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK), 'r+b') as check:
+                        require(os.path.samestat(original, os.fstat(check.fileno())), 'Sandbox probe changed')
+
+                try:
+                    verify_access()
+                    yield path
+                    verify_access()
+                finally:
+                    require(os.path.samestat(original, direct(path).lstat()), 'Sandbox probe was replaced')
+                    path.unlink()
+        finally:
+            require(os.path.samestat(folder, direct(directory).lstat()), 'Sandbox probe directory was replaced')
+            directory.rmdir()
+
+    def wait_for_sandbox(self, nonce, action):
+        pid = self.process.pid
+        expected = (f'P4_SANDBOX {nonce} {pid} {self.uid} {action} {BUNDLE_ID} '
+                    f'{_guard().STORAGE_MODE} container=verified read=EPERM write=EPERM').encode()
+
+        def confirmed():
+            raw = self.read_launch_log()
+            require(self.owns_process(pid), 'Disposable app exited before sandbox confirmation')
+            require(len(raw) <= 4 * 1024 * 1024 and self.observation_tag not in raw
+                    and raw.count(b'P4_SANDBOX') <= 1, 'Unexpected output before sandbox confirmation')
+            for row in raw.split(b'\n')[:-1]:
+                if b'P4_SANDBOX' in row:
+                    require(row == expected, 'Invalid disposable sandbox confirmation')
+                    return True
+            return False
+
+        require(self.run.wait_for(confirmed, self.run.args.observation_timeout,
+                                  'Disposable sandbox confirmation timed out'),
+                'Missing disposable sandbox confirmation')
+
     def start(self, action):
         self.check_user()
         require(self.app is not None and self.closing == (action == 'cleanup') and
@@ -466,19 +525,29 @@ class GuardedApple(apple.DaliMaster):
             require(action == 'update' and self.clean_slot() == self.previous,
                     'Refusing a first launch into an unverified container')
             self.first_nonce = nonce
-        guard = _guard()
         self.launch_log = self.run.work / ('launch-' + nonce + '.log')
-        command = [guard.SANDBOX_EXEC, '-p', guard.SANDBOX_PROFILE, self.app / RUNNER,
-                   '--p4-live', self.run_id, nonce, action, self.run.app_id]
-        with self.launch_log.open('xb') as output:
-            self.process = subprocess.Popen(command, cwd=self.run.work, env={'PATH': '/usr/bin:/bin', 'LC_ALL': 'C'},
-                                            stdin=subprocess.DEVNULL, stdout=output, stderr=subprocess.STDOUT,
-                                            start_new_session=True)
-        self.launched = True
-        self.run.processes.append(self.process)
-        self.run.event('guarded-apple-launch', nonce=nonce, process_id=self.process.pid, action=action,
-                       engine_code_sha256=self.engine_pin, storage_mode=guard.STORAGE_MODE,
-                       sandbox_profile_sha256=wire.H(guard.SANDBOX_PROFILE.encode()))
+        try:
+            with self.sandbox_canary(nonce) as canary:
+                command = [self.app / RUNNER, '--p4-live', self.run_id, nonce, action, self.run.app_id, canary]
+                with self.launch_log.open('xb') as output:
+                    self.process = subprocess.Popen(
+                        command, cwd=self.run.work, env={'PATH': '/usr/bin:/bin', 'LC_ALL': 'C'},
+                        stdin=subprocess.PIPE, stdout=output, stderr=subprocess.STDOUT, start_new_session=True)
+                self.launched = True
+                self.run.processes.append(self.process)
+                self.wait_for_sandbox(nonce, action)
+            self.run.event('guarded-apple-launch', nonce=nonce, process_id=self.process.pid, action=action,
+                           engine_code_sha256=self.engine_pin, storage_mode=_guard().STORAGE_MODE,
+                           sandbox_policy='signed-app-sandbox-v1', uid=self.uid, bundle_id=BUNDLE_ID,
+                           container_verified=True, outside_read_denied=True, outside_write_denied=True)
+            # Swift cannot claim storage or create the engine until the caller has verified the probe.
+            self.process.stdin.write(b'\x01')
+            self.process.stdin.close()
+        except BaseException:
+            if self.process is not None:
+                self.process.stdin.close()
+                self.stop_app()
+            raise
         return nonce, self.process.pid
 
     def report(self, started, phase, *, ui=False):

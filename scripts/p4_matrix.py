@@ -356,7 +356,7 @@ def check_events(receipt, data):
     observations = {name: [] for name in stages(runtime, disposable=disposable)}
     verified = []
     run_id = None
-    pending = sandbox = None
+    pending = None
     nonces = set()
     expected = iter(observations)
     final_stage = next(reversed(observations))
@@ -376,6 +376,7 @@ def check_events(receipt, data):
                     and isinstance(row['phase'], str), 'unexpected stage')
             current = row['phase']
         elif kind == 'stage-finish':
+            require(pending is None, 'unmatched guarded macOS launch at stage finish')
             require(current and current == row['phase'] and row['status'] == 'passed',
                     'missing or unsuccessful stage')
             finished = current == final_stage
@@ -395,10 +396,12 @@ def check_events(receipt, data):
                     and row['storage'] == 'Local filesystem', 'different service backend')
         elif kind == 'guarded-apple-launch':
             nonce, action = row['nonce'], row['action']
-            if sandbox is None:
-                sandbox = row['sandbox_profile_sha256']
-            require(disposable and run_id is None and pending is None and digest(sandbox)
-                    and row['sandbox_profile_sha256'] == sandbox and positive(row['process_id'])
+            require(disposable and run_id is None and pending is None and positive(row['process_id'])
+                    and 'sandbox_profile_sha256' not in row and row['sandbox_policy'] == 'signed-app-sandbox-v1'
+                    and positive(row['uid']) and row['uid'] == receipt['host']['uid']
+                    and row['bundle_id'] == receipt['host']['bundle_id']
+                    and row['container_verified'] is True and row['outside_read_denied'] is True
+                    and row['outside_write_denied'] is True
                     and row['storage_mode'] == GUARDED_STORAGE
                     and row['engine_code_sha256'] == receipt['apple_disposable']['engine_code_sha256']
                     and re.fullmatch('[a-f0-9]{32}', nonce) and nonce not in nonces

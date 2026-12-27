@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import plistlib
+import stat
 import subprocess
 import tempfile
 from types import SimpleNamespace
@@ -21,7 +22,8 @@ class GuardedAppleTests(unittest.TestCase):
     def setUp(self):
         scratch = tempfile.TemporaryDirectory()
         self.addCleanup(scratch.cleanup)
-        self.work = Path(scratch.name).resolve()
+        self.work = Path(scratch.name).resolve() / 'run'
+        self.work.mkdir(mode=0o700)
         self.run = SimpleNamespace(work=self.work, app_id=str(uuid.uuid4()), project=self.work / 'app',
                                    args=SimpleNamespace(observation_timeout=1), processes=[], event=Mock(),
                                    stop=Mock(), wait_for=lambda fn, *_: fn(), validate_status=lambda x: x,
@@ -92,7 +94,21 @@ class GuardedAppleTests(unittest.TestCase):
                          (guarded.LIVE / 'macos/pubspec.lock').read_bytes())
         runner = project / 'macos/Runner'
         swift = (runner / 'MainFlutterWindow.swift').read_text()
+        self.assertLess(swift.index('guard let observation = P4Observation()'), swift.index('try observation.begin()'))
         self.assertLess(swift.index('try observation.begin()'), swift.index('FlutterViewController()'))
+        self.assertIn('NSHomeDirectory() == String(cString: account.pointee.pw_dir)', swift)
+        self.assertIn('/Library/Containers/' + guarded.BUNDLE_ID + '/Data', swift)
+        self.assertIn('com.apple.security.app-sandbox', swift)
+        self.assertIn(apple.wire.H(str(self.work.parent).encode()), swift)
+        self.assertIn('canary.hasSuffix(suffix)', swift)
+        self.assertIn('Darwin.open(path, access | O_NOFOLLOW | O_NONBLOCK)', swift)
+        self.assertNotIn('O_CREAT', swift)
+        self.assertNotIn('O_TRUNC', swift)
+        self.assertIn('return errno == EPERM', swift)
+        self.assertLess(swift.index('Self.denied(canary, O_RDONLY), Self.denied(canary, O_WRONLY)'),
+                        swift.index('FileHandle.standardError.write'))
+        self.assertLess(swift.index('FileHandle.standardError.write'), swift.index('Darwin.read(STDIN_FILENO'))
+        self.assertLess(swift.index('Darwin.read(STDIN_FILENO'), swift.index('support = URL('))
         self.assertNotIn('Application Support', swift)
         self.assertNotIn(apple.BUNDLE_ID, swift)
         self.assertIn('Library/ShorebirdHostTest', swift)
@@ -214,6 +230,23 @@ class GuardedAppleTests(unittest.TestCase):
                 slot.assert_not_called()
                 spawn.assert_not_called()
 
+    def test_native_foreground_launch_does_not_require_the_diagnostic_wrapper(self):
+        self.host.uid = 501
+        with patch.object(self.guard, 'require_guard', side_effect=AssertionError('unexpected wrapper')), \
+                patch.object(os, 'getuid', return_value=501), patch.object(os, 'geteuid', return_value=501), \
+                patch.object(guarded.sys, 'platform', 'darwin'), \
+                patch.object(guarded.platform, 'machine', return_value='arm64') as machine, \
+                patch.object(os, 'stat', return_value=SimpleNamespace(st_uid=501)) as console:
+            self.host.check_user()
+            console.assert_called_once_with('/dev/console')
+            machine.return_value = 'x86_64'
+            with self.assertRaises(apple.AppleError):
+                self.host.check_user()
+            machine.return_value = 'arm64'
+            console.return_value.st_uid = 502
+            with self.assertRaises(apple.AppleError):
+                self.host.check_user()
+
     def test_preflight_checks_public_pins_without_mutating_container(self):
         host = self.host
         host.home.mkdir()
@@ -235,7 +268,7 @@ class GuardedAppleTests(unittest.TestCase):
             return f'  1) {self.signer} "Developer ID Application: Synthetic ({apple.TEAM})"\n'.encode()
 
         self.run.command = Mock(side_effect=command)
-        with patch.object(self.guard, 'require_guard'), patch.object(host, 'check_user'), \
+        with patch.object(host, 'check_user'), \
                 patch('pwd.getpwuid', return_value=SimpleNamespace(pw_dir=str(host.home))), \
                 patch.object(guarded, 'datetime') as clock:
             clock.now.return_value = self.now
@@ -403,22 +436,138 @@ class GuardedAppleTests(unittest.TestCase):
         self.assertTrue((self.host.payload / 'state').is_file())
         self.assertFalse((self.storage / 'p4-clean').exists())
 
+    def simulate_runner(self, argv, **options):
+        executable, flag, run_id, nonce, action, app_id, canary = argv
+        host = self.host
+        self.assertEqual((executable, flag, run_id, app_id),
+                         (host.app / guarded.RUNNER, '--p4-live', host.run_id, self.run.app_id))
+        self.assertEqual(options['cwd'], self.work)
+        self.assertEqual(options['env'], {'PATH': '/usr/bin:/bin', 'LC_ALL': 'C'})
+        self.assertEqual(options['stdin'], subprocess.PIPE)
+        self.assertEqual(options['stderr'], subprocess.STDOUT)
+        self.assertEqual(canary, self.work.parent / ('.p4-sandbox-' + nonce) / 'canary')
+        self.assertFalse(canary.is_relative_to(self.work))
+        self.assertEqual(stat.S_IMODE(canary.parent.lstat().st_mode), 0o700)
+        info = canary.lstat()
+        self.assertEqual(info.st_uid, host.uid)
+        self.assertTrue(stat.S_ISREG(info.st_mode))
+        self.assertEqual(stat.S_IMODE(info.st_mode), 0o600)
+        with canary.open('r+b') as probe:
+            self.assertEqual(probe.read(), b'')
+        process = Mock(pid=1234)
+        process.poll.return_value = None
+        proof = (f'P4_SANDBOX {nonce} 1234 {host.uid} {action} {guarded.BUNDLE_ID} '
+                 'isolated-user-v1 container=verified read=EPERM write=EPERM\n').encode()
+        options['stdout'].write(proof)
+        options['stdout'].flush()
+
+        def acknowledge(data):
+            self.assertEqual(data, b'\x01')
+            self.assertFalse(canary.parent.exists())
+            self.run.event.assert_called_with(
+                'guarded-apple-launch', nonce=nonce, process_id=process.pid, action=action,
+                engine_code_sha256=host.engine_pin, storage_mode=self.guard.STORAGE_MODE,
+                sandbox_policy='signed-app-sandbox-v1', uid=host.uid, bundle_id=guarded.BUNDLE_ID,
+                container_verified=True, outside_read_denied=True, outside_write_denied=True)
+
+        process.stdin.write.side_effect = acknowledge
+        return process
+
     def test_fresh_signed_measurements_required_for_direct_guarded_exec(self):
         host = self.host
         host.app = self.work / guarded.APP_NAME
         host.installed = {'engine_code_sha256': host.engine_pin}
         with patch.object(host, 'check_user'), patch.object(host, 'verify_signed_app',
-                return_value=host.installed) as verify, patch.object(guarded.subprocess, 'Popen') as spawn:
+                return_value=host.installed) as verify, \
+                patch.object(guarded.subprocess, 'Popen', side_effect=self.simulate_runner) as spawn:
             nonce, pid = host.start('update')
-            self.assertEqual(spawn.call_args.args[0], [self.guard.SANDBOX_EXEC, '-p', self.guard.SANDBOX_PROFILE,
-                             host.app / guarded.RUNNER, '--p4-live', host.run_id, nonce, 'update', self.run.app_id])
-            self.assertEqual(pid, spawn.return_value.pid)
-            self.assertEqual(set(spawn.call_args.kwargs['env']), {'PATH', 'LC_ALL'})
+            self.assertEqual((nonce, pid), (host.first_nonce, 1234))
+            host.process.stdin.write.assert_called_once_with(b'\x01')
+            host.process.stdin.close.assert_called_once()
             verify.return_value = {'engine_code_sha256': 'b' * 64}
             with self.assertRaisesRegex(apple.AppleError, 'changed'):
                 host.start('probe')
             self.assertEqual(verify.call_count, 2)
             spawn.assert_called_once()
+
+    def test_each_action_requires_its_own_sandbox_confirmation_before_engine_start(self):
+        host = self.host
+        self.mark_owned(host)
+        host.app = self.work / guarded.APP_NAME
+        host.installed = {'engine_code_sha256': host.engine_pin}
+        with patch.object(host, 'check_user'), patch.object(host, 'verify_signed_app', return_value=host.installed), \
+                patch.object(guarded.subprocess, 'Popen', side_effect=self.simulate_runner) as spawn:
+            for action in ('update', 'enroll', 'probe', 'refused-update', 'cleanup'):
+                host.closing = action == 'cleanup'
+                host.start(action)
+                host.process.stdin.write.assert_called_once_with(b'\x01')
+                host.process.stdin.close.assert_called_once()
+            self.assertEqual(len({call.args[0][-1] for call in spawn.call_args_list}), 5)
+            self.assertEqual(self.run.event.call_count, 5)
+
+    def test_failed_spawn_removes_only_its_own_probe(self):
+        host = self.host
+        host.app = self.work / guarded.APP_NAME
+        host.installed = {'engine_code_sha256': host.engine_pin}
+        nonce = uuid.uuid4()
+        directory = self.work.parent / ('.p4-sandbox-' + nonce.hex)
+        with patch.object(host, 'check_user'), patch.object(host, 'verify_signed_app', return_value=host.installed), \
+                patch.object(uuid, 'uuid4', return_value=nonce), \
+                patch.object(guarded.subprocess, 'Popen', side_effect=OSError('failed spawn')) as spawn:
+            with self.assertRaisesRegex(OSError, 'failed spawn'):
+                host.start('update')
+            self.assertFalse(directory.exists())
+            directory.mkdir()
+            (directory / 'canary').write_bytes(b'foreign')
+            with self.assertRaises(FileExistsError):
+                host.start('update')
+            self.assertEqual((directory / 'canary').read_bytes(), b'foreign')
+            spawn.assert_called_once()
+            self.run.event.assert_not_called()
+
+    def test_handshake_rejects_missing_stale_wrong_or_unconfirmed_evidence(self):
+        host = self.host
+        self.mark_owned(host)
+        host.app = self.work / guarded.APP_NAME
+        host.installed = {'engine_code_sha256': host.engine_pin}
+        for fault in ('missing', 'partial', 'duplicate', 'nonce', 'pid', 'uid', 'action', 'container',
+                      'bundle', 'storage', 'read', 'write', 'premature', 'exit', 'changed-probe'):
+            def launch(argv, **options):
+                process = self.simulate_runner(argv, **options)
+                if fault == 'exit':
+                    process.poll.return_value = 2
+                if fault == 'changed-probe':
+                    argv[-1].chmod(0o400)
+                return process
+
+            def log():
+                raw = host.launch_log.read_bytes()
+                return {
+                    'missing': b'', 'partial': raw[:-1], 'duplicate': raw + raw,
+                    'nonce': raw.replace(raw.split()[1], b'0' * 32),
+                    'pid': raw.replace(b' 1234 ', b' 1235 '),
+                    'uid': raw.replace(f' 1234 {host.uid} '.encode(), b' 1234 999999 '),
+                    'action': raw.replace(b' probe ', b' update '),
+                    'container': raw.replace(b'container=verified', b'container=unknown'),
+                    'bundle': raw.replace(guarded.BUNDLE_ID.encode(), b'foreign'),
+                    'storage': raw.replace(b'isolated-user-v1', b'other'),
+                    'read': raw.replace(b'read=EPERM', b'read=ENOENT'),
+                    'write': raw.replace(b'write=EPERM', b'write=EACCES'),
+                    'premature': b'P4_LIVE {}\n' + raw,
+                }.get(fault, raw)
+
+            with self.subTest(fault=fault), patch.object(host, 'check_user'), \
+                    patch.object(host, 'verify_signed_app', return_value=host.installed), \
+                    patch.object(guarded.subprocess, 'Popen', side_effect=launch), \
+                    patch.object(host, 'read_launch_log', side_effect=log):
+                with self.assertRaises(apple.AppleError):
+                    host.start('probe')
+                process = self.run.processes[-1]
+                process.stdin.write.assert_not_called()
+                process.stdin.close.assert_called_once()
+                self.run.stop.assert_called_with(process)
+                self.run.event.assert_not_called()
+                self.assertEqual(list(self.work.parent.glob('.p4-sandbox-*')), [])
 
     def test_observations_require_live_process_exact_nonce_rendering_provider_and_persistent_data(self):
         host = self.host

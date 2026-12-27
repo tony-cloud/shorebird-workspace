@@ -241,7 +241,8 @@ def disposable_fixture(receipt, events):
     def launch(action, nonce, pid):
         return dict(type='guarded-apple-launch', action=action, nonce=nonce, process_id=pid,
                     storage_mode=host['storage_mode'], engine_code_sha256=engine,
-                    sandbox_profile_sha256=digest('sandbox'))
+                    sandbox_policy='signed-app-sandbox-v1', uid=host['uid'], bundle_id=host['bundle_id'],
+                    container_verified=True, outside_read_denied=True, outside_write_denied=True)
 
     rows = []
     marker = None
@@ -354,6 +355,43 @@ class MatrixTest(unittest.TestCase):
         ):
             with self.subTest(kind=kind, changes=changes):
                 self.reject_event(kind, changes, pair=2)
+
+    def test_disposable_launch_and_observation_must_share_a_stage(self):
+        for pair in self.pairs[2:]:
+            disposable_fixture(*pair)
+        path = self.pairs[2][1]
+        rows = [json.loads(line) for line in path.read_text().splitlines()]
+        launch = next(i for i, row in enumerate(rows) if row['type'] == 'guarded-apple-launch')
+        previous_finish = max(i for i, row in enumerate(rows[:launch]) if row['type'] == 'stage-finish')
+        rows.insert(previous_finish, rows.pop(launch))
+        path.write_text(''.join(json.dumps(row) + '\n' for row in rows))
+        self.run_cli(self.pairs, 1)
+
+    def test_disposable_requires_signed_sandbox_on_every_launch(self):
+        for pair in self.pairs[2:]:
+            disposable_fixture(*pair)
+        kind = 'guarded-apple-launch'
+        rows = [json.loads(line) for line in self.pairs[2][1].read_text().splitlines()]
+        launches = [row for row in rows if row['type'] == kind]
+        self.assertEqual({row['action'] for row in launches}, {'update', 'probe', 'enroll', 'refused-update', 'cleanup'})
+        for index, row in enumerate(launches):
+            with self.subTest(action=row['action'], index=index):
+                self.reject_event(kind, dict(outside_read_denied=False), index=index, pair=2)
+        for changes in (
+            dict(sandbox_policy='unknown'), dict(sandbox_profile_sha256=digest('sandbox')),
+            dict(uid=502), dict(uid=501.0), dict(bundle_id='foreign'),
+            dict(container_verified=False), dict(container_verified=1), dict(outside_read_denied=1),
+            dict(outside_write_denied=False), dict(outside_write_denied=1),
+        ):
+            with self.subTest(changes=changes):
+                self.reject_event(kind, changes, pair=2)
+        for row in launches:
+            for field in ('sandbox_policy', 'uid', 'bundle_id', 'container_verified',
+                          'outside_read_denied', 'outside_write_denied'):
+                del row[field]
+            row['sandbox_profile_sha256'] = digest('sandbox')
+        self.pairs[2][1].write_text(''.join(json.dumps(row) + '\n' for row in rows))
+        self.run_cli(self.pairs, 1)
 
     def test_disposable_paid_keys_and_unchanged_refusal_metadata(self):
         for pair in self.pairs[2:]:
