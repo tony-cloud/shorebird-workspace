@@ -200,6 +200,7 @@ flutter:
 class GuardedApple(apple.DaliMaster):
     observation_tag = b'P4_LIVE '
     observation_name = 'P4 Live'
+    stop_before_refusal_evidence = True
 
     def __init__(self, run):
         super().__init__(run)

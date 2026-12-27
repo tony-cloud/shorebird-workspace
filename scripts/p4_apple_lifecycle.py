@@ -512,6 +512,7 @@ LAUNCH_FAILURES = {
 class DaliMaster:
     observation_tag = b'P4_DALIMASTER '
     observation_name = 'DaliMaster'
+    stop_before_refusal_evidence = False
 
     def __init__(self, run):
         self.run = run
@@ -956,6 +957,7 @@ class DaliMaster:
     def refused_start(self, started):
         from hardened_lifecycle import parse_integrity
         nonce, pid = started
+        child = self.process if self.stop_before_refusal_evidence else None
 
         def refused():
             raw = self.read_launch_log()
@@ -966,6 +968,16 @@ class DaliMaster:
 
         result = self.run.wait_for(refused, self.run.args.observation_timeout,
                                    'Tampered final host did not report admission refusal')
+        if self.stop_before_refusal_evidence:
+            require(child is not None and child is self.process and child.pid == pid,
+                    'Refused launch no longer matches the tracked process')
+            # Keep the log until shutdown output has been checked. stop_app unlinks it.
+            self.run.stop(child)
+            require(child.poll() is not None, 'Refused process did not exit')
+            self.process = None
+            final = refused()
+            require(result['outcome'] == 'refused' and final == result,
+                    'Admission refusal was missing or changed during shutdown')
         self.run.event('macos-interpreter-startup-refusal', nonce=nonce, process_id=pid,
                        integrity=result, dart_observation=False)
         return result

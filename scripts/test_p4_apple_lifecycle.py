@@ -244,6 +244,13 @@ class LaunchDiagnosticsTests(unittest.TestCase):
             self.app.read_observation(self.started, self.wait_once)
         self.run_state.event.assert_called_once_with('macos-launch-failure', categories=['timeout'])
 
+    def test_dalimaster_refusal_leaves_shutdown_to_the_host(self):
+        self.run_state.wait_for = self.wait_once
+        self.app.launch_log.write_bytes(b'Shorebird installed policy refused (config_digest_mismatch).\n')
+        self.assertEqual(self.app.refused_start(self.started)['code'], 'config_digest_mismatch')
+        self.run_state.stop.assert_not_called()
+        self.run_state.event.assert_called_once()
+
     def test_empty_nonce_does_not_prove_channel_failure_or_satisfy_observation(self):
         self.app.launch_log.write_bytes(b'P4_DALIMASTER {"nonce":"","failed":true}\n')
         with self.assertRaisesRegex(harness.LifecycleError, 'timed out'):

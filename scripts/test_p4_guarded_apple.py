@@ -215,15 +215,56 @@ class GuardedAppleTests(unittest.TestCase):
             self.assertEqual(len(signed), 3)
 
     def test_refusal_requires_no_live_dart_entry_and_rejects_legacy_output_as_observation(self):
+        child = self.host.process = Mock(pid=100)
+        child.poll.return_value = -15
         self.host.read_launch_log = lambda: b'Shorebird installed policy refused (config_digest_mismatch).\n'
         self.assertEqual(self.host.refused_start(('matching', 100)),
                          {'outcome': 'refused', 'code': 'config_digest_mismatch', 'micros': None})
+        self.run.stop.assert_called_once_with(child)
+        self.assertIsNone(self.host.process)
+        self.run.event.assert_called_once()
         self.host.read_launch_log = lambda: b'P4_LIVE {"nonce":"matching"}\n'
         with self.assertRaisesRegex(apple.AppleError, 'entry point'):
             self.host.refused_start(('matching', 100))
         self.host.read_launch_log = lambda: b'P4_DALIMASTER {"nonce":"matching"}\n'
         with self.assertRaisesRegex(apple.AppleError, 'P4 Live process exited before'):
             self.host.read_observation(('matching', 100), self.run.wait_for)
+
+    def test_refusal_rechecks_bounded_log_after_shutdown_before_emitting_evidence(self):
+        log = self.host.launch_log = self.work / 'launch.log'
+        initial = b'Shorebird installed policy refused (config_digest_mismatch).\n'
+        for delayed in (b'P4_LIVE {"nonce":"matching"}\n',
+                        b'Shorebird installed policy refused (module_mismatch).\n',
+                        b'x' * (4 * 1024 * 1024)):
+            with self.subTest(prefix=delayed[:24]):
+                child = self.host.process = Mock(pid=100)
+                child.poll.return_value = None
+                log.write_bytes(initial)
+
+                def shutdown(process):
+                    self.assertIs(process, child)
+                    with log.open('ab') as stream:
+                        stream.write(delayed)
+                    process.poll.return_value = -15
+
+                self.run.stop.side_effect = shutdown
+                with self.assertRaises(apple.AppleError):
+                    self.host.refused_start(('matching', 100))
+                self.assertIsNone(self.host.process)
+                self.run.event.assert_not_called()
+
+    def test_refusal_requires_the_tracked_child_to_exit(self):
+        child = self.host.process = Mock(pid=100)
+        child.poll.return_value = None
+        self.host.read_launch_log = lambda: b'Shorebird installed policy refused (config_digest_mismatch).\n'
+        with self.assertRaisesRegex(apple.AppleError, 'tracked process'):
+            self.host.refused_start(('matching', 101))
+        self.run.stop.assert_not_called()
+        with self.assertRaisesRegex(apple.AppleError, 'did not exit'):
+            self.host.refused_start(('matching', 100))
+        self.run.stop.assert_called_once_with(child)
+        self.assertIs(self.host.process, child)
+        self.run.event.assert_not_called()
 
     def test_no_launch_or_container_access_for_wrong_user(self):
         for uid, euid in ((0, 0), (0, 501), (501, 0), (502, 501)):
