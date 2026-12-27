@@ -24,6 +24,21 @@ import selection_v3 as wire
 
 
 class LifecycleTests(unittest.TestCase):
+    def test_clean_base_diagnoses_admission_update_and_provisioning_separately(self):
+        provider = {'signing': [], 'wrapping': [], 'wrapped_entries': 0}
+        event = {'result': 0, 'integrity': {'outcome': 'passed'}, 'provider': provider}
+        traffic = live.DeviceTraffic(attempts=['check'], operations=[('check', 200)])
+        live.check_clean_base(event, traffic)
+        for change, reason in (({'integrity': {'outcome': 'unknown'}}, 'admission'),
+                               ({'result': -1}, 'SHOREBIRD_NO_UPDATE'), ({'result': False}, 'SHOREBIRD_NO_UPDATE'),
+                               ({'provider': {**provider, 'signing': ['key']}}, 'created installation keys'),
+                               ({'provider': {**provider, 'wrapping': ['key']}}, 'created installation keys')):
+            with self.subTest(change=change), self.assertRaisesRegex(live.LifecycleError, reason):
+                live.check_clean_base({**event, **change}, traffic)
+        for operation in ('challenge', 'redeem'):
+            with self.subTest(operation=operation), self.assertRaisesRegex(live.LifecycleError, 'provisioning'):
+                live.check_clean_base(event, live.DeviceTraffic(attempts=[operation]))
+
     def test_issuer_imports_installed_packages_outside_working_directory(self):
         with tempfile.TemporaryDirectory() as root:
             work = Path(root)

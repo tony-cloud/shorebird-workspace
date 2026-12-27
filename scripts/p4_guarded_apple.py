@@ -46,6 +46,7 @@ MACOS_FILES = (
       for size in (16, 32, 64, 128, 256, 512, 1024)),
 )
 FIXTURE_FILES = (
+    'scripts/hardened_lifecycle.py',
     'scripts/p4_guarded_apple.py', 'scripts/p4_apple_lifecycle.py', 'scripts/p4_apple_host_sign.py',
     'scripts/macos_engine_code_digest.py', 'testapps/p4_dalimaster/macos/P4Observation.swift',
     'testapps/p4_live/macos/Observation.swift.template', 'testapps/p4_live/macos/main.dart.inc',
@@ -560,8 +561,13 @@ class GuardedApple(apple.DaliMaster):
         provider = apple.validate_provider(raw['provider'], self.group)
         require(provider is not None, 'Missing native Keychain observation')
         self.saw_installation_key |= bool(provider['signing'])
+        integrity = parse_integrity(log)
+        require(raw.get('admitted') is True, 'Native macOS startup admission did not return ok')
+        require(integrity['outcome'] in ('passed', 'unknown'),
+                'Native macOS admission conflicts with a logged refusal')
+        integrity.update(outcome='passed', source='shorebird_integrity_status')
         details = {name: raw[name] for name in ('nonce', 'content', 'running', 'next', 'result')}
-        details.update(integrity=parse_integrity(log), provider=provider,
+        details.update(integrity=integrity, provider=provider,
                        selection=self.run.validate_status(raw['selection']), process_id=started[1],
                        app_data_sha256=wire.H(self.first_nonce.encode()))
         if raw['rendered'] is True:

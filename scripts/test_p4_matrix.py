@@ -256,6 +256,7 @@ def disposable_fixture(receipt, events):
             if row['type'] == 'app-observation':
                 marker = marker or digest(row['nonce'])
                 row['app_data_sha256'] = marker
+                row['integrity']['source'] = 'shorebird_integrity_status'
                 row['provider']['group'] = host['app_group']
                 if row['result'] is None:
                     action = 'probe'
@@ -366,6 +367,19 @@ class MatrixTest(unittest.TestCase):
         rows.insert(previous_finish, rows.pop(launch))
         path.write_text(''.join(json.dumps(row) + '\n' for row in rows))
         self.run_cli(self.pairs, 1)
+
+    def test_disposable_app_observations_require_integrity_status(self):
+        for pair in self.pairs[2:]:
+            disposable_fixture(*pair)
+        for integrity in (
+            dict(outcome='passed'),
+            dict(outcome='passed', source='launch-output'),
+            dict(outcome='unknown', source='shorebird_integrity_status'),
+            dict(outcome='refused', source='shorebird_integrity_status'),
+        ):
+            with self.subTest(integrity=integrity):
+                self.reject_event('app-observation', dict(integrity=integrity), pair=2)
+        self.reject_event('app-observation', dict(integrity=dict(outcome='passed')), index=-1, pair=2)
 
     def test_disposable_requires_signed_sandbox_on_every_launch(self):
         for pair in self.pairs[2:]:

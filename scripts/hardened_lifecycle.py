@@ -51,7 +51,7 @@ from typing import Callable
 
 PASSED = re.compile(r'Integrity check passed \((\d+) us\)')
 REFUSED_UPDATER = re.compile(r'integrity check failed: ([a-z_]+)(?: \([^)]*\))*(?: \((\d+) us\))?')
-REFUSED_ENGINE = re.compile(r'Shorebird integrity check failed \(([a-z_]+)\)')
+REFUSED_ENGINE = re.compile(r'Shorebird (?:integrity check failed|installed policy refused) \(([a-z_]+)\)')
 MANIFEST_PREFIX = 'shorebird_build_manifest:'
 
 EXPECTED = {
@@ -85,7 +85,7 @@ def parse_integrity(text: str) -> dict:
 
 def integrity_lines(text: str) -> list[str]:
     return [line.strip() for line in text.splitlines()
-            if 'ntegrity check' in line or 'Integrity check refused' in line]
+            if 'ntegrity check' in line or REFUSED_ENGINE.search(line)]
 
 
 # --- mutations ---------------------------------------------------------------

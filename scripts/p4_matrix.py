@@ -156,7 +156,11 @@ def check_observations(receipt, observations):
         require(app['app_data_sha256'] == marker and app['content'] == content
                 and type(app['running']) is int and app['running'] == numbers[content]
                 and type(app['next']) is int and app['next'] >= 0, 'unexpected installed app state')
-        if not tampered:
+        if 'apple_disposable' in receipt:
+            require(app['integrity']['outcome'] == 'passed'
+                    and app['integrity']['source'] == 'shorebird_integrity_status',
+                    'missing guarded macOS integrity confirmation')
+        elif not tampered:
             require(app['integrity']['outcome'] in ('passed', 'unknown'), 'unexpected admission refusal')
         # The race observer reads the process directly, without recording a traffic summary.
         if not race:

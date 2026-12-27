@@ -1027,6 +1027,16 @@ def validate_provider(provider):
     return result
 
 
+def check_clean_base(event, traffic):
+    require(event['integrity']['outcome'] == 'passed', 'Clean BASE startup admission did not pass')
+    require(type(event['result']) is int and event['result'] == 0, 'Clean BASE check expected SHOREBIRD_NO_UPDATE')
+    require(not event['provider']['signing'] and not event['provider']['wrapping']
+            and not event['provider']['wrapped_entries'], 'Clean BASE created installation keys')
+    require(not {'challenge', 'redeem'}.intersection(traffic.attempts)
+            and not traffic.statuses('challenge') and not traffic.statuses('redeem'),
+            'Clean BASE requested installation key provisioning')
+
+
 def adb_listener_owner(report, pid, port):
     entries = report.splitlines()
     return ({line for line in entries if line.startswith(b'p')} == {f'p{pid}'.encode()}
@@ -2477,9 +2487,7 @@ class Lifecycle:
             grant, grant_hash, query = self.check(traffic, 'base')
             self.current_grant = grant, grant_hash
             self.installation = query['client_id_hash']
-            require(event['result'] == 0 and event['integrity']['outcome'] == 'passed' and
-                    not event['provider']['signing'] and not traffic.statuses('challenge') and
-                    not traffic.statuses('redeem'), 'BASE check unexpectedly needed installation keys')
+            check_clean_base(event, traffic)
         with self.stage('stock-patch-finalization-and-mapping', 'stock-publisher'):
             self.publish('paid-first', 'paid-first')
             self.publish('paid-second', 'paid-second')

@@ -131,8 +131,12 @@ class GuardedAppleTests(unittest.TestCase):
         self.assertNotIn(apple.DaliMaster.observation_tag.decode(), dart)
         for token in ('shorebird_begin_installation_enrollment_v3', 'shorebird_complete_installation_enrollment_v3',
                       'shorebird_update_with_result', 'shorebird_selection_status_json', 'RenderParagraph',
+                      'shorebird_integrity_status', "_readCString(status) == 'ok'", "'admitted': admitted",
                       "action == 'cleanup'", 'windowVisible', 'data_marker'):
             self.assertIn(token, dart)
+        self.assertLess(dart.index('final admitted = _admissionPassed()'), dart.index('if (!admitted) throw'))
+        self.assertLess(dart.index('if (!admitted) throw'), dart.index('final running = _runningPatch()'))
+        self.assertLess(dart.index('if (!admitted) throw'), dart.index('Isolate.run(_performUpdate)'))
         self.assertEqual(self.host.source_snapshot, self.host.native_source_snapshot())
         (project / 'pubspec.lock').write_text('changed')
         self.assertNotEqual(self.host.source_snapshot, self.host.native_source_snapshot())
@@ -211,6 +215,9 @@ class GuardedAppleTests(unittest.TestCase):
             self.assertEqual(len(signed), 3)
 
     def test_refusal_requires_no_live_dart_entry_and_rejects_legacy_output_as_observation(self):
+        self.host.read_launch_log = lambda: b'Shorebird installed policy refused (config_digest_mismatch).\n'
+        self.assertEqual(self.host.refused_start(('matching', 100)),
+                         {'outcome': 'refused', 'code': 'config_digest_mismatch', 'micros': None})
         self.host.read_launch_log = lambda: b'P4_LIVE {"nonce":"matching"}\n'
         with self.assertRaisesRegex(apple.AppleError, 'entry point'):
             self.host.refused_start(('matching', 100))
@@ -574,7 +581,7 @@ class GuardedAppleTests(unittest.TestCase):
         self.mark_owned(host)
         nonce = uuid.uuid4().hex
         event = {'content': 'paid-first', 'running': 1, 'next': 1, 'result': None, 'selection': None,
-                 'data_marker': host.first_nonce, 'nonce': nonce, 'rendered': True,
+                 'data_marker': host.first_nonce, 'nonce': nonce, 'rendered': True, 'admitted': True,
                  'provider': {'store': 'AppleDataProtectionKeychain', 'group': host.group,
                               'signing': ['device_local_keychain'], 'wrapping': ['device_local_keychain'],
                               'wrapped_entries': 1}}
@@ -582,6 +589,8 @@ class GuardedAppleTests(unittest.TestCase):
         host.process.poll.return_value = None
         host.read_launch_log = lambda: b'P4_LIVE ' + json.dumps(event).encode() + b'\n'
         details = host.report((nonce, 100), 'offline', ui=True)
+        self.assertEqual(details['integrity'], {'outcome': 'passed', 'micros': None, 'code': None,
+                                                'source': 'shorebird_integrity_status'})
         self.assertEqual(details['rendered_content'], 'paid-first')
         self.assertEqual(details['app_data_sha256'], apple.wire.H(host.first_nonce.encode()))
         for change in ({'rendered': False}, {'data_marker': uuid.uuid4().hex},
@@ -593,6 +602,24 @@ class GuardedAppleTests(unittest.TestCase):
             host.report((nonce, 100), 'offline', ui=True)
         with self.assertRaises(apple.AppleError):
             host.report((uuid.uuid4().hex, 100), 'offline', ui=True)
+
+    def test_base_requires_native_admission_and_rejects_conflicting_logs(self):
+        host = self.host
+        self.mark_owned(host)
+        start = (host.first_nonce, 100)
+        event = {'content': 'base', 'running': 0, 'next': 0, 'result': 0, 'selection': None,
+                 'data_marker': host.first_nonce, 'nonce': host.first_nonce, 'rendered': True,
+                 'provider': {'store': 'AppleDataProtectionKeychain', 'group': host.group,
+                              'signing': [], 'wrapping': [], 'wrapped_entries': 0}}
+        host.read_observation = Mock(return_value=(event, 'Integrity check passed (8 us)'))
+        for change in ({}, {'admitted': False}, {'admitted': 1}):
+            with patch.dict(event, change), self.assertRaisesRegex(apple.AppleError, 'admission'):
+                host.report(start, 'clean-installed-signed-base')
+        event['admitted'] = True
+        self.assertEqual(host.report(start, 'clean-installed-signed-base')['integrity']['micros'], 8)
+        host.read_observation.return_value = (event, 'Shorebird installed policy refused (config_digest_mismatch)')
+        with self.assertRaisesRegex(apple.AppleError, 'logged refusal'):
+            host.report(start, 'clean-installed-signed-base')
 
     def test_engine_pin_requires_thin_arm64_canaries_and_normalized_digest(self):
         from p4_apple_host_sign import NativeTools

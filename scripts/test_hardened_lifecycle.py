@@ -100,6 +100,16 @@ class ParseTest(unittest.TestCase):
         self.assertEqual(hl.parse_integrity(updater + '\n' + engine)['outcome'], 'ambiguous')
         self.assertEqual(hl.parse_integrity('nothing here')['outcome'], 'unknown')
 
+    def test_installed_policy_refusal_is_retained_even_after_a_pass(self):
+        refusal = ('[ERROR:flutter/shell/common/shorebird/updater.cc(86)] Shorebird installed policy refused '
+                   '(config_digest_mismatch). Reinstall the app from its original source.')
+        text = 'Integrity check passed (5 us)\n' + refusal
+        self.assertEqual(hl.parse_integrity(text),
+                         {'outcome': 'refused', 'code': 'config_digest_mismatch', 'micros': None})
+        self.assertIn(refusal, hl.integrity_lines(text))
+        self.assertEqual(hl.parse_integrity(text + '\nintegrity check failed: module_mismatch')['outcome'],
+                         'ambiguous')
+
 
 class MutationTest(unittest.TestCase):
     def test_config_tamper_redirects_base_url_above_the_manifest(self):

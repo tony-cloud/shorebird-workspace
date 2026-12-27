@@ -1,3 +1,13 @@
+// The updater writes its macOS success log to os_log, outside the launch pipe.
+bool _admissionPassed() {
+  final status = _updater()
+      .lookupFunction<Pointer<Uint8> Function(), Pointer<Uint8> Function()>(
+        'shorebird_integrity_status',
+      )();
+  // This is a static string owned by the updater.
+  return status != nullptr && _readCString(status) == 'ok';
+}
+
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   final marker = GlobalKey();
@@ -26,6 +36,8 @@ Future<void> main() async {
       debugPrint('P4_LIVE ${jsonEncode(cleanup)}');
       return;
     }
+    final admitted = _admissionPassed();
+    if (!admitted) throw StateError('Startup admission failed');
     final running = _runningPatch();
     final result = switch (action) {
       'probe' => null,
@@ -38,6 +50,7 @@ Future<void> main() async {
     final observation = {
       'nonce': nonce,
       'content': _content,
+      'admitted': admitted,
       'running': running,
       'next': _nextPatch(),
       'selection': _selectionStatus(),
