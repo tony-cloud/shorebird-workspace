@@ -127,8 +127,15 @@
   },
   "benchmark": {
     "host": "macos-arm64",
-    "status": "passed_noisy_host",
-    "report": "hardening-p5-benchmark-20261230.json"
+    "baseline": "Pre-3.50.4, Dart 87a054f6",
+    "status": "passed_idle",
+    "report": "hardening-p5-benchmark-idle-20261230.json",
+    "gate": "hardening-p6-acceptance-idle-20261230.json",
+    "initial_run": {
+      "status": "passed_noisy_host",
+      "report": "hardening-p5-benchmark-20261230.json",
+      "gate": "hardening-p6-acceptance-20261230.json"
+    }
   },
   "scope_limits": [
     "The P6 universal macOS package reused existing engine binaries. The fresh Dart builds above ran separately.",

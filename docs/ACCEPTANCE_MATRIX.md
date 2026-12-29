@@ -33,12 +33,15 @@ and [transport checks](validation/hardening-p5-transport-20261230.json)
 passed. Dart exercised HTTPS on loopback and the SPKI policy checks ran
 offline. The updater suite passed 579 tests with one ignored.
 
-Across 100 pairs in the [macOS ARM64 benchmark](validation/hardening-p5-benchmark-20261230.json),
+Both macOS ARM64 runs compared 100 pairs on the pre-3.50.4 baseline
+(Dart `87a054f6`). [Under load](validation/hardening-p5-benchmark-20261230.json),
 the diversified build increased p95 in-process cold start by 4.72%, workload
-CPU time by 2.89% and peak RSS by 0.004% relative to the control. The host
-was under load, so the [P6 gate](validation/hardening-p6-acceptance-20261230.json)
-recorded `passed_noisy_host`. Idle-host performance remains unverified and
-no target qualified for production.
+CPU time by 2.89% and peak RSS by 0.004% relative to the control. The
+[first P6 gate](validation/hardening-p6-acceptance-20261230.json) recorded
+`passed_noisy_host`. On the [idle rerun](validation/hardening-p5-benchmark-idle-20261230.json),
+p95 cold start fell 0.81%, workload CPU time rose 2.42% and peak RSS stayed
+unchanged. The [second P6 gate](validation/hardening-p6-acceptance-idle-20261230.json)
+recorded `passed_idle`. Neither run qualified any target for production.
 
 | P6 target | Evidence and scope |
 | --- | --- |

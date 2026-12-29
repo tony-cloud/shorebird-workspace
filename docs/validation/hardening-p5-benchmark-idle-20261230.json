@@ -1,0 +1,2132 @@
+{
+  "budget_assessment": {
+    "cold_start_inproc_within_budget": true,
+    "cpu_within_budget": true,
+    "device_frame_time": "unmeasured (host harness has no Flutter rasterizer)",
+    "host_contended": false,
+    "host_idle": true,
+    "rss_within_budget": true
+  },
+  "budgets": {
+    "rss_max_pct": 10.0,
+    "startup_cpu_max_pct": 5.0
+  },
+  "canonical": {
+    "cold_start_inproc_ms": {
+      "p50": 3.319,
+      "p95": 3.62405
+    },
+    "install_verify_ms": {
+      "p50": 0.0895,
+      "p95": 0.11105
+    },
+    "iterations": 100,
+    "peak_rss_kib": {
+      "p50": 20368.0,
+      "p95": 20400.0
+    },
+    "process_wall_ms": {
+      "p50": 21.493770880624652,
+      "p95": 22.81351207057014
+    },
+    "samples": [
+      {
+        "cold_start_inproc_ms": 18.549,
+        "install_verify_ms": 2.207,
+        "peak_rss_kib": 20352.0,
+        "process_wall_ms": 76.59099996089935,
+        "result": 211503242,
+        "run_index": 0,
+        "workload_cpu_ms": 6.571,
+        "workload_exec_ms": 6.984
+      },
+      {
+        "cold_start_inproc_ms": 3.625,
+        "install_verify_ms": 0.117,
+        "peak_rss_kib": 20368.0,
+        "process_wall_ms": 21.55225002206862,
+        "result": 211503242,
+        "run_index": 3,
+        "workload_cpu_ms": 6.403,
+        "workload_exec_ms": 6.4
+      },
+      {
+        "cold_start_inproc_ms": 3.373,
+        "install_verify_ms": 0.094,
+        "peak_rss_kib": 20352.0,
+        "process_wall_ms": 21.824125200510025,
+        "result": 211503242,
+        "run_index": 4,
+        "workload_cpu_ms": 6.386,
+        "workload_exec_ms": 6.381
+      },
+      {
+        "cold_start_inproc_ms": 3.13,
+        "install_verify_ms": 0.084,
+        "peak_rss_kib": 20352.0,
+        "process_wall_ms": 21.37250010855496,
+        "result": 211503242,
+        "run_index": 7,
+        "workload_cpu_ms": 6.415,
+        "workload_exec_ms": 6.413
+      },
+      {
+        "cold_start_inproc_ms": 3.179,
+        "install_verify_ms": 0.085,
+        "peak_rss_kib": 20400.0,
+        "process_wall_ms": 21.180250216275454,
+        "result": 211503242,
+        "run_index": 8,
+        "workload_cpu_ms": 6.354,
+        "workload_exec_ms": 6.352
+      },
+      {
+        "cold_start_inproc_ms": 3.33,
+        "install_verify_ms": 0.094,
+        "peak_rss_kib": 20384.0,
+        "process_wall_ms": 20.556333009153605,
+        "result": 211503242,
+        "run_index": 11,
+        "workload_cpu_ms": 6.517,
+        "workload_exec_ms": 6.536
+      },
+      {
+        "cold_start_inproc_ms": 3.122,
+        "install_verify_ms": 0.103,
+        "peak_rss_kib": 20336.0,
+        "process_wall_ms": 20.902999909594655,
+        "result": 211503242,
+        "run_index": 12,
+        "workload_cpu_ms": 6.465,
+        "workload_exec_ms": 6.462
+      },
+      {
+        "cold_start_inproc_ms": 3.254,
+        "install_verify_ms": 0.082,
+        "peak_rss_kib": 20368.0,
+        "process_wall_ms": 20.82995790988207,
+        "result": 211503242,
+        "run_index": 15,
+        "workload_cpu_ms": 6.378,
+        "workload_exec_ms": 6.379
+      },
+      {
+        "cold_start_inproc_ms": 3.203,
+        "install_verify_ms": 0.086,
+        "peak_rss_kib": 20384.0,
+        "process_wall_ms": 19.954832969233394,
+        "result": 211503242,
+        "run_index": 16,
+        "workload_cpu_ms": 6.643,
+        "workload_exec_ms": 6.649
+      },
+      {
+        "cold_start_inproc_ms": 3.39,
+        "install_verify_ms": 0.093,
+        "peak_rss_kib": 20336.0,
+        "process_wall_ms": 21.060291910544038,
+        "result": 211503242,
+        "run_index": 19,
+        "workload_cpu_ms": 6.381,
+        "workload_exec_ms": 6.377
+      },
+      {
+        "cold_start_inproc_ms": 3.339,
+        "install_verify_ms": 0.09,
+        "peak_rss_kib": 20368.0,
+        "process_wall_ms": 21.435874979943037,
+        "result": 211503242,
+        "run_index": 20,
+        "workload_cpu_ms": 6.459,
+        "workload_exec_ms": 6.456
+      },
+      {
+        "cold_start_inproc_ms": 3.207,
+        "install_verify_ms": 0.085,
+        "peak_rss_kib": 20384.0,
+        "process_wall_ms": 21.342499880120158,
+        "result": 211503242,
+        "run_index": 23,
+        "workload_cpu_ms": 6.369,
+        "workload_exec_ms": 6.366
+      },
+      {
+        "cold_start_inproc_ms": 3.61,
+        "install_verify_ms": 0.087,
+        "peak_rss_kib": 20384.0,
+        "process_wall_ms": 21.922416985034943,
+        "result": 211503242,
+        "run_index": 24,
+        "workload_cpu_ms": 6.37,
+        "workload_exec_ms": 6.38
+      },
+      {
+        "cold_start_inproc_ms": 3.484,
+        "install_verify_ms": 0.091,
+        "peak_rss_kib": 20352.0,
+        "process_wall_ms": 21.355791948735714,
+        "result": 211503242,
+        "run_index": 27,
+        "workload_cpu_ms": 6.555,
+        "workload_exec_ms": 6.552
+      },
+      {
+        "cold_start_inproc_ms": 3.473,
+        "install_verify_ms": 0.092,
+        "peak_rss_kib": 20368.0,
+        "process_wall_ms": 21.870499942451715,
+        "result": 211503242,
+        "run_index": 28,
+        "workload_cpu_ms": 6.524,
+        "workload_exec_ms": 6.543
+      },
+      {
+        "cold_start_inproc_ms": 3.255,
+        "install_verify_ms": 0.12,
+        "peak_rss_kib": 20352.0,
+        "process_wall_ms": 21.25654206611216,
+        "result": 211503242,
+        "run_index": 31,
+        "workload_cpu_ms": 6.34,
+        "workload_exec_ms": 6.336
+      },
+      {
+        "cold_start_inproc_ms": 3.275,
+        "install_verify_ms": 0.085,
+        "peak_rss_kib": 20352.0,
+        "process_wall_ms": 21.459334064275026,
+        "result": 211503242,
+        "run_index": 32,
+        "workload_cpu_ms": 6.348,
+        "workload_exec_ms": 6.345
+      },
+      {
+        "cold_start_inproc_ms": 3.305,
+        "install_verify_ms": 0.087,
+        "peak_rss_kib": 20352.0,
+        "process_wall_ms": 22.108916891738772,
+        "result": 211503242,
+        "run_index": 35,
+        "workload_cpu_ms": 6.392,
+        "workload_exec_ms": 6.407
+      },
+      {
+        "cold_start_inproc_ms": 3.515,
+        "install_verify_ms": 0.094,
+        "peak_rss_kib": 20368.0,
+        "process_wall_ms": 22.410833975300193,
+        "result": 211503242,
+        "run_index": 36,
+        "workload_cpu_ms": 6.43,
+        "workload_exec_ms": 6.446
+      },
+      {
+        "cold_start_inproc_ms": 3.472,
+        "install_verify_ms": 0.112,
+        "peak_rss_kib": 20400.0,
+        "process_wall_ms": 22.71241694688797,
+        "result": 211503242,
+        "run_index": 39,
+        "workload_cpu_ms": 6.372,
+        "workload_exec_ms": 6.374
+      },
+      {
+        "cold_start_inproc_ms": 3.105,
+        "install_verify_ms": 0.087,
+        "peak_rss_kib": 20400.0,
+        "process_wall_ms": 21.780458046123385,
+        "result": 211503242,
+        "run_index": 40,
+        "workload_cpu_ms": 6.249,
+        "workload_exec_ms": 6.246
+      },
+      {
+        "cold_start_inproc_ms": 3.184,
+        "install_verify_ms": 0.087,
+        "peak_rss_kib": 20336.0,
+        "process_wall_ms": 20.88587498292327,
+        "result": 211503242,
+        "run_index": 43,
+        "workload_cpu_ms": 6.353,
+        "workload_exec_ms": 6.35
+      },
+      {
+        "cold_start_inproc_ms": 3.198,
+        "install_verify_ms": 0.099,
+        "peak_rss_kib": 20336.0,
+        "process_wall_ms": 21.919333143159747,
+        "result": 211503242,
+        "run_index": 44,
+        "workload_cpu_ms": 6.586,
+        "workload_exec_ms": 6.6
+      },
+      {
+        "cold_start_inproc_ms": 3.596,
+        "install_verify_ms": 0.083,
+        "peak_rss_kib": 20384.0,
+        "process_wall_ms": 22.925666999071836,
+        "result": 211503242,
+        "run_index": 47,
+        "workload_cpu_ms": 6.356,
+        "workload_exec_ms": 6.352
+      },
+      {
+        "cold_start_inproc_ms": 3.528,
+        "install_verify_ms": 0.082,
+        "peak_rss_kib": 20368.0,
+        "process_wall_ms": 22.098375018686056,
+        "result": 211503242,
+        "run_index": 48,
+        "workload_cpu_ms": 6.369,
+        "workload_exec_ms": 6.366
+      },
+      {
+        "cold_start_inproc_ms": 3.544,
+        "install_verify_ms": 0.098,
+        "peak_rss_kib": 20384.0,
+        "process_wall_ms": 22.61220896616578,
+        "result": 211503242,
+        "run_index": 51,
+        "workload_cpu_ms": 6.615,
+        "workload_exec_ms": 6.63
+      },
+      {
+        "cold_start_inproc_ms": 3.385,
+        "install_verify_ms": 0.088,
+        "peak_rss_kib": 20352.0,
+        "process_wall_ms": 22.41216693073511,
+        "result": 211503242,
+        "run_index": 52,
+        "workload_cpu_ms": 6.472,
+        "workload_exec_ms": 6.481
+      },
+      {
+        "cold_start_inproc_ms": 3.432,
+        "install_verify_ms": 0.09,
+        "peak_rss_kib": 20400.0,
+        "process_wall_ms": 21.96083404123783,
+        "result": 211503242,
+        "run_index": 55,
+        "workload_cpu_ms": 6.406,
+        "workload_exec_ms": 6.41
+      },
+      {
+        "cold_start_inproc_ms": 3.468,
+        "install_verify_ms": 0.091,
+        "peak_rss_kib": 20384.0,
+        "process_wall_ms": 23.368041031062603,
+        "result": 211503242,
+        "run_index": 56,
+        "workload_cpu_ms": 6.471,
+        "workload_exec_ms": 6.469
+      },
+      {
+        "cold_start_inproc_ms": 3.235,
+        "install_verify_ms": 0.088,
+        "peak_rss_kib": 20384.0,
+        "process_wall_ms": 22.135624894872308,
+        "result": 211503242,
+        "run_index": 59,
+        "workload_cpu_ms": 6.397,
+        "workload_exec_ms": 6.409
+      },
+      {
+        "cold_start_inproc_ms": 3.57,
+        "install_verify_ms": 0.092,
+        "peak_rss_kib": 20368.0,
+        "process_wall_ms": 22.45470811612904,
+        "result": 211503242,
+        "run_index": 60,
+        "workload_cpu_ms": 6.402,
+        "workload_exec_ms": 6.421
+      },
+      {
+        "cold_start_inproc_ms": 3.309,
+        "install_verify_ms": 0.078,
+        "peak_rss_kib": 20384.0,
+        "process_wall_ms": 22.028750041499734,
+        "result": 211503242,
+        "run_index": 63,
+        "workload_cpu_ms": 6.666,
+        "workload_exec_ms": 6.699
+      },
+      {
+        "cold_start_inproc_ms": 3.247,
+        "install_verify_ms": 0.093,
+        "peak_rss_kib": 20352.0,
+        "process_wall_ms": 21.235749823972583,
+        "result": 211503242,
+        "run_index": 64,
+        "workload_cpu_ms": 6.276,
+        "workload_exec_ms": 6.272
+      },
+      {
+        "cold_start_inproc_ms": 3.179,
+        "install_verify_ms": 0.082,
+        "peak_rss_kib": 20400.0,
+        "process_wall_ms": 20.22279193624854,
+        "result": 211503242,
+        "run_index": 67,
+        "workload_cpu_ms": 6.078,
+        "workload_exec_ms": 6.075
+      },
+      {
+        "cold_start_inproc_ms": 3.293,
+        "install_verify_ms": 0.089,
+        "peak_rss_kib": 20400.0,
+        "process_wall_ms": 21.00212499499321,
+        "result": 211503242,
+        "run_index": 68,
+        "workload_cpu_ms": 6.091,
+        "workload_exec_ms": 6.088
+      },
+      {
+        "cold_start_inproc_ms": 3.469,
+        "install_verify_ms": 0.097,
+        "peak_rss_kib": 20384.0,
+        "process_wall_ms": 22.61395798996091,
+        "result": 211503242,
+        "run_index": 71,
+        "workload_cpu_ms": 6.443,
+        "workload_exec_ms": 6.458
+      },
+      {
+        "cold_start_inproc_ms": 3.344,
+        "install_verify_ms": 0.112,
+        "peak_rss_kib": 20384.0,
+        "process_wall_ms": 21.495457971468568,
+        "result": 211503242,
+        "run_index": 72,
+        "workload_cpu_ms": 6.26,
+        "workload_exec_ms": 6.264
+      },
+      {
+        "cold_start_inproc_ms": 3.204,
+        "install_verify_ms": 0.094,
+        "peak_rss_kib": 20368.0,
+        "process_wall_ms": 22.38604100421071,
+        "result": 211503242,
+        "run_index": 75,
+        "workload_cpu_ms": 6.489,
+        "workload_exec_ms": 6.499
+      },
+      {
+        "cold_start_inproc_ms": 3.206,
+        "install_verify_ms": 0.092,
+        "peak_rss_kib": 20352.0,
+        "process_wall_ms": 21.532292012125254,
+        "result": 211503242,
+        "run_index": 76,
+        "workload_cpu_ms": 6.13,
+        "workload_exec_ms": 6.126
+      },
+      {
+        "cold_start_inproc_ms": 3.091,
+        "install_verify_ms": 0.088,
+        "peak_rss_kib": 20352.0,
+        "process_wall_ms": 22.80991617590189,
+        "result": 211503242,
+        "run_index": 79,
+        "workload_cpu_ms": 6.245,
+        "workload_exec_ms": 6.241
+      },
+      {
+        "cold_start_inproc_ms": 3.644,
+        "install_verify_ms": 0.108,
+        "peak_rss_kib": 20368.0,
+        "process_wall_ms": 22.32408314011991,
+        "result": 211503242,
+        "run_index": 80,
+        "workload_cpu_ms": 6.443,
+        "workload_exec_ms": 6.446
+      },
+      {
+        "cold_start_inproc_ms": 3.644,
+        "install_verify_ms": 0.111,
+        "peak_rss_kib": 20368.0,
+        "process_wall_ms": 23.055958095937967,
+        "result": 211503242,
+        "run_index": 83,
+        "workload_cpu_ms": 6.41,
+        "workload_exec_ms": 6.405
+      },
+      {
+        "cold_start_inproc_ms": 3.353,
+        "install_verify_ms": 0.094,
+        "peak_rss_kib": 20400.0,
+        "process_wall_ms": 22.09100010804832,
+        "result": 211503242,
+        "run_index": 84,
+        "workload_cpu_ms": 6.452,
+        "workload_exec_ms": 6.454
+      },
+      {
+        "cold_start_inproc_ms": 3.236,
+        "install_verify_ms": 0.09,
+        "peak_rss_kib": 20368.0,
+        "process_wall_ms": 21.415415918454528,
+        "result": 211503242,
+        "run_index": 87,
+        "workload_cpu_ms": 6.5,
+        "workload_exec_ms": 6.506
+      },
+      {
+        "cold_start_inproc_ms": 3.309,
+        "install_verify_ms": 0.084,
+        "peak_rss_kib": 20336.0,
+        "process_wall_ms": 21.36520901694894,
+        "result": 211503242,
+        "run_index": 88,
+        "workload_cpu_ms": 6.42,
+        "workload_exec_ms": 6.436
+      },
+      {
+        "cold_start_inproc_ms": 3.426,
+        "install_verify_ms": 0.09,
+        "peak_rss_kib": 20336.0,
+        "process_wall_ms": 22.176916943863034,
+        "result": 211503242,
+        "run_index": 91,
+        "workload_cpu_ms": 6.193,
+        "workload_exec_ms": 6.206
+      },
+      {
+        "cold_start_inproc_ms": 3.272,
+        "install_verify_ms": 0.103,
+        "peak_rss_kib": 20368.0,
+        "process_wall_ms": 21.234833169728518,
+        "result": 211503242,
+        "run_index": 92,
+        "workload_cpu_ms": 6.203,
+        "workload_exec_ms": 6.199
+      },
+      {
+        "cold_start_inproc_ms": 3.114,
+        "install_verify_ms": 0.083,
+        "peak_rss_kib": 20368.0,
+        "process_wall_ms": 20.773791940882802,
+        "result": 211503242,
+        "run_index": 95,
+        "workload_cpu_ms": 6.442,
+        "workload_exec_ms": 6.45
+      },
+      {
+        "cold_start_inproc_ms": 3.032,
+        "install_verify_ms": 0.093,
+        "peak_rss_kib": 20368.0,
+        "process_wall_ms": 20.334749948233366,
+        "result": 211503242,
+        "run_index": 96,
+        "workload_cpu_ms": 6.386,
+        "workload_exec_ms": 6.382
+      },
+      {
+        "cold_start_inproc_ms": 3.16,
+        "install_verify_ms": 0.086,
+        "peak_rss_kib": 20384.0,
+        "process_wall_ms": 21.14720782265067,
+        "result": 211503242,
+        "run_index": 99,
+        "workload_cpu_ms": 6.455,
+        "workload_exec_ms": 6.459
+      },
+      {
+        "cold_start_inproc_ms": 3.358,
+        "install_verify_ms": 0.088,
+        "peak_rss_kib": 20384.0,
+        "process_wall_ms": 20.891417050734162,
+        "result": 211503242,
+        "run_index": 100,
+        "workload_cpu_ms": 6.419,
+        "workload_exec_ms": 6.42
+      },
+      {
+        "cold_start_inproc_ms": 3.274,
+        "install_verify_ms": 0.094,
+        "peak_rss_kib": 20336.0,
+        "process_wall_ms": 20.926499972119927,
+        "result": 211503242,
+        "run_index": 103,
+        "workload_cpu_ms": 6.438,
+        "workload_exec_ms": 6.434
+      },
+      {
+        "cold_start_inproc_ms": 3.212,
+        "install_verify_ms": 0.083,
+        "peak_rss_kib": 20368.0,
+        "process_wall_ms": 20.925417076796293,
+        "result": 211503242,
+        "run_index": 104,
+        "workload_cpu_ms": 6.364,
+        "workload_exec_ms": 6.361
+      },
+      {
+        "cold_start_inproc_ms": 3.182,
+        "install_verify_ms": 0.085,
+        "peak_rss_kib": 20368.0,
+        "process_wall_ms": 20.05379111506045,
+        "result": 211503242,
+        "run_index": 107,
+        "workload_cpu_ms": 6.246,
+        "workload_exec_ms": 6.244
+      },
+      {
+        "cold_start_inproc_ms": 3.395,
+        "install_verify_ms": 0.088,
+        "peak_rss_kib": 20400.0,
+        "process_wall_ms": 21.23629185371101,
+        "result": 211503242,
+        "run_index": 108,
+        "workload_cpu_ms": 6.433,
+        "workload_exec_ms": 6.429
+      },
+      {
+        "cold_start_inproc_ms": 3.419,
+        "install_verify_ms": 0.096,
+        "peak_rss_kib": 20352.0,
+        "process_wall_ms": 21.674332907423377,
+        "result": 211503242,
+        "run_index": 111,
+        "workload_cpu_ms": 6.315,
+        "workload_exec_ms": 6.312
+      },
+      {
+        "cold_start_inproc_ms": 3.454,
+        "install_verify_ms": 0.093,
+        "peak_rss_kib": 20336.0,
+        "process_wall_ms": 21.74549992196262,
+        "result": 211503242,
+        "run_index": 112,
+        "workload_cpu_ms": 6.464,
+        "workload_exec_ms": 6.461
+      },
+      {
+        "cold_start_inproc_ms": 3.446,
+        "install_verify_ms": 0.09,
+        "peak_rss_kib": 20336.0,
+        "process_wall_ms": 21.929957903921604,
+        "result": 211503242,
+        "run_index": 115,
+        "workload_cpu_ms": 6.315,
+        "workload_exec_ms": 6.319
+      },
+      {
+        "cold_start_inproc_ms": 3.264,
+        "install_verify_ms": 0.085,
+        "peak_rss_kib": 20368.0,
+        "process_wall_ms": 20.206124987453222,
+        "result": 211503242,
+        "run_index": 116,
+        "workload_cpu_ms": 6.312,
+        "workload_exec_ms": 6.309
+      },
+      {
+        "cold_start_inproc_ms": 3.315,
+        "install_verify_ms": 0.093,
+        "peak_rss_kib": 20336.0,
+        "process_wall_ms": 21.6020829975605,
+        "result": 211503242,
+        "run_index": 119,
+        "workload_cpu_ms": 6.415,
+        "workload_exec_ms": 6.425
+      },
+      {
+        "cold_start_inproc_ms": 3.39,
+        "install_verify_ms": 0.085,
+        "peak_rss_kib": 20336.0,
+        "process_wall_ms": 22.00062503106892,
+        "result": 211503242,
+        "run_index": 120,
+        "workload_cpu_ms": 6.333,
+        "workload_exec_ms": 6.345
+      },
+      {
+        "cold_start_inproc_ms": 3.386,
+        "install_verify_ms": 0.083,
+        "peak_rss_kib": 20384.0,
+        "process_wall_ms": 21.39012492261827,
+        "result": 211503242,
+        "run_index": 123,
+        "workload_cpu_ms": 6.23,
+        "workload_exec_ms": 6.236
+      },
+      {
+        "cold_start_inproc_ms": 3.104,
+        "install_verify_ms": 0.08,
+        "peak_rss_kib": 20384.0,
+        "process_wall_ms": 20.8959998562932,
+        "result": 211503242,
+        "run_index": 124,
+        "workload_cpu_ms": 6.066,
+        "workload_exec_ms": 6.064
+      },
+      {
+        "cold_start_inproc_ms": 3.464,
+        "install_verify_ms": 0.096,
+        "peak_rss_kib": 20384.0,
+        "process_wall_ms": 22.704708157107234,
+        "result": 211503242,
+        "run_index": 127,
+        "workload_cpu_ms": 6.513,
+        "workload_exec_ms": 6.509
+      },
+      {
+        "cold_start_inproc_ms": 3.494,
+        "install_verify_ms": 0.106,
+        "peak_rss_kib": 20352.0,
+        "process_wall_ms": 22.235542070120573,
+        "result": 211503242,
+        "run_index": 128,
+        "workload_cpu_ms": 6.453,
+        "workload_exec_ms": 6.463
+      },
+      {
+        "cold_start_inproc_ms": 3.22,
+        "install_verify_ms": 0.078,
+        "peak_rss_kib": 20384.0,
+        "process_wall_ms": 21.572999889031053,
+        "result": 211503242,
+        "run_index": 131,
+        "workload_cpu_ms": 6.427,
+        "workload_exec_ms": 6.44
+      },
+      {
+        "cold_start_inproc_ms": 3.712,
+        "install_verify_ms": 0.091,
+        "peak_rss_kib": 20352.0,
+        "process_wall_ms": 22.603708086535335,
+        "result": 211503242,
+        "run_index": 132,
+        "workload_cpu_ms": 6.363,
+        "workload_exec_ms": 6.361
+      },
+      {
+        "cold_start_inproc_ms": 3.115,
+        "install_verify_ms": 0.09,
+        "peak_rss_kib": 20368.0,
+        "process_wall_ms": 20.524166990071535,
+        "result": 211503242,
+        "run_index": 135,
+        "workload_cpu_ms": 6.258,
+        "workload_exec_ms": 6.254
+      },
+      {
+        "cold_start_inproc_ms": 3.361,
+        "install_verify_ms": 0.092,
+        "peak_rss_kib": 20352.0,
+        "process_wall_ms": 20.939374808222055,
+        "result": 211503242,
+        "run_index": 136,
+        "workload_cpu_ms": 6.311,
+        "workload_exec_ms": 6.309
+      },
+      {
+        "cold_start_inproc_ms": 3.41,
+        "install_verify_ms": 0.088,
+        "peak_rss_kib": 20384.0,
+        "process_wall_ms": 22.07091706804931,
+        "result": 211503242,
+        "run_index": 139,
+        "workload_cpu_ms": 6.457,
+        "workload_exec_ms": 6.457
+      },
+      {
+        "cold_start_inproc_ms": 2.933,
+        "install_verify_ms": 0.087,
+        "peak_rss_kib": 20352.0,
+        "process_wall_ms": 20.60829079709947,
+        "result": 211503242,
+        "run_index": 140,
+        "workload_cpu_ms": 6.167,
+        "workload_exec_ms": 6.163
+      },
+      {
+        "cold_start_inproc_ms": 3.381,
+        "install_verify_ms": 0.094,
+        "peak_rss_kib": 20320.0,
+        "process_wall_ms": 21.385875064879656,
+        "result": 211503242,
+        "run_index": 143,
+        "workload_cpu_ms": 6.276,
+        "workload_exec_ms": 6.281
+      },
+      {
+        "cold_start_inproc_ms": 3.331,
+        "install_verify_ms": 0.096,
+        "peak_rss_kib": 20352.0,
+        "process_wall_ms": 22.07891712896526,
+        "result": 211503242,
+        "run_index": 144,
+        "workload_cpu_ms": 6.366,
+        "workload_exec_ms": 6.377
+      },
+      {
+        "cold_start_inproc_ms": 3.478,
+        "install_verify_ms": 0.082,
+        "peak_rss_kib": 20384.0,
+        "process_wall_ms": 21.19395788758993,
+        "result": 211503242,
+        "run_index": 147,
+        "workload_cpu_ms": 6.101,
+        "workload_exec_ms": 6.098
+      },
+      {
+        "cold_start_inproc_ms": 2.976,
+        "install_verify_ms": 0.074,
+        "peak_rss_kib": 20368.0,
+        "process_wall_ms": 20.93633310869336,
+        "result": 211503242,
+        "run_index": 148,
+        "workload_cpu_ms": 5.984,
+        "workload_exec_ms": 5.981
+      },
+      {
+        "cold_start_inproc_ms": 3.368,
+        "install_verify_ms": 0.093,
+        "peak_rss_kib": 20384.0,
+        "process_wall_ms": 22.881834069266915,
+        "result": 211503242,
+        "run_index": 151,
+        "workload_cpu_ms": 6.196,
+        "workload_exec_ms": 6.193
+      },
+      {
+        "cold_start_inproc_ms": 3.624,
+        "install_verify_ms": 0.095,
+        "peak_rss_kib": 20384.0,
+        "process_wall_ms": 22.46295800432563,
+        "result": 211503242,
+        "run_index": 152,
+        "workload_cpu_ms": 6.369,
+        "workload_exec_ms": 6.381
+      },
+      {
+        "cold_start_inproc_ms": 3.199,
+        "install_verify_ms": 0.08,
+        "peak_rss_kib": 20400.0,
+        "process_wall_ms": 21.065207896754146,
+        "result": 211503242,
+        "run_index": 155,
+        "workload_cpu_ms": 6.144,
+        "workload_exec_ms": 6.142
+      },
+      {
+        "cold_start_inproc_ms": 3.576,
+        "install_verify_ms": 0.093,
+        "peak_rss_kib": 20384.0,
+        "process_wall_ms": 22.12754194624722,
+        "result": 211503242,
+        "run_index": 156,
+        "workload_cpu_ms": 6.525,
+        "workload_exec_ms": 6.549
+      },
+      {
+        "cold_start_inproc_ms": 3.25,
+        "install_verify_ms": 0.085,
+        "peak_rss_kib": 20368.0,
+        "process_wall_ms": 20.417458144947886,
+        "result": 211503242,
+        "run_index": 159,
+        "workload_cpu_ms": 6.468,
+        "workload_exec_ms": 6.475
+      },
+      {
+        "cold_start_inproc_ms": 3.205,
+        "install_verify_ms": 0.082,
+        "peak_rss_kib": 20368.0,
+        "process_wall_ms": 20.875999936833978,
+        "result": 211503242,
+        "run_index": 160,
+        "workload_cpu_ms": 6.178,
+        "workload_exec_ms": 6.181
+      },
+      {
+        "cold_start_inproc_ms": 3.367,
+        "install_verify_ms": 0.089,
+        "peak_rss_kib": 20336.0,
+        "process_wall_ms": 21.492083789780736,
+        "result": 211503242,
+        "run_index": 163,
+        "workload_cpu_ms": 6.59,
+        "workload_exec_ms": 6.603
+      },
+      {
+        "cold_start_inproc_ms": 3.438,
+        "install_verify_ms": 0.087,
+        "peak_rss_kib": 20384.0,
+        "process_wall_ms": 20.750457886606455,
+        "result": 211503242,
+        "run_index": 164,
+        "workload_cpu_ms": 6.163,
+        "workload_exec_ms": 6.159
+      },
+      {
+        "cold_start_inproc_ms": 3.342,
+        "install_verify_ms": 0.083,
+        "peak_rss_kib": 20384.0,
+        "process_wall_ms": 22.676875116303563,
+        "result": 211503242,
+        "run_index": 167,
+        "workload_cpu_ms": 6.482,
+        "workload_exec_ms": 6.505
+      },
+      {
+        "cold_start_inproc_ms": 3.288,
+        "install_verify_ms": 0.091,
+        "peak_rss_kib": 20368.0,
+        "process_wall_ms": 21.410082932561636,
+        "result": 211503242,
+        "run_index": 168,
+        "workload_cpu_ms": 6.395,
+        "workload_exec_ms": 6.404
+      },
+      {
+        "cold_start_inproc_ms": 3.562,
+        "install_verify_ms": 0.08,
+        "peak_rss_kib": 20384.0,
+        "process_wall_ms": 21.642041858285666,
+        "result": 211503242,
+        "run_index": 171,
+        "workload_cpu_ms": 6.461,
+        "workload_exec_ms": 6.464
+      },
+      {
+        "cold_start_inproc_ms": 3.319,
+        "install_verify_ms": 0.095,
+        "peak_rss_kib": 20368.0,
+        "process_wall_ms": 21.605500020086765,
+        "result": 211503242,
+        "run_index": 172,
+        "workload_cpu_ms": 6.524,
+        "workload_exec_ms": 6.52
+      },
+      {
+        "cold_start_inproc_ms": 3.196,
+        "install_verify_ms": 0.095,
+        "peak_rss_kib": 20368.0,
+        "process_wall_ms": 21.61437482573092,
+        "result": 211503242,
+        "run_index": 175,
+        "workload_cpu_ms": 6.295,
+        "workload_exec_ms": 6.292
+      },
+      {
+        "cold_start_inproc_ms": 3.184,
+        "install_verify_ms": 0.099,
+        "peak_rss_kib": 20384.0,
+        "process_wall_ms": 21.75774984061718,
+        "result": 211503242,
+        "run_index": 176,
+        "workload_cpu_ms": 6.236,
+        "workload_exec_ms": 6.241
+      },
+      {
+        "cold_start_inproc_ms": 3.018,
+        "install_verify_ms": 0.075,
+        "peak_rss_kib": 20384.0,
+        "process_wall_ms": 20.98783291876316,
+        "result": 211503242,
+        "run_index": 179,
+        "workload_cpu_ms": 6.193,
+        "workload_exec_ms": 6.191
+      },
+      {
+        "cold_start_inproc_ms": 3.328,
+        "install_verify_ms": 0.101,
+        "peak_rss_kib": 20368.0,
+        "process_wall_ms": 21.24950010329485,
+        "result": 211503242,
+        "run_index": 180,
+        "workload_cpu_ms": 6.459,
+        "workload_exec_ms": 6.472
+      },
+      {
+        "cold_start_inproc_ms": 3.147,
+        "install_verify_ms": 0.08,
+        "peak_rss_kib": 20384.0,
+        "process_wall_ms": 21.260583074763417,
+        "result": 211503242,
+        "run_index": 183,
+        "workload_cpu_ms": 6.22,
+        "workload_exec_ms": 6.224
+      },
+      {
+        "cold_start_inproc_ms": 3.31,
+        "install_verify_ms": 0.085,
+        "peak_rss_kib": 20384.0,
+        "process_wall_ms": 21.202041069045663,
+        "result": 211503242,
+        "run_index": 184,
+        "workload_cpu_ms": 6.028,
+        "workload_exec_ms": 6.024
+      },
+      {
+        "cold_start_inproc_ms": 3.304,
+        "install_verify_ms": 0.088,
+        "peak_rss_kib": 20368.0,
+        "process_wall_ms": 21.822958951815963,
+        "result": 211503242,
+        "run_index": 187,
+        "workload_cpu_ms": 6.14,
+        "workload_exec_ms": 6.136
+      },
+      {
+        "cold_start_inproc_ms": 3.09,
+        "install_verify_ms": 0.081,
+        "peak_rss_kib": 20384.0,
+        "process_wall_ms": 20.439499989151955,
+        "result": 211503242,
+        "run_index": 188,
+        "workload_cpu_ms": 6.353,
+        "workload_exec_ms": 6.361
+      },
+      {
+        "cold_start_inproc_ms": 3.411,
+        "install_verify_ms": 0.086,
+        "peak_rss_kib": 20384.0,
+        "process_wall_ms": 21.465832833200693,
+        "result": 211503242,
+        "run_index": 191,
+        "workload_cpu_ms": 6.416,
+        "workload_exec_ms": 6.412
+      },
+      {
+        "cold_start_inproc_ms": 3.196,
+        "install_verify_ms": 0.076,
+        "peak_rss_kib": 20352.0,
+        "process_wall_ms": 21.38345781713724,
+        "result": 211503242,
+        "run_index": 192,
+        "workload_cpu_ms": 6.154,
+        "workload_exec_ms": 6.15
+      },
+      {
+        "cold_start_inproc_ms": 3.497,
+        "install_verify_ms": 0.097,
+        "peak_rss_kib": 20368.0,
+        "process_wall_ms": 21.6456251218915,
+        "result": 211503242,
+        "run_index": 195,
+        "workload_cpu_ms": 6.423,
+        "workload_exec_ms": 6.427
+      },
+      {
+        "cold_start_inproc_ms": 3.319,
+        "install_verify_ms": 0.082,
+        "peak_rss_kib": 20384.0,
+        "process_wall_ms": 21.702999947592616,
+        "result": 211503242,
+        "run_index": 196,
+        "workload_cpu_ms": 6.048,
+        "workload_exec_ms": 6.045
+      },
+      {
+        "cold_start_inproc_ms": 3.275,
+        "install_verify_ms": 0.086,
+        "peak_rss_kib": 20336.0,
+        "process_wall_ms": 21.209457889199257,
+        "result": 211503242,
+        "run_index": 199,
+        "workload_cpu_ms": 6.204,
+        "workload_exec_ms": 6.201
+      }
+    ],
+    "sha256": {
+      "base_sbr": "de483bf04a6eaed406a22a07db8e2afee100ac8aaaa68e303e2ba1d217fac847",
+      "dart": "62ca15f0b618e7843d9c5067d08e2a7de19d16a2fc76f5d560a92b39dea0722e",
+      "gen_snapshot": "b9bfbc69e17fdfc1400c419ee0a7f2c686f508b8fed2b6f39eb467842c55aad0",
+      "harness": "2760bbe2db4debcb2fbcee9ba95faee54476242738e59810ecd8784a31e86726",
+      "platform_dill": "f9a04ec5fba41b66c0d2fa1c128c8e66c269eb392bd9c8e6ad7ecaba31b28478",
+      "runtime_dylib": "bc92096902ad0d6b607c575bc9ece3d1d2d234ad3c229a1c26560a24fd03f617",
+      "snapshot": "f21a5082d093e76003a72f2ddb67addae8b2eab4897b855a1a5ded25b6dbbaf7",
+      "update_sbr": "ca1126074fca0e96e1c7889dd79de80b624cdcdb313e0a260780544b66805141"
+    },
+    "sizes": {
+      "base_sbr_bytes": 1276,
+      "runtime_dylib_bytes": 6399152,
+      "snapshot_bytes": 8930224,
+      "update_sbr_bytes": 1513
+    },
+    "workload_cpu_ms": {
+      "p50": 6.3795,
+      "p95": 6.57175
+    },
+    "workload_exec_ms": {
+      "p50": 6.3805,
+      "p95": 6.60015
+    },
+    "workload_result": 211503242
+  },
+  "deltas": {
+    "cold_start_inproc_p50_pct": 0.5272672491714372,
+    "cold_start_inproc_p95_pct": -0.8071080697010251,
+    "install_verify_p50_pct": 2.793296089385475,
+    "install_verify_p95_pct": 0.9004952723998199,
+    "peak_rss_p50_pct": 0.0,
+    "peak_rss_p95_pct": 0.0,
+    "process_wall_p50_pct": 0.9934068925256295,
+    "process_wall_p95_pct": 0.2751622290038887,
+    "runtime_dylib_size_delta_bytes": 48,
+    "update_sbr_size_delta_bytes": 46,
+    "workload_cpu_p50_pct": 2.0142644407868957,
+    "workload_cpu_p95_pct": 2.4164035454787536,
+    "workload_exec_p50_pct": 2.029621503017005,
+    "workload_exec_p95_pct": 2.2022226767573465
+  },
+  "diversified": {
+    "cold_start_inproc_ms": {
+      "p50": 3.3365,
+      "p95": 3.5948
+    },
+    "install_verify_ms": {
+      "p50": 0.092,
+      "p95": 0.11205
+    },
+    "iterations": 100,
+    "peak_rss_kib": {
+      "p50": 20368.0,
+      "p95": 20400.0
+    },
+    "process_wall_ms": {
+      "p50": 21.707291482016444,
+      "p95": 22.876286238897592
+    },
+    "samples": [
+      {
+        "cold_start_inproc_ms": 19.186,
+        "install_verify_ms": 2.506,
+        "peak_rss_kib": 20384.0,
+        "process_wall_ms": 56.33070785552263,
+        "result": 211503242,
+        "run_index": 1,
+        "workload_cpu_ms": 6.628,
+        "workload_exec_ms": 7.13
+      },
+      {
+        "cold_start_inproc_ms": 3.297,
+        "install_verify_ms": 0.088,
+        "peak_rss_kib": 20320.0,
+        "process_wall_ms": 21.481834119185805,
+        "result": 211503242,
+        "run_index": 2,
+        "workload_cpu_ms": 6.469,
+        "workload_exec_ms": 6.466
+      },
+      {
+        "cold_start_inproc_ms": 3.414,
+        "install_verify_ms": 0.094,
+        "peak_rss_kib": 20352.0,
+        "process_wall_ms": 22.120291832834482,
+        "result": 211503242,
+        "run_index": 5,
+        "workload_cpu_ms": 6.445,
+        "workload_exec_ms": 6.456
+      },
+      {
+        "cold_start_inproc_ms": 3.393,
+        "install_verify_ms": 0.092,
+        "peak_rss_kib": 20400.0,
+        "process_wall_ms": 22.520041093230247,
+        "result": 211503242,
+        "run_index": 6,
+        "workload_cpu_ms": 6.787,
+        "workload_exec_ms": 6.789
+      },
+      {
+        "cold_start_inproc_ms": 3.416,
+        "install_verify_ms": 0.107,
+        "peak_rss_kib": 20400.0,
+        "process_wall_ms": 21.636333083733916,
+        "result": 211503242,
+        "run_index": 9,
+        "workload_cpu_ms": 6.715,
+        "workload_exec_ms": 6.717
+      },
+      {
+        "cold_start_inproc_ms": 2.974,
+        "install_verify_ms": 0.079,
+        "peak_rss_kib": 20400.0,
+        "process_wall_ms": 20.77129203826189,
+        "result": 211503242,
+        "run_index": 10,
+        "workload_cpu_ms": 6.351,
+        "workload_exec_ms": 6.347
+      },
+      {
+        "cold_start_inproc_ms": 3.133,
+        "install_verify_ms": 0.079,
+        "peak_rss_kib": 20384.0,
+        "process_wall_ms": 20.281624980270863,
+        "result": 211503242,
+        "run_index": 13,
+        "workload_cpu_ms": 6.302,
+        "workload_exec_ms": 6.3
+      },
+      {
+        "cold_start_inproc_ms": 3.062,
+        "install_verify_ms": 0.085,
+        "peak_rss_kib": 20368.0,
+        "process_wall_ms": 20.342875039204955,
+        "result": 211503242,
+        "run_index": 14,
+        "workload_cpu_ms": 6.629,
+        "workload_exec_ms": 6.626
+      },
+      {
+        "cold_start_inproc_ms": 3.342,
+        "install_verify_ms": 0.095,
+        "peak_rss_kib": 20368.0,
+        "process_wall_ms": 20.77091601677239,
+        "result": 211503242,
+        "run_index": 17,
+        "workload_cpu_ms": 6.58,
+        "workload_exec_ms": 6.59
+      },
+      {
+        "cold_start_inproc_ms": 3.197,
+        "install_verify_ms": 0.091,
+        "peak_rss_kib": 20368.0,
+        "process_wall_ms": 20.811874885112047,
+        "result": 211503242,
+        "run_index": 18,
+        "workload_cpu_ms": 6.312,
+        "workload_exec_ms": 6.309
+      },
+      {
+        "cold_start_inproc_ms": 3.265,
+        "install_verify_ms": 0.09,
+        "peak_rss_kib": 20352.0,
+        "process_wall_ms": 21.493957843631506,
+        "result": 211503242,
+        "run_index": 21,
+        "workload_cpu_ms": 6.453,
+        "workload_exec_ms": 6.449
+      },
+      {
+        "cold_start_inproc_ms": 3.318,
+        "install_verify_ms": 0.096,
+        "peak_rss_kib": 20320.0,
+        "process_wall_ms": 21.366499830037355,
+        "result": 211503242,
+        "run_index": 22,
+        "workload_cpu_ms": 6.515,
+        "workload_exec_ms": 6.512
+      },
+      {
+        "cold_start_inproc_ms": 3.111,
+        "install_verify_ms": 0.099,
+        "peak_rss_kib": 20336.0,
+        "process_wall_ms": 21.45520900376141,
+        "result": 211503242,
+        "run_index": 25,
+        "workload_cpu_ms": 6.522,
+        "workload_exec_ms": 6.522
+      },
+      {
+        "cold_start_inproc_ms": 3.505,
+        "install_verify_ms": 0.092,
+        "peak_rss_kib": 20336.0,
+        "process_wall_ms": 22.105959011241794,
+        "result": 211503242,
+        "run_index": 26,
+        "workload_cpu_ms": 6.512,
+        "workload_exec_ms": 6.509
+      },
+      {
+        "cold_start_inproc_ms": 3.433,
+        "install_verify_ms": 0.093,
+        "peak_rss_kib": 20336.0,
+        "process_wall_ms": 21.771457977592945,
+        "result": 211503242,
+        "run_index": 29,
+        "workload_cpu_ms": 6.553,
+        "workload_exec_ms": 6.553
+      },
+      {
+        "cold_start_inproc_ms": 3.299,
+        "install_verify_ms": 0.094,
+        "peak_rss_kib": 20384.0,
+        "process_wall_ms": 21.413790993392467,
+        "result": 211503242,
+        "run_index": 30,
+        "workload_cpu_ms": 6.574,
+        "workload_exec_ms": 6.57
+      },
+      {
+        "cold_start_inproc_ms": 3.445,
+        "install_verify_ms": 0.158,
+        "peak_rss_kib": 20368.0,
+        "process_wall_ms": 21.69304108247161,
+        "result": 211503242,
+        "run_index": 33,
+        "workload_cpu_ms": 6.485,
+        "workload_exec_ms": 6.484
+      },
+      {
+        "cold_start_inproc_ms": 3.4,
+        "install_verify_ms": 0.092,
+        "peak_rss_kib": 20368.0,
+        "process_wall_ms": 21.36495802551508,
+        "result": 211503242,
+        "run_index": 34,
+        "workload_cpu_ms": 6.471,
+        "workload_exec_ms": 6.467
+      },
+      {
+        "cold_start_inproc_ms": 3.522,
+        "install_verify_ms": 0.112,
+        "peak_rss_kib": 20384.0,
+        "process_wall_ms": 22.630542051047087,
+        "result": 211503242,
+        "run_index": 37,
+        "workload_cpu_ms": 6.357,
+        "workload_exec_ms": 6.36
+      },
+      {
+        "cold_start_inproc_ms": 3.391,
+        "install_verify_ms": 0.096,
+        "peak_rss_kib": 20368.0,
+        "process_wall_ms": 21.942707942798734,
+        "result": 211503242,
+        "run_index": 38,
+        "workload_cpu_ms": 6.452,
+        "workload_exec_ms": 6.449
+      },
+      {
+        "cold_start_inproc_ms": 3.398,
+        "install_verify_ms": 0.091,
+        "peak_rss_kib": 20384.0,
+        "process_wall_ms": 21.890583215281367,
+        "result": 211503242,
+        "run_index": 41,
+        "workload_cpu_ms": 6.505,
+        "workload_exec_ms": 6.522
+      },
+      {
+        "cold_start_inproc_ms": 3.37,
+        "install_verify_ms": 0.089,
+        "peak_rss_kib": 20384.0,
+        "process_wall_ms": 21.60170883871615,
+        "result": 211503242,
+        "run_index": 42,
+        "workload_cpu_ms": 6.501,
+        "workload_exec_ms": 6.497
+      },
+      {
+        "cold_start_inproc_ms": 3.289,
+        "install_verify_ms": 0.098,
+        "peak_rss_kib": 20368.0,
+        "process_wall_ms": 21.86433388851583,
+        "result": 211503242,
+        "run_index": 45,
+        "workload_cpu_ms": 6.614,
+        "workload_exec_ms": 6.615
+      },
+      {
+        "cold_start_inproc_ms": 3.406,
+        "install_verify_ms": 0.111,
+        "peak_rss_kib": 20320.0,
+        "process_wall_ms": 21.578832995146513,
+        "result": 211503242,
+        "run_index": 46,
+        "workload_cpu_ms": 6.521,
+        "workload_exec_ms": 6.536
+      },
+      {
+        "cold_start_inproc_ms": 3.348,
+        "install_verify_ms": 0.099,
+        "peak_rss_kib": 20384.0,
+        "process_wall_ms": 21.432042121887207,
+        "result": 211503242,
+        "run_index": 49,
+        "workload_cpu_ms": 6.533,
+        "workload_exec_ms": 6.54
+      },
+      {
+        "cold_start_inproc_ms": 3.269,
+        "install_verify_ms": 0.09,
+        "peak_rss_kib": 20384.0,
+        "process_wall_ms": 21.799667039886117,
+        "result": 211503242,
+        "run_index": 50,
+        "workload_cpu_ms": 6.516,
+        "workload_exec_ms": 6.526
+      },
+      {
+        "cold_start_inproc_ms": 3.207,
+        "install_verify_ms": 0.084,
+        "peak_rss_kib": 20384.0,
+        "process_wall_ms": 21.85370889492333,
+        "result": 211503242,
+        "run_index": 53,
+        "workload_cpu_ms": 6.598,
+        "workload_exec_ms": 6.598
+      },
+      {
+        "cold_start_inproc_ms": 3.667,
+        "install_verify_ms": 0.113,
+        "peak_rss_kib": 20400.0,
+        "process_wall_ms": 22.773083997890353,
+        "result": 211503242,
+        "run_index": 54,
+        "workload_cpu_ms": 6.766,
+        "workload_exec_ms": 6.774
+      },
+      {
+        "cold_start_inproc_ms": 3.401,
+        "install_verify_ms": 0.09,
+        "peak_rss_kib": 20336.0,
+        "process_wall_ms": 22.46633404865861,
+        "result": 211503242,
+        "run_index": 57,
+        "workload_cpu_ms": 6.545,
+        "workload_exec_ms": 6.554
+      },
+      {
+        "cold_start_inproc_ms": 3.566,
+        "install_verify_ms": 0.109,
+        "peak_rss_kib": 20400.0,
+        "process_wall_ms": 21.1431251373142,
+        "result": 211503242,
+        "run_index": 58,
+        "workload_cpu_ms": 6.414,
+        "workload_exec_ms": 6.417
+      },
+      {
+        "cold_start_inproc_ms": 3.511,
+        "install_verify_ms": 0.101,
+        "peak_rss_kib": 20352.0,
+        "process_wall_ms": 22.963250055909157,
+        "result": 211503242,
+        "run_index": 61,
+        "workload_cpu_ms": 6.73,
+        "workload_exec_ms": 6.726
+      },
+      {
+        "cold_start_inproc_ms": 3.493,
+        "install_verify_ms": 0.088,
+        "peak_rss_kib": 20384.0,
+        "process_wall_ms": 22.393957944586873,
+        "result": 211503242,
+        "run_index": 62,
+        "workload_cpu_ms": 6.644,
+        "workload_exec_ms": 6.668
+      },
+      {
+        "cold_start_inproc_ms": 3.333,
+        "install_verify_ms": 0.092,
+        "peak_rss_kib": 20384.0,
+        "process_wall_ms": 21.367084002122283,
+        "result": 211503242,
+        "run_index": 65,
+        "workload_cpu_ms": 6.713,
+        "workload_exec_ms": 6.739
+      },
+      {
+        "cold_start_inproc_ms": 3.157,
+        "install_verify_ms": 0.084,
+        "peak_rss_kib": 20368.0,
+        "process_wall_ms": 21.280042128637433,
+        "result": 211503242,
+        "run_index": 66,
+        "workload_cpu_ms": 6.457,
+        "workload_exec_ms": 6.469
+      },
+      {
+        "cold_start_inproc_ms": 3.241,
+        "install_verify_ms": 0.086,
+        "peak_rss_kib": 20384.0,
+        "process_wall_ms": 21.30850008688867,
+        "result": 211503242,
+        "run_index": 69,
+        "workload_cpu_ms": 6.305,
+        "workload_exec_ms": 6.309
+      },
+      {
+        "cold_start_inproc_ms": 3.33,
+        "install_verify_ms": 0.088,
+        "peak_rss_kib": 20384.0,
+        "process_wall_ms": 21.6471659950912,
+        "result": 211503242,
+        "run_index": 70,
+        "workload_cpu_ms": 6.187,
+        "workload_exec_ms": 6.188
+      },
+      {
+        "cold_start_inproc_ms": 3.463,
+        "install_verify_ms": 0.093,
+        "peak_rss_kib": 20368.0,
+        "process_wall_ms": 21.658207988366485,
+        "result": 211503242,
+        "run_index": 73,
+        "workload_cpu_ms": 6.546,
+        "workload_exec_ms": 6.559
+      },
+      {
+        "cold_start_inproc_ms": 3.255,
+        "install_verify_ms": 0.079,
+        "peak_rss_kib": 20368.0,
+        "process_wall_ms": 22.605125093832612,
+        "result": 211503242,
+        "run_index": 74,
+        "workload_cpu_ms": 6.479,
+        "workload_exec_ms": 6.491
+      },
+      {
+        "cold_start_inproc_ms": 3.451,
+        "install_verify_ms": 0.092,
+        "peak_rss_kib": 20336.0,
+        "process_wall_ms": 21.798374829813838,
+        "result": 211503242,
+        "run_index": 77,
+        "workload_cpu_ms": 6.44,
+        "workload_exec_ms": 6.458
+      },
+      {
+        "cold_start_inproc_ms": 3.226,
+        "install_verify_ms": 0.098,
+        "peak_rss_kib": 20320.0,
+        "process_wall_ms": 21.972708171233535,
+        "result": 211503242,
+        "run_index": 78,
+        "workload_cpu_ms": 6.303,
+        "workload_exec_ms": 6.313
+      },
+      {
+        "cold_start_inproc_ms": 3.334,
+        "install_verify_ms": 0.099,
+        "peak_rss_kib": 20384.0,
+        "process_wall_ms": 21.448333049193025,
+        "result": 211503242,
+        "run_index": 81,
+        "workload_cpu_ms": 6.459,
+        "workload_exec_ms": 6.466
+      },
+      {
+        "cold_start_inproc_ms": 3.147,
+        "install_verify_ms": 0.098,
+        "peak_rss_kib": 20336.0,
+        "process_wall_ms": 21.55900001525879,
+        "result": 211503242,
+        "run_index": 82,
+        "workload_cpu_ms": 6.515,
+        "workload_exec_ms": 6.52
+      },
+      {
+        "cold_start_inproc_ms": 3.418,
+        "install_verify_ms": 0.099,
+        "peak_rss_kib": 20384.0,
+        "process_wall_ms": 22.70683296956122,
+        "result": 211503242,
+        "run_index": 85,
+        "workload_cpu_ms": 6.667,
+        "workload_exec_ms": 6.677
+      },
+      {
+        "cold_start_inproc_ms": 3.441,
+        "install_verify_ms": 0.09,
+        "peak_rss_kib": 20368.0,
+        "process_wall_ms": 21.56670787371695,
+        "result": 211503242,
+        "run_index": 86,
+        "workload_cpu_ms": 6.419,
+        "workload_exec_ms": 6.423
+      },
+      {
+        "cold_start_inproc_ms": 3.187,
+        "install_verify_ms": 0.097,
+        "peak_rss_kib": 20320.0,
+        "process_wall_ms": 21.747125079855323,
+        "result": 211503242,
+        "run_index": 89,
+        "workload_cpu_ms": 6.197,
+        "workload_exec_ms": 6.193
+      },
+      {
+        "cold_start_inproc_ms": 3.483,
+        "install_verify_ms": 0.1,
+        "peak_rss_kib": 20352.0,
+        "process_wall_ms": 22.29179092682898,
+        "result": 211503242,
+        "run_index": 90,
+        "workload_cpu_ms": 6.449,
+        "workload_exec_ms": 6.452
+      },
+      {
+        "cold_start_inproc_ms": 3.141,
+        "install_verify_ms": 0.094,
+        "peak_rss_kib": 20352.0,
+        "process_wall_ms": 21.34870900772512,
+        "result": 211503242,
+        "run_index": 93,
+        "workload_cpu_ms": 6.547,
+        "workload_exec_ms": 6.548
+      },
+      {
+        "cold_start_inproc_ms": 3.16,
+        "install_verify_ms": 0.082,
+        "peak_rss_kib": 20400.0,
+        "process_wall_ms": 20.254750037565827,
+        "result": 211503242,
+        "run_index": 94,
+        "workload_cpu_ms": 6.368,
+        "workload_exec_ms": 6.365
+      },
+      {
+        "cold_start_inproc_ms": 3.227,
+        "install_verify_ms": 0.083,
+        "peak_rss_kib": 20352.0,
+        "process_wall_ms": 21.345916902646422,
+        "result": 211503242,
+        "run_index": 97,
+        "workload_cpu_ms": 6.555,
+        "workload_exec_ms": 6.555
+      },
+      {
+        "cold_start_inproc_ms": 3.093,
+        "install_verify_ms": 0.081,
+        "peak_rss_kib": 20336.0,
+        "process_wall_ms": 20.9757499396801,
+        "result": 211503242,
+        "run_index": 98,
+        "workload_cpu_ms": 6.537,
+        "workload_exec_ms": 6.545
+      },
+      {
+        "cold_start_inproc_ms": 3.072,
+        "install_verify_ms": 0.084,
+        "peak_rss_kib": 20352.0,
+        "process_wall_ms": 21.203957963734865,
+        "result": 211503242,
+        "run_index": 101,
+        "workload_cpu_ms": 6.547,
+        "workload_exec_ms": 6.547
+      },
+      {
+        "cold_start_inproc_ms": 3.138,
+        "install_verify_ms": 0.1,
+        "peak_rss_kib": 20352.0,
+        "process_wall_ms": 20.60666703619063,
+        "result": 211503242,
+        "run_index": 102,
+        "workload_cpu_ms": 6.36,
+        "workload_exec_ms": 6.357
+      },
+      {
+        "cold_start_inproc_ms": 3.273,
+        "install_verify_ms": 0.098,
+        "peak_rss_kib": 20352.0,
+        "process_wall_ms": 21.18220808915794,
+        "result": 211503242,
+        "run_index": 105,
+        "workload_cpu_ms": 6.376,
+        "workload_exec_ms": 6.374
+      },
+      {
+        "cold_start_inproc_ms": 3.449,
+        "install_verify_ms": 0.112,
+        "peak_rss_kib": 20336.0,
+        "process_wall_ms": 21.659207995980978,
+        "result": 211503242,
+        "run_index": 106,
+        "workload_cpu_ms": 6.603,
+        "workload_exec_ms": 6.619
+      },
+      {
+        "cold_start_inproc_ms": 3.233,
+        "install_verify_ms": 0.085,
+        "peak_rss_kib": 20336.0,
+        "process_wall_ms": 21.459833020344377,
+        "result": 211503242,
+        "run_index": 109,
+        "workload_cpu_ms": 6.537,
+        "workload_exec_ms": 6.539
+      },
+      {
+        "cold_start_inproc_ms": 3.165,
+        "install_verify_ms": 0.081,
+        "peak_rss_kib": 20368.0,
+        "process_wall_ms": 21.059834165498614,
+        "result": 211503242,
+        "run_index": 110,
+        "workload_cpu_ms": 6.446,
+        "workload_exec_ms": 6.443
+      },
+      {
+        "cold_start_inproc_ms": 3.33,
+        "install_verify_ms": 0.094,
+        "peak_rss_kib": 20352.0,
+        "process_wall_ms": 22.092750063166022,
+        "result": 211503242,
+        "run_index": 113,
+        "workload_cpu_ms": 6.461,
+        "workload_exec_ms": 6.474
+      },
+      {
+        "cold_start_inproc_ms": 3.326,
+        "install_verify_ms": 0.094,
+        "peak_rss_kib": 20352.0,
+        "process_wall_ms": 21.869041956961155,
+        "result": 211503242,
+        "run_index": 114,
+        "workload_cpu_ms": 6.591,
+        "workload_exec_ms": 6.606
+      },
+      {
+        "cold_start_inproc_ms": 3.469,
+        "install_verify_ms": 0.098,
+        "peak_rss_kib": 20384.0,
+        "process_wall_ms": 22.152499994263053,
+        "result": 211503242,
+        "run_index": 117,
+        "workload_cpu_ms": 6.431,
+        "workload_exec_ms": 6.437
+      },
+      {
+        "cold_start_inproc_ms": 3.593,
+        "install_verify_ms": 0.089,
+        "peak_rss_kib": 20384.0,
+        "process_wall_ms": 22.871709195896983,
+        "result": 211503242,
+        "run_index": 118,
+        "workload_cpu_ms": 6.618,
+        "workload_exec_ms": 6.615
+      },
+      {
+        "cold_start_inproc_ms": 3.445,
+        "install_verify_ms": 0.085,
+        "peak_rss_kib": 20368.0,
+        "process_wall_ms": 22.268707863986492,
+        "result": 211503242,
+        "run_index": 121,
+        "workload_cpu_ms": 6.541,
+        "workload_exec_ms": 6.541
+      },
+      {
+        "cold_start_inproc_ms": 3.344,
+        "install_verify_ms": 0.097,
+        "peak_rss_kib": 20400.0,
+        "process_wall_ms": 23.340208921581507,
+        "result": 211503242,
+        "run_index": 122,
+        "workload_cpu_ms": 6.597,
+        "workload_exec_ms": 6.613
+      },
+      {
+        "cold_start_inproc_ms": 3.185,
+        "install_verify_ms": 0.09,
+        "peak_rss_kib": 20384.0,
+        "process_wall_ms": 21.24275011010468,
+        "result": 211503242,
+        "run_index": 125,
+        "workload_cpu_ms": 6.377,
+        "workload_exec_ms": 6.395
+      },
+      {
+        "cold_start_inproc_ms": 3.357,
+        "install_verify_ms": 0.086,
+        "peak_rss_kib": 20400.0,
+        "process_wall_ms": 22.11304218508303,
+        "result": 211503242,
+        "run_index": 126,
+        "workload_cpu_ms": 6.277,
+        "workload_exec_ms": 6.281
+      },
+      {
+        "cold_start_inproc_ms": 3.242,
+        "install_verify_ms": 0.086,
+        "peak_rss_kib": 20400.0,
+        "process_wall_ms": 21.93141682073474,
+        "result": 211503242,
+        "run_index": 129,
+        "workload_cpu_ms": 6.532,
+        "workload_exec_ms": 6.542
+      },
+      {
+        "cold_start_inproc_ms": 3.167,
+        "install_verify_ms": 0.084,
+        "peak_rss_kib": 20352.0,
+        "process_wall_ms": 21.842707879841328,
+        "result": 211503242,
+        "run_index": 130,
+        "workload_cpu_ms": 6.581,
+        "workload_exec_ms": 6.586
+      },
+      {
+        "cold_start_inproc_ms": 3.19,
+        "install_verify_ms": 0.089,
+        "peak_rss_kib": 20416.0,
+        "process_wall_ms": 21.829582983627915,
+        "result": 211503242,
+        "run_index": 133,
+        "workload_cpu_ms": 6.621,
+        "workload_exec_ms": 6.616
+      },
+      {
+        "cold_start_inproc_ms": 3.585,
+        "install_verify_ms": 0.117,
+        "peak_rss_kib": 20384.0,
+        "process_wall_ms": 22.19458296895027,
+        "result": 211503242,
+        "run_index": 134,
+        "workload_cpu_ms": 6.421,
+        "workload_exec_ms": 6.417
+      },
+      {
+        "cold_start_inproc_ms": 3.486,
+        "install_verify_ms": 0.091,
+        "peak_rss_kib": 20384.0,
+        "process_wall_ms": 21.43162488937378,
+        "result": 211503242,
+        "run_index": 137,
+        "workload_cpu_ms": 6.383,
+        "workload_exec_ms": 6.381
+      },
+      {
+        "cold_start_inproc_ms": 3.535,
+        "install_verify_ms": 0.096,
+        "peak_rss_kib": 20368.0,
+        "process_wall_ms": 21.49095805361867,
+        "result": 211503242,
+        "run_index": 138,
+        "workload_cpu_ms": 6.428,
+        "workload_exec_ms": 6.441
+      },
+      {
+        "cold_start_inproc_ms": 3.272,
+        "install_verify_ms": 0.082,
+        "peak_rss_kib": 20384.0,
+        "process_wall_ms": 21.72154188156128,
+        "result": 211503242,
+        "run_index": 141,
+        "workload_cpu_ms": 6.39,
+        "workload_exec_ms": 6.396
+      },
+      {
+        "cold_start_inproc_ms": 3.42,
+        "install_verify_ms": 0.095,
+        "peak_rss_kib": 20400.0,
+        "process_wall_ms": 20.697708940133452,
+        "result": 211503242,
+        "run_index": 142,
+        "workload_cpu_ms": 6.326,
+        "workload_exec_ms": 6.323
+      },
+      {
+        "cold_start_inproc_ms": 3.593,
+        "install_verify_ms": 0.094,
+        "peak_rss_kib": 20400.0,
+        "process_wall_ms": 21.975750103592873,
+        "result": 211503242,
+        "run_index": 145,
+        "workload_cpu_ms": 6.406,
+        "workload_exec_ms": 6.412
+      },
+      {
+        "cold_start_inproc_ms": 3.481,
+        "install_verify_ms": 0.109,
+        "peak_rss_kib": 20336.0,
+        "process_wall_ms": 22.117125103250146,
+        "result": 211503242,
+        "run_index": 146,
+        "workload_cpu_ms": 6.366,
+        "workload_exec_ms": 6.378
+      },
+      {
+        "cold_start_inproc_ms": 3.277,
+        "install_verify_ms": 0.088,
+        "peak_rss_kib": 20400.0,
+        "process_wall_ms": 21.21725003235042,
+        "result": 211503242,
+        "run_index": 149,
+        "workload_cpu_ms": 6.384,
+        "workload_exec_ms": 6.389
+      },
+      {
+        "cold_start_inproc_ms": 3.629,
+        "install_verify_ms": 0.11,
+        "peak_rss_kib": 20384.0,
+        "process_wall_ms": 22.17766596004367,
+        "result": 211503242,
+        "run_index": 150,
+        "workload_cpu_ms": 6.509,
+        "workload_exec_ms": 6.511
+      },
+      {
+        "cold_start_inproc_ms": 3.204,
+        "install_verify_ms": 0.08,
+        "peak_rss_kib": 20336.0,
+        "process_wall_ms": 21.802124800160527,
+        "result": 211503242,
+        "run_index": 153,
+        "workload_cpu_ms": 6.607,
+        "workload_exec_ms": 6.603
+      },
+      {
+        "cold_start_inproc_ms": 3.291,
+        "install_verify_ms": 0.082,
+        "peak_rss_kib": 20384.0,
+        "process_wall_ms": 21.10029198229313,
+        "result": 211503242,
+        "run_index": 154,
+        "workload_cpu_ms": 6.21,
+        "workload_exec_ms": 6.213
+      },
+      {
+        "cold_start_inproc_ms": 3.565,
+        "install_verify_ms": 0.101,
+        "peak_rss_kib": 20384.0,
+        "process_wall_ms": 22.221040911972523,
+        "result": 211503242,
+        "run_index": 157,
+        "workload_cpu_ms": 6.219,
+        "workload_exec_ms": 6.222
+      },
+      {
+        "cold_start_inproc_ms": 3.473,
+        "install_verify_ms": 0.084,
+        "peak_rss_kib": 20400.0,
+        "process_wall_ms": 21.53795794583857,
+        "result": 211503242,
+        "run_index": 158,
+        "workload_cpu_ms": 6.667,
+        "workload_exec_ms": 6.678
+      },
+      {
+        "cold_start_inproc_ms": 3.226,
+        "install_verify_ms": 0.083,
+        "peak_rss_kib": 20336.0,
+        "process_wall_ms": 21.5508327819407,
+        "result": 211503242,
+        "run_index": 161,
+        "workload_cpu_ms": 6.581,
+        "workload_exec_ms": 6.589
+      },
+      {
+        "cold_start_inproc_ms": 3.199,
+        "install_verify_ms": 0.087,
+        "peak_rss_kib": 20368.0,
+        "process_wall_ms": 21.26879198476672,
+        "result": 211503242,
+        "run_index": 162,
+        "workload_cpu_ms": 6.604,
+        "workload_exec_ms": 6.601
+      },
+      {
+        "cold_start_inproc_ms": 3.28,
+        "install_verify_ms": 0.085,
+        "peak_rss_kib": 20352.0,
+        "process_wall_ms": 22.44141697883606,
+        "result": 211503242,
+        "run_index": 165,
+        "workload_cpu_ms": 6.63,
+        "workload_exec_ms": 6.626
+      },
+      {
+        "cold_start_inproc_ms": 3.18,
+        "install_verify_ms": 0.086,
+        "peak_rss_kib": 20352.0,
+        "process_wall_ms": 21.02250000461936,
+        "result": 211503242,
+        "run_index": 166,
+        "workload_cpu_ms": 6.196,
+        "workload_exec_ms": 6.192
+      },
+      {
+        "cold_start_inproc_ms": 2.945,
+        "install_verify_ms": 0.083,
+        "peak_rss_kib": 20352.0,
+        "process_wall_ms": 20.68208297714591,
+        "result": 211503242,
+        "run_index": 169,
+        "workload_cpu_ms": 6.268,
+        "workload_exec_ms": 6.265
+      },
+      {
+        "cold_start_inproc_ms": 3.489,
+        "install_verify_ms": 0.094,
+        "peak_rss_kib": 20368.0,
+        "process_wall_ms": 22.427167044952512,
+        "result": 211503242,
+        "run_index": 170,
+        "workload_cpu_ms": 6.767,
+        "workload_exec_ms": 6.788
+      },
+      {
+        "cold_start_inproc_ms": 3.266,
+        "install_verify_ms": 0.106,
+        "peak_rss_kib": 20336.0,
+        "process_wall_ms": 22.139291977509856,
+        "result": 211503242,
+        "run_index": 173,
+        "workload_cpu_ms": 6.623,
+        "workload_exec_ms": 6.631
+      },
+      {
+        "cold_start_inproc_ms": 3.577,
+        "install_verify_ms": 0.09,
+        "peak_rss_kib": 20384.0,
+        "process_wall_ms": 23.05874996818602,
+        "result": 211503242,
+        "run_index": 174,
+        "workload_cpu_ms": 6.329,
+        "workload_exec_ms": 6.325
+      },
+      {
+        "cold_start_inproc_ms": 3.366,
+        "install_verify_ms": 0.088,
+        "peak_rss_kib": 20416.0,
+        "process_wall_ms": 21.84770884923637,
+        "result": 211503242,
+        "run_index": 177,
+        "workload_cpu_ms": 6.692,
+        "workload_exec_ms": 6.695
+      },
+      {
+        "cold_start_inproc_ms": 3.234,
+        "install_verify_ms": 0.092,
+        "peak_rss_kib": 20416.0,
+        "process_wall_ms": 21.851707948371768,
+        "result": 211503242,
+        "run_index": 178,
+        "workload_cpu_ms": 6.658,
+        "workload_exec_ms": 6.689
+      },
+      {
+        "cold_start_inproc_ms": 3.339,
+        "install_verify_ms": 0.086,
+        "peak_rss_kib": 20384.0,
+        "process_wall_ms": 21.19699981994927,
+        "result": 211503242,
+        "run_index": 181,
+        "workload_cpu_ms": 6.476,
+        "workload_exec_ms": 6.473
+      },
+      {
+        "cold_start_inproc_ms": 3.645,
+        "install_verify_ms": 0.133,
+        "peak_rss_kib": 20400.0,
+        "process_wall_ms": 22.287999978289008,
+        "result": 211503242,
+        "run_index": 182,
+        "workload_cpu_ms": 6.501,
+        "workload_exec_ms": 6.505
+      },
+      {
+        "cold_start_inproc_ms": 3.186,
+        "install_verify_ms": 0.085,
+        "peak_rss_kib": 20352.0,
+        "process_wall_ms": 21.660999860614538,
+        "result": 211503242,
+        "run_index": 185,
+        "workload_cpu_ms": 6.414,
+        "workload_exec_ms": 6.411
+      },
+      {
+        "cold_start_inproc_ms": 3.502,
+        "install_verify_ms": 0.085,
+        "peak_rss_kib": 20384.0,
+        "process_wall_ms": 21.767750149592757,
+        "result": 211503242,
+        "run_index": 186,
+        "workload_cpu_ms": 6.63,
+        "workload_exec_ms": 6.644
+      },
+      {
+        "cold_start_inproc_ms": 3.359,
+        "install_verify_ms": 0.103,
+        "peak_rss_kib": 20368.0,
+        "process_wall_ms": 21.510459017008543,
+        "result": 211503242,
+        "run_index": 189,
+        "workload_cpu_ms": 6.741,
+        "workload_exec_ms": 6.744
+      },
+      {
+        "cold_start_inproc_ms": 3.426,
+        "install_verify_ms": 0.088,
+        "peak_rss_kib": 20336.0,
+        "process_wall_ms": 21.522459108382463,
+        "result": 211503242,
+        "run_index": 190,
+        "workload_cpu_ms": 6.337,
+        "workload_exec_ms": 6.349
+      },
+      {
+        "cold_start_inproc_ms": 3.266,
+        "install_verify_ms": 0.091,
+        "peak_rss_kib": 20368.0,
+        "process_wall_ms": 22.302957950159907,
+        "result": 211503242,
+        "run_index": 193,
+        "workload_cpu_ms": 6.999,
+        "workload_exec_ms": 7.022
+      },
+      {
+        "cold_start_inproc_ms": 3.634,
+        "install_verify_ms": 0.101,
+        "peak_rss_kib": 20384.0,
+        "process_wall_ms": 23.105083033442497,
+        "result": 211503242,
+        "run_index": 194,
+        "workload_cpu_ms": 6.7,
+        "workload_exec_ms": 6.71
+      },
+      {
+        "cold_start_inproc_ms": 3.541,
+        "install_verify_ms": 0.092,
+        "peak_rss_kib": 20352.0,
+        "process_wall_ms": 22.15075003914535,
+        "result": 211503242,
+        "run_index": 197,
+        "workload_cpu_ms": 6.371,
+        "workload_exec_ms": 6.375
+      },
+      {
+        "cold_start_inproc_ms": 3.221,
+        "install_verify_ms": 0.089,
+        "peak_rss_kib": 20352.0,
+        "process_wall_ms": 22.441333159804344,
+        "result": 211503242,
+        "run_index": 198,
+        "workload_cpu_ms": 6.507,
+        "workload_exec_ms": 6.509
+      }
+    ],
+    "sha256": {
+      "base_sbr": "47648728809816df80b0f7e4a90e91a213e09519bf4f691cf094decc88841511",
+      "dart": "f69624822ab5041fa362780e34604e0b4e2fdd48287b13865cea73a4122b3cc0",
+      "gen_snapshot": "e4d4d970cb2f735c39e818b9982a78e52d4db9c6c231af59ad2ed267b67c2d2c",
+      "harness": "233b7d0e93588361cfbaf47ad8cc969ccef01fc08dbbe2fdbef0794489ca3b28",
+      "platform_dill": "f9a04ec5fba41b66c0d2fa1c128c8e66c269eb392bd9c8e6ad7ecaba31b28478",
+      "runtime_dylib": "2a1577dcb6087070678aaf4617e7e92fa0cb79431560bdb8683d53b82329122e",
+      "snapshot": "3e9c805b3246eecbaf08bd8c4bffdb1dbd33f1579dedba961378dea30f504870",
+      "update_sbr": "09e3bec318b131ff560284aed2b56cc42ae01536eb2f5d6ab6693a72686f2a30"
+    },
+    "sizes": {
+      "base_sbr_bytes": 1322,
+      "runtime_dylib_bytes": 6399200,
+      "snapshot_bytes": 8930224,
+      "update_sbr_bytes": 1559
+    },
+    "workload_cpu_ms": {
+      "p50": 6.508,
+      "p95": 6.73055
+    },
+    "workload_exec_ms": {
+      "p50": 6.51,
+      "p95": 6.7455
+    },
+    "workload_result": 211503242
+  },
+  "environment": {
+    "cpu_count": 16,
+    "load_avg_1m_after": 7.95263671875,
+    "load_avg_1m_before": 7.77490234375,
+    "wait_for_idle_seconds": 5400
+  },
+  "host": "darwin-arm64",
+  "methodology": "Interleaved A/B/B/A cold processes after 3 warmups per variant, 50,000 bytecode iterations. Startup ends at the runnable isolate. steady_clock measures startup, install and invocation. getrusage(RUSAGE_SELF) measures invocation CPU and process peak RSS. Idle requires both one-minute load averages at or below half the logical CPU count.",
+  "schema": "open-shorebird.p5-benchmark",
+  "version": 3
+}
