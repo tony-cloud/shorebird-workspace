@@ -398,6 +398,7 @@ required_files = %w[
   shorebird/bin/internal/engine.version
   shorebird/packages/artifact_proxy/lib/src/artifact_proxy.dart
   scripts/package_android_maven.py
+  scripts/package_macos_framework.py
   scripts/verify_android_maven.py
   scripts/run_server_client_smoke.sh
   scripts/smoke_server_client.dart
@@ -2615,6 +2616,11 @@ macos_tests_steps = macos_tests_job.fetch('steps')
 # The shipped-artifact job builds only phase-1 shipped targets (same LTO/gn args);
 # the link-heavy unit-test binaries moved to the per-target macos-engine-tests matrix.
 macos_build_run = macos_steps.find { |step| step['name'] == 'Build macOS engine' }.fetch('run')
+macos_package_run = macos_steps.find { |step| step['name'] == 'Package macOS engine artifacts' }.fetch('run')
+assert!(macos_package_run.include?('framework_zip=artifacts/macos-engine/FlutterMacOS.framework.zip') &&
+        macos_package_run.include?('python3 scripts/package_macos_framework.py --out-dir "$out" --arch ${{ matrix.arch }} --output "$framework_zip"') &&
+        macos_package_run.include?('cp "$framework_zip" "$mirror_root/darwin-${{ matrix.arch }}-release/FlutterMacOS.framework.zip"'),
+        'macOS artifacts and mirror must use the same stripped release framework')
 %w[flutter/shell/platform/darwin/macos:zip_macos_flutter_framework flutter/build/archives:flutter_patched_sdk create_macos_gen_snapshots create_macos_analyze_snapshots flutter/tools/font_subset:font_subset].each do |target|
   assert!(macos_build_run.include?(target), "macOS artifact build must build shipped target #{target}")
 end

@@ -131,6 +131,42 @@ class NetworkPreflightTest(unittest.TestCase):
                         local_producer._stage_official(self.build, work, pins, fonts)
 
 
+class MacOSProducerTest(unittest.TestCase):
+    def test_only_staged_engine_reaches_archive_and_measurement(self):
+        with tempfile.TemporaryDirectory() as work:
+            root = Path(work)
+            output = root / 'release'
+            build = local_producer.LocalBuild.__new__(local_producer.LocalBuild)
+            engine = local_producer.producer._APPLE_ENGINE
+            source = output / engine
+            source.parent.mkdir(parents=True)
+            source.write_bytes(b'private symbols')
+            tool = output / 'gen_snapshot_arm64'
+            tool.write_bytes(b'host tool')
+            build._apple_files = mock.Mock(return_value={engine: source, tool.name: tool})
+            archive = root / 'release.zip'
+            build._path = mock.Mock(return_value=archive)
+
+            def stage(release, arch, binary, scratch):
+                self.assertEqual((release, arch, binary), (output, 'arm64', source))
+                stripped = scratch / 'FlutterMacOS'
+                stripped.write_bytes(b'release engine')
+                return stripped
+
+            def record(*args):
+                self.assertEqual(args, (local.APPLE_ROUTE, local.HOST, local.HOST, output / 'args.gn'))
+                with zipfile.ZipFile(archive) as packaged:
+                    self.assertEqual(set(packaged.namelist()), {engine, tool.name})
+                    self.assertEqual(packaged.read(engine), b'release engine')
+                    self.assertEqual(packaged.read(tool.name), b'host tool')
+
+            build.record = mock.Mock(side_effect=record)
+            with mock.patch.object(local_producer.macos_framework, 'stage_engine', side_effect=stage):
+                build.apple(output)
+            build.record.assert_called_once()
+            self.assertEqual(source.read_bytes(), b'private symbols')
+
+
 class IOSProducerTest(unittest.TestCase):
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()

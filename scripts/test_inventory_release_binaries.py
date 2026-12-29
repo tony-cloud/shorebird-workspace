@@ -6,6 +6,7 @@ from __future__ import annotations
 import io
 import json
 from pathlib import Path
+import stat
 import struct
 import sys
 import tarfile
@@ -30,7 +31,8 @@ def strtab(names: list[str]) -> tuple[bytes, list[int]]:
 
 
 def build_elf(exports: list[str], *, hidden: list[str] = (), undefined: list[str] = (),
-              elf64: bool = True, machine: int = 183, android: bool = False, debug: bool = False) -> bytes:
+              elf64: bool = True, machine: int = 183, android: bool = False, debug: bool = False,
+              extra_sections: tuple[str, ...] = ()) -> bytes:
     """Minimal little-endian ELF with .dynsym/.dynstr/.shstrtab sections."""
     names = list(exports) + list(hidden) + list(undefined)
     dynstr, offsets = strtab(names)
@@ -47,6 +49,7 @@ def build_elf(exports: list[str], *, hidden: list[str] = (), undefined: list[str
             symbols.append(struct.pack('<IIIBBH', offset, 0x1000, 4, info, other, shndx))
     dynsym = b''.join(symbols)
     extra = (['.note.android.ident'] if android else []) + (['.debug_info'] if debug else [])
+    extra.extend(extra_sections)
     section_names = ['', '.dynsym', '.dynstr', '.shstrtab'] + extra
     shstrtab, name_offsets = strtab(section_names[1:])
     name_offsets = [0] + name_offsets
@@ -219,6 +222,29 @@ def tar_gz_bytes(entries: dict[str, bytes]) -> bytes:
 
 
 class ParserTest(unittest.TestCase):
+    def test_elf_detects_debug_payloads_without_debug_info_section(self):
+        for name in ('.debug_line', '.debug_line_str', '.debug_str', '.debug_abbrev', '.debug_frame',
+                     '.debug_info.dwo', '.zdebug_line', '.zdebug_str', '.zdebug_info', '.stab',
+                     '.stabstr', '.stab.excl', '.stab.indexstr', '.gnu_debugdata', '.gdb_index',
+                     '.gnu.linkonce.wi.unit', '.debug', '.line', '.ctf', '.BTF', '.BTF.ext'):
+            with self.subTest(name=name):
+                parsed = inv.parse_elf(build_elf([], extra_sections=(name,)))
+                self.assertIs(parsed['debug_info'], True)
+                self.assertIs(parsed['elf_debug_info'], True)
+
+    def test_elf_external_references_unwind_and_empty_sections_are_clean(self):
+        external = ('.gnu_debuglink', '.gnu_debugaltlink', '.debug_sup', '.zdebug_sup',
+                    '.note.gnu.build-id', '.eh_frame', '.eh_frame_hdr', '.stable', '.debugger')
+        self.assertIs(inv.parse_elf(build_elf([], extra_sections=external))['debug_info'], False)
+        for field, value in ((4, 8), (32, 0)):  # SHT_NOBITS or an empty .debug_info
+            data = bytearray(build_elf([], debug=True))
+            struct.pack_into('<I', data, len(data) - 64 + field, value)
+            self.assertIs(inv.parse_elf(data)['debug_info'], False)
+        data = bytearray(build_elf([], debug=True))
+        struct.pack_into('<Q', data, len(data) - 64 + 24, len(data))
+        with self.assertRaises(inv.FormatError):
+            inv.parse_elf(data)
+
     def test_elf64_exports_skip_hidden_and_undefined(self):
         data = build_elf(['shorebird_init', 'Dart_Initialize', 'JNI_OnLoad', '_RNvCs1_7updater4main'],
                          hidden=['internal_hidden'], undefined=['malloc'], android=True)
@@ -386,6 +412,26 @@ class ClassificationTest(unittest.TestCase):
 
 
 class EndToEndTest(unittest.TestCase):
+    def test_zip_permission_only_modes_include_bad_runtime_but_skip_special_files(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            with zipfile.ZipFile(root / 'engines.zip', 'w') as archive:
+                archive.writestr('good/libflutter.so', build_elf(['shorebird_init'], android=True))
+                bad = zipfile.ZipInfo('bad/libflutter.so')
+                bad.external_attr = 0o600 << 16
+                archive.writestr(bad, b'unmeasured')
+                for kind in (stat.S_IFLNK, stat.S_IFIFO, stat.S_IFCHR, stat.S_IFDIR):
+                    info = zipfile.ZipInfo(f'{kind}/libflutter.so')
+                    info.external_attr = (kind | 0o755) << 16
+                    archive.writestr(info, b'ignored')
+                folder = zipfile.ZipInfo('dos/libflutter.so')
+                folder.external_attr = 0x10
+                archive.writestr(folder, b'ignored')
+                archive.writestr('folder/libflutter.so/', b'ignored')
+            result = inv.inventory([root], root)
+            self.assertEqual([r['container'][-1] for r in result['records']], ['good/libflutter.so'])
+            self.assertEqual([e['path'][-1] for e in result['errors']], ['bad/libflutter.so'])
+
     def test_debug_info_per_universal_slice_and_pe_in_both_inventory_views(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

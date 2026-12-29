@@ -161,6 +161,16 @@ def _plausible_fat(data) -> bool:
     return True
 
 
+def _elf_debug_section(name: str) -> bool:
+    # DWARF supplementary object references and GNU debug links point outside
+    # the image. MiniDebugInfo (.gnu_debugdata) carries the symbols itself.
+    if name in ('.debug_sup', '.zdebug_sup'):
+        return False
+    return (name.startswith(('.debug_', '.zdebug_', '.gnu.linkonce.wi.', '.stab.', '.stabstr.'))
+            or name in ('.debug', '.zdebug', '.line', '.stab', '.stabstr', '.gnu_debugdata',
+                        '.gdb_index', '.ctf', '.BTF', '.BTF.ext'))
+
+
 def parse_elf(data) -> dict:
     if data[5] != 1:
         raise FormatError('only little-endian ELF is supported')
@@ -185,7 +195,11 @@ def parse_elf(data) -> dict:
     shstr = sections[shstrndx]
     _check_span(shstr[2], shstr[3], len(data), 'ELF section name table')
     names = [_cstr(data, shstr[2] + section[0], shstr[2] + shstr[3]) for section in sections]
-    debug_info = '.debug_info' in names or '.zdebug_info' in names
+    debug_info = False
+    for name, (_, kind, offset, size, _, _) in zip(names, sections):
+        if size and kind != 8 and _elf_debug_section(name):  # SHT_NOBITS has no file payload.
+            _check_span(offset, size, len(data), 'ELF debug section')
+            debug_info = True
     android = '.note.android.ident' in names
     exports: list[str] = []
     for section in sections:
@@ -647,8 +661,9 @@ def iter_zip(blob: Blob, scratch: Path) -> Iterator[tuple[str, Blob]]:
     with zipfile.ZipFile(blob.fileobj()) as archive:
         for info in sorted(archive.infolist(), key=lambda item: item.filename):
             mode = info.external_attr >> 16
-            if info.is_dir() or (mode and not stat.S_ISREG(mode)):
-                continue  # directories and symlinks (framework Versions/Current)
+            # ZipFile.writestr can store permissions without Unix file type bits.
+            if info.is_dir() or info.external_attr & 0x10 or stat.S_IFMT(mode) not in (0, stat.S_IFREG):
+                continue
             yield info.filename, Blob(lambda: archive.open(info), info.file_size, scratch)
 
 

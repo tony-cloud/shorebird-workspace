@@ -21,6 +21,7 @@ from artifact_producer import (_production_selection, _write_object, check_build
 from artifact_routes import ENGINE_PREFIX, HOSTS, MAVEN_EXTENSIONS, maven_route, sdk_route
 from hardened_toolchain import ToolchainError, gn_fragment
 from package_android_maven import package
+import package_macos_framework as macos_framework
 from validate_hardening_contracts import canonical_json
 
 ANDROID_ARCHES = {'arm': 'armeabi_v7a_release', 'arm64': 'arm64_v8a_release', 'x64': 'x86_64_release'}
@@ -239,7 +240,6 @@ class Build:
         ninja(self.engine, release, 'flutter/shell/platform/darwin/macos:zip_macos_flutter_framework',
               'create_macos_gen_snapshots', 'create_macos_analyze_snapshots')
         route = f'{self.host}-release/FlutterMacOS.framework.zip'
-        self.copy(release / 'zip_archives' / route, ENGINE_PREFIX + route, 'any', self.host, release / 'args.gn')
         for host in ('darwin-arm64', 'darwin-x64'):
             analyzer = release / f'artifacts_{host[7:]}' / f'analyze_snapshot_{self.arch}'
             run(['codesign', '--force', '--sign', '-', str(analyzer)], self.engine)
@@ -253,9 +253,12 @@ class Build:
         evidence = check_build_args(self.description, ENGINE_PREFIX + route, self.host,
                                     (release / 'args.gn').read_bytes(), selection=self.selection)
         with tempfile.TemporaryDirectory(prefix='shorebird-macos-evidence-') as directory:
+            staged = macos_framework.package(release, self.arch, self._path(ENGINE_PREFIX + route), Path(directory))
+            self.record(ENGINE_PREFIX + route, 'any', self.host, release / 'args.gn')
             evidence_path = Path(directory) / 'gn-evidence.json'
             evidence_path.write_bytes(canonical_json(evidence))
             component_files = tree(release / 'FlutterMacOS.framework', 'FlutterMacOS.framework')
+            component_files[macos_framework.ENGINE] = staged
             component_files.update({'gn-evidence.json': evidence_path, snapshot.name: snapshot,
                                     universal_analyzer.name: universal_analyzer})
             write_zip(self.out / 'macos-composition.zip', component_files)
@@ -270,7 +273,7 @@ class Build:
     def _compose_inputs(self, roots: dict[str, Path]) -> None:
         evidence = {target: catalog.strict_loads((path / 'gn-evidence.json').read_bytes())
                     for target, path in roots.items()}
-        framework = 'FlutterMacOS.framework/Versions/A/FlutterMacOS'
+        framework = macos_framework.ENGINE
         with tempfile.TemporaryDirectory(prefix='shorebird-compose-') as directory:
             staging = Path(directory)
             sky = self.engine / 'flutter/sky/tools'

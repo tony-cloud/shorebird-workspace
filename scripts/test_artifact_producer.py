@@ -9,11 +9,12 @@ import copy
 import hashlib
 from pathlib import Path
 import stat
+import struct
 import subprocess
 import sys
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import call, patch
 from urllib.error import HTTPError
 import zipfile
 
@@ -25,7 +26,9 @@ from artifact_routes import BOOTSTRAP_PACKAGES, BOOTSTRAP_SOURCES, CATALOG_V4, E
 import dart_sdk_lock as sdk
 import generate_p2_fixtures as fixtures
 from package_android_maven import check_pom, package
+import package_macos_framework as macos
 import release_trust as release
+from test_inventory_release_binaries import build_macho
 from validate_hardening_contracts import canonical_json, validate_artifact_catalog
 
 
@@ -370,7 +373,11 @@ assert 'dart_sdk_verification_hash=' in value
                 framework.parent.mkdir(parents=True)
                 framework.write_bytes(b'framework binary')
                 fixtures._zip(release / 'zip_archives/darwin-arm64-release/FlutterMacOS.framework.zip',
-                              {'FlutterMacOS.framework/Versions/A/FlutterMacOS': fixtures._file(b'framework binary')})
+                              {macos.ENGINE: fixtures._file(b'framework binary'),
+                               'LICENSE.zip_macos_flutter_framework.md': fixtures._file(b'license')})
+                stripped = release / 'staged'
+                stripped.write_bytes(b'stripped framework')
+                stripped.chmod(0o755)
                 for name in ('universal/gen_snapshot_arm64', 'analyze_snapshot_arm64',
                              'artifacts_arm64/analyze_snapshot_arm64', 'artifacts_x64/analyze_snapshot_arm64'):
                     path = release / name
@@ -384,14 +391,20 @@ assert 'dart_sdk_verification_hash=' in value
                 builder.payload = builder.out / 'payload'
                 builder.artifacts = []
                 builder.options = argparse.Namespace()
-                with patch.object(native, 'run'), patch.object(native, 'ninja'), patch.object(
+                with patch.object(macos, 'stage_engine', return_value=stripped), patch.object(
+                        native, 'run'), patch.object(native, 'ninja'), patch.object(
                         native, '_production_selection', return_value=(selected, description)):
                     builder.macos(release)
                     builder.finish('native')
                 self.assertEqual(set(child.name for child in builder.out.iterdir()),
                                  {'payload', 'records', 'macos-composition.zip'})
                 record = (builder.out / 'records/native-darwin-arm64.json').read_bytes()
+                self.assertEqual(framework.read_bytes(), b'framework binary')
+                with zipfile.ZipFile(builder._path(route)) as archive:
+                    self.assertEqual(archive.read(macos.ENGINE), stripped.read_bytes())
+                    self.assertEqual(archive.read('LICENSE.zip_macos_flutter_framework.md'), b'license')
                 with zipfile.ZipFile(builder.out / 'macos-composition.zip') as archive:
+                    self.assertEqual(archive.read(macos.ENGINE), stripped.read_bytes())
                     self.assertNotIn('args.gn', archive.namelist())
                     archive_contents = b''.join(archive.read(name) for name in archive.namelist())
                     evidence = ac.strict_loads(archive.read('gn-evidence.json'))
@@ -470,6 +483,75 @@ assert 'dart_sdk_verification_hash=' in value
             else:
                 producer.publish_ready(stage, destination)
             self.assertEqual((destination / 'payload').read_bytes(), b'original')
+
+
+class MacOSReleaseTest(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.release = Path(temporary.name)
+        self.source = self.release / macos.ENGINE
+        self.source.parent.mkdir(parents=True)
+        self.source.write_bytes(self.engine(debug=True))
+        self.args = self.release / 'args.gn'
+        self.args.write_text('target_os = "mac"\ntarget_cpu = "arm64"\n'
+                             'flutter_runtime_mode = "release"\nis_debug = false\n')
+
+    @staticmethod
+    def engine(*, debug=False, export='_shorebird_init', uuid=b'a' * 16, signed=True, cpu=0x0100000C):
+        data = bytearray(build_macho([export], cpu=cpu, segment=b'__DWARF' if debug else b'__TEXT'))
+        count, size = struct.unpack_from('<II', data, 16)
+        commands = struct.pack('<II16s', 0x1b, 24, uuid)
+        if signed:
+            commands += struct.pack('<IIII', 0x1d, 16, 0, 0)
+        struct.pack_into('<II', data, 16, count + 1 + signed, size + len(commands))
+        data[32 + size:32 + size + len(commands)] = commands
+        return bytes(data)
+
+    def test_strips_only_release_copy_and_checks_linker_signature(self):
+        target = self.release / 'FlutterMacOS'
+
+        def run(command, *, check):
+            if command[0] == '/usr/bin/xcrun':
+                target.write_bytes(self.engine())
+
+        with patch.object(macos.subprocess, 'run', side_effect=run) as calls:
+            self.assertEqual(macos.stage_engine(self.release, 'arm64', self.source, self.release), target)
+        self.assertEqual(calls.call_args_list, [
+            call(['/usr/bin/xcrun', 'strip', '-N', '-o', str(target), str(self.source)], check=True),
+            call(['/usr/bin/codesign', '--verify', '--strict', str(target)], check=True)])
+        self.assertEqual(target.read_bytes(), self.engine())
+        self.assertEqual(self.source.read_bytes(), self.engine(debug=True))
+
+    def test_unsigned_intel_release_keeps_its_unsigned_status(self):
+        self.args.write_text(self.args.read_text().replace('"arm64"', '"x64"'))
+        intel = dict(cpu=0x01000007, signed=False)
+        self.source.write_bytes(self.engine(debug=True, **intel))
+        target = self.release / 'FlutterMacOS'
+        with patch.object(macos.subprocess, 'run', side_effect=lambda *a, **kw: target.write_bytes(
+                self.engine(**intel))) as run:
+            macos.stage_engine(self.release, 'x64', self.source, self.release)
+        run.assert_called_once()
+        self.assertEqual(target.read_bytes(), self.engine(**intel))
+
+    def test_rejects_unstripped_drifted_and_unsigned_output(self):
+        for kwargs, error in (({'debug': True}, 'debug information'), ({'uuid': b'b' * 16}, 'UUID'),
+                              ({'export': '_different'}, 'exports'), ({'signed': False}, 'signature')):
+            with self.subTest(error=error), tempfile.TemporaryDirectory() as scratch:
+                def run(command, *, check):
+                    (Path(scratch) / 'FlutterMacOS').write_bytes(self.engine(**kwargs))
+                with patch.object(macos.subprocess, 'run', side_effect=run), self.assertRaisesRegex(ValueError, error):
+                    macos.stage_engine(self.release, 'arm64', self.source, Path(scratch))
+
+    def test_rejects_signed_framework_or_debug_mode_before_strip(self):
+        with patch.object(macos.subprocess, 'run') as run:
+            (self.source.parent / '_CodeSignature').mkdir()
+            with self.assertRaisesRegex(ValueError, 'before framework signing'):
+                macos.stage_engine(self.release, 'arm64', self.source, self.release)
+            self.args.write_text(self.args.read_text().replace('"release"', '"debug"'))
+            with self.assertRaisesRegex(ValueError, 'release build'):
+                macos.stage_engine(self.release, 'arm64', self.source, self.release)
+            run.assert_not_called()
 
 
 class MemberIndexTest(unittest.TestCase):

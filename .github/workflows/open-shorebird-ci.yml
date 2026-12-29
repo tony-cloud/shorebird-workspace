@@ -403,6 +403,7 @@ jobs:
           python3 -m py_compile testapps/license_flavor_patch_test/tool/desktop_p4_e2e.py testapps/license_flavor_patch_test/tool/test_desktop_p4_e2e.py
           python3 -m unittest discover -s testapps/license_flavor_patch_test/tool -p test_desktop_p4_e2e.py -v
           python3 -m py_compile scripts/package_android_maven.py
+          python3 -m py_compile scripts/package_macos_framework.py
           python3 scripts/verify_android_maven.py
           python3 -m py_compile scripts/write_release_manifest.py
           python3 -m py_compile scripts/write_sha256.py
@@ -3546,12 +3547,12 @@ jobs:
           out=flutter/engine/src/out/macos_release_${{ matrix.arch }}
           mkdir -p artifacts/macos-engine
 
-          framework_zip="$(find "$out/zip_archives" -name 'FlutterMacOS.framework.zip' -type f -print -quit)"
+          framework_zip=artifacts/macos-engine/FlutterMacOS.framework.zip
+          python3 scripts/package_macos_framework.py --out-dir "$out" --arch ${{ matrix.arch }} --output "$framework_zip"
           patched_sdk_zip="$(find "$out/zip_archives" -name 'flutter_patched_sdk_product.zip' -type f -print -quit)"
-          test -n "$framework_zip"
+          test -s "$framework_zip"
           test -n "$patched_sdk_zip"
 
-          cp "$framework_zip" artifacts/macos-engine/
           cp "$patched_sdk_zip" artifacts/macos-engine/
           cp "$out/args.gn" artifacts/macos-engine/macos_release_${{ matrix.arch }}.args.gn
           cp "$out/universal/gen_snapshot_${{ matrix.arch }}" artifacts/macos-engine/

@@ -27,6 +27,7 @@ from build_hardened_artifact_inputs import ANDROID, ANDROID_ARCHES, ARCHIVES, Bu
 import install_toolchain as installer
 from inventory_release_binaries import FormatError
 from package_android_maven import package
+import package_macos_framework as macos_framework
 import p4_local_scope as local
 import release_trust
 import toolchain_bootstrap_bundles as bundles
@@ -497,7 +498,12 @@ class LocalBuild(Build):
 
     def apple(self, output):
         files = self._apple_files(output, 'macos', 'FlutterMacOS.xcframework')
-        self.archive(local.APPLE_ROUTE, local.HOST, local.HOST, files, output / 'args.gn')
+        if any('_CodeSignature' in Path(name).parts for name in files):
+            raise producer.ProducerError('expected the macOS XCFramework before bundle signing')
+        with tempfile.TemporaryDirectory(prefix='shorebird-macos-release-') as directory:
+            files[producer._APPLE_ENGINE] = macos_framework.stage_engine(
+                output, 'arm64', files[producer._APPLE_ENGINE], Path(directory))
+            self.archive(local.APPLE_ROUTE, local.HOST, local.HOST, files, output / 'args.gn')
 
     def ios(self):
         output = self.configure_engine('ios_release', 'release', ('--ios',), interpreter=True, ios=True)
