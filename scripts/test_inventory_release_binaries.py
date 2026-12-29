@@ -106,10 +106,14 @@ def build_trie(names: list[str]) -> bytes:
 
 
 def build_macho(exports: list[str], *, cpu: int = 0x0100000C, platform: int = 1,
-                use_trie: bool = True, undefined: list[str] = ()) -> bytes:
+                use_trie: bool = True, undefined: list[str] = (),
+                segment: bytes = b'__TEXT', section: bytes = b'__text', flags: int = 0) -> bytes:
     commands = []
     # LC_BUILD_VERSION: cmd, cmdsize, platform, minos, sdk, ntools
     commands.append(struct.pack('<IIIIII', 0x32, 24, platform, 0, 0, 0))
+    commands.append(struct.pack('<II16sQQQQIIII', 0x19, 152, segment, 0, 16, 2048, 16, 7, 5, 1, 0)
+                    + struct.pack('<16s16sQQIIIIIIII', section, segment, 0, 16, 2048,
+                                  0, 0, 0, flags, 0, 0, 0))
     linkedit_start = 4096
     if use_trie:
         trie = build_trie(exports)
@@ -144,7 +148,8 @@ def build_fat(slices: list[tuple[int, bytes]]) -> bytes:
     return head + b'\0' * (4096 - len(head)) + payload
 
 
-def build_pe(exports: list[str], *, machine: int = 0x8664, ordinal_only: int = 0) -> bytes:
+def build_pe(exports: list[str], *, machine: int = 0x8664, ordinal_only: int = 0,
+             debug_entries: tuple[tuple[int, bytes], ...] = (), section_name: bytes = b'.edata') -> bytes:
     section_rva, section_raw = 0x1000, 0x200
     names_blob = b''
     name_rvas = []
@@ -162,17 +167,35 @@ def build_pe(exports: list[str], *, machine: int = 0x8664, ordinal_only: int = 0
     section = (directory + struct.pack(f'<{functions}I', *([0x2000] * functions)) +
                struct.pack(f'<{len(exports)}I', *name_rvas) +
                struct.pack(f'<{len(exports)}H', *range(len(exports))) + names_blob)
-    optional = bytearray(240)
-    struct.pack_into('<H', optional, 0, 0x20B)
-    struct.pack_into('<II', optional, 112, section_rva, len(section))
-    coff = struct.pack('<HHIIIHH', machine, 1, 0, 0, 0, len(optional), 0x2022)
-    section_header = b'.edata\0\0' + struct.pack('<IIIIIIHHI', len(section), section_rva,
+    pe32 = machine == 0x14C
+    data_dir = 96 if pe32 else 112
+    optional = bytearray(data_dir + 16 * 8)
+    struct.pack_into('<H', optional, 0, 0x10B if pe32 else 0x20B)
+    struct.pack_into('<I', optional, data_dir - 4, 16)
+    struct.pack_into('<II', optional, data_dir, section_rva, len(section))
+    if debug_entries:
+        size = len(debug_entries) * 28
+        struct.pack_into('<II', optional, data_dir + 6 * 8, section_rva + len(section), size)
+        entries = payload = b''
+        for kind, content in debug_entries:
+            offset = len(section) + size + len(payload)
+            entries += struct.pack('<IIHHIIII', 0, 0, 0, 0, kind, len(content),
+                                   section_rva + offset, section_raw + offset)
+            payload += content
+        section += entries + payload
+    strings = b''
+    if len(section_name) > 8:
+        strings = struct.pack('<I', 5 + len(section_name)) + section_name + b'\0'
+        section_name = b'/4'
+    symptr = section_raw + len(section) if strings else 0
+    coff = struct.pack('<HHIIIHH', machine, 1, 0, symptr, 0, len(optional), 0x2022)
+    section_header = section_name.ljust(8, b'\0') + struct.pack('<IIIIIIHHI', len(section), section_rva,
                                                   len(section), section_raw, 0, 0, 0, 0, 0x40000040)
     dos = bytearray(0x40)
     dos[:2] = b'MZ'
     struct.pack_into('<I', dos, 0x3C, 0x40)
     head = bytes(dos) + b'PE\0\0' + coff + bytes(optional) + section_header
-    return head + b'\0' * (section_raw - len(head)) + section
+    return head + b'\0' * (section_raw - len(head)) + section + strings
 
 
 def zip_bytes(entries: dict[str, bytes]) -> bytes:
@@ -219,6 +242,40 @@ class ParserTest(unittest.TestCase):
                 parsed = inv.parse_macho(data)
                 self.assertEqual((parsed['arch'], parsed['os']), ('arm64', 'ios'))
                 self.assertEqual(sorted(parsed['exports']), ['_FlutterEngineRun', '_shorebird_init'])
+                self.assertIs(parsed['debug_info'], False)
+
+    def test_macho_debug_metadata(self):
+        for kwargs in ({'segment': b'__DWARF'}, {'section': b'__debug_info'},
+                       {'section': b'__zdebug_info'}, {'flags': 0x02000000}):
+            with self.subTest(kwargs=kwargs):
+                self.assertIs(inv.parse_macho(build_macho([], **kwargs))['debug_info'], True)
+        stab = bytearray(build_macho(['_a'], use_trie=False))
+        stab[4096 + 4] = 0x64  # N_SO
+        parsed = inv.parse_macho(stab)
+        self.assertIs(parsed['debug_info'], True)
+        self.assertEqual(parsed['exports'], [])
+
+    def test_macho_export_trie_does_not_hide_stabs_debug_map(self):
+        # The signed release had N_FUN, N_STSYM, N_GSYM, N_SO and N_OSO records.
+        for kind in (0x24, 0x26, 0x20, 0x64, 0x66):
+            with self.subTest(kind=kind):
+                data = bytearray(build_macho(['_shorebird_init']))
+                count, size = struct.unpack_from('<II', data, 16)
+                struct.pack_into('<II', data, 16, count + 1, size + 24)
+                struct.pack_into('<IIIIII', data, 32 + size, 0x2, 24, len(data), 1, len(data) + 16, 3)
+                data.extend(struct.pack('<IBBhQ', 1, kind, 0, 0, 0) + b'\0x\0')
+                parsed = inv.parse_macho(data)
+                self.assertIs(parsed['debug_info'], True)
+                self.assertEqual(parsed['exports'], ['_shorebird_init'])
+
+    def test_macho_rejects_truncated_commands_sections_and_exports(self):
+        for offset, value in ((20, 24), (56 + 4, 8), (56 + 64, 99),
+                              (56 + 72 + 48, 0xfffffff0), (56 + 152 + 12, 0xffffffff)):
+            with self.subTest(offset=offset):
+                data = bytearray(build_macho([], section=b'__debug_info'))
+                struct.pack_into('<I', data, offset, value)
+                with self.assertRaises(inv.FormatError):
+                    inv.parse_macho(data)
 
     def test_fat_macho_and_java_class_are_distinguished(self):
         fat = build_fat([(0x0100000C, build_macho(['_a'])), (0x01000007, build_macho(['_b'], cpu=0x01000007))])
@@ -234,6 +291,40 @@ class ParserTest(unittest.TestCase):
         self.assertEqual((parsed['arch'], parsed['os'], parsed['pe_is_dll']), ('arm64', 'windows', True))
         self.assertEqual(parsed['exports'], ['FlutterDesktopEngineCreate', 'shorebird_init'])
         self.assertEqual(parsed['pe_ordinal_only_exports'], 2)
+        self.assertIs(parsed['debug_info'], False)
+
+    def test_pe_debug_directories_distinguish_external_pdb_from_embedded_data(self):
+        for machine in (0x14C, 0x8664, 0xAA64):
+            with self.subTest(machine=machine):
+                external = ((2, b'RSDS' + bytes(20) + b'flutter_windows.pdb\0'),
+                            (2, b'NB10' + bytes(12) + b'legacy.pdb\0'), (16, b''))
+                parsed = inv.parse_pe(build_pe(['shorebird_init'], machine=machine, debug_entries=external))
+                self.assertIs(parsed['debug_info'], False)
+                self.assertEqual(parsed['exports'], ['shorebird_init'])
+                for entry in ((1, bytes(32)), (17, b'MPDB' + bytes(32)), (2, b'NB09' + bytes(32))):
+                    data = build_pe([], machine=machine, debug_entries=external + (entry,))
+                    self.assertIs(inv.parse_pe(data)['debug_info'], True)
+
+    def test_pe_debug_sections_include_long_coff_names(self):
+        for name in (b'.debug', b'.debug$S', b'.debug_info', b'.zdebug_line', b'.stabstr'):
+            with self.subTest(name=name):
+                self.assertIs(inv.parse_pe(build_pe([], section_name=name))['debug_info'], True)
+
+    def test_pe_rejects_invalid_directory_bounds_and_unmeasured_records(self):
+        for entry in ((2, b'RSDS'), (2, b'RSDS' + bytes(20) + b'unterminated'),
+                      (17, b'not a pdb'), (404, b'unknown')):
+            with self.subTest(entry=entry), self.assertRaises(inv.FormatError):
+                inv.parse_pe(build_pe([], debug_entries=(entry,)))
+        debug_dir = 0x40 + 24 + 112 + 6 * 8
+        first_entry = 0x200 + 40
+        for offset, value in ((debug_dir, 0xffffffff), (debug_dir + 4, 27),
+                              (first_entry + 24, 0xffffff00), (first_entry + 20, 0x1000),
+                              (0x40 + 24 + 108, 100)):
+            with self.subTest(offset=offset):
+                data = bytearray(build_pe([], debug_entries=((1, bytes(32)),)))
+                struct.pack_into('<I', data, offset, value)
+                with self.assertRaises(inv.FormatError):
+                    inv.parse_pe(data)
 
     def test_non_binaries_are_ignored(self):
         for data in (b'', b'MZ', b'#!/bin/sh\n', b'\x7fELX' + b'\0' * 60):
@@ -295,6 +386,31 @@ class ClassificationTest(unittest.TestCase):
 
 
 class EndToEndTest(unittest.TestCase):
+    def test_debug_info_per_universal_slice_and_pe_in_both_inventory_views(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / 'FlutterMacOS').write_bytes(build_fat([
+                (0x0100000C, build_macho([], segment=b'__DWARF')),
+                (0x01000007, build_macho([], cpu=0x01000007)),
+            ]))
+            (root / 'flutter_windows.dll').write_bytes(build_pe([], section_name=b'.debug_info'))
+            result = inv.inventory([root], root)
+            self.assertEqual(result['errors'], [])
+            for key in ('records', 'unique_binaries'):
+                measured = {(r['os'], r['arch']): r['debug_info'] for r in result[key]}
+                self.assertEqual(measured, {('macos', 'arm64'): True, ('macos', 'x64'): False,
+                                            ('windows', 'x64'): True})
+
+    def test_malformed_runtime_and_universal_slice_are_not_silently_skipped(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / 'FlutterMacOS').write_bytes(build_fat([(0x01000007, build_macho([]))]))
+            (root / 'Flutter').write_bytes(build_fat([(0x0100000C, build_macho([]))])[:40])
+            (root / 'flutter_windows.dll').write_bytes(b'MZ')
+            result = inv.inventory([root], root)
+            self.assertEqual(len(result['errors']), 3)
+            self.assertEqual(result['records'], [])
+
     def build_tree(self, root: Path) -> None:
         engine = root / 'android-engine-arm64'
         engine.mkdir()

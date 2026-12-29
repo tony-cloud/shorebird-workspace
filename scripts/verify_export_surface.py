@@ -20,6 +20,8 @@ import subprocess
 import sys
 import tempfile
 
+from p4_matrix import decode
+
 
 @dataclass(frozen=True)
 class PlatformBudget:
@@ -93,69 +95,102 @@ def evaluate_inventory(
 ) -> dict:
     """Evaluate an `inventory_release_binaries.py` JSON dict against P6 budgets."""
     failures: list[str] = []
-    if inventory.get('errors'):
+    if not isinstance(inventory, dict):
+        inventory = {}
+    if not isinstance(inventory.get('errors'), list):
+        failures.append('missing or malformed inventory error list')
+    elif inventory['errors']:
         failures.append(f"inventory reported parse errors: {inventory['errors']}")
 
-    records = inventory.get('records') or []
-    runtime_records = [r for r in records if r.get('role') == 'runtime']
+    records = inventory.get('records')
+    if not isinstance(records, list):
+        failures.append('missing or malformed inventory records')
+        records = []
+    if 'record_count' in inventory and (type(inventory['record_count']) is not int
+                                         or inventory['record_count'] != len(records)):
+        failures.append('inconsistent inventory record count')
+    runtime_records = []
+    for record in records:
+        if not isinstance(record, dict) or record.get('role') not in ('runtime', 'host-tool', 'debug-symbols'):
+            failures.append('malformed inventory record or unknown role')
+        elif record['role'] == 'runtime':
+            runtime_records.append(record)
     if not runtime_records:
         failures.append('no runtime engine binaries found in inventory')
 
     checked: list[dict] = []
     for rec in runtime_records:
         name = rec.get('basename', '<unknown>')
-        rec_os = (platform or rec.get('os') or '').lower()
+        reported_os = platform or rec.get('os')
+        rec_os = reported_os.lower() if isinstance(reported_os, str) else ''
         budget = PLATFORM_BUDGETS.get(rec_os)
         if budget is None:
             failures.append(f'{name}: unsupported runtime OS/platform {rec_os!r}')
             continue
 
-        debug_info = bool(rec.get('debug_info') or rec.get('elf_debug_info'))
-        counts = rec.get('export_counts') or {}
-        boringssl = int(counts.get('boringssl', 0))
-        dart_api = int(counts.get('dart_api', 0))
-        rust_internal = int(counts.get('rust_internal', 0))
-        shorebird_count = int(counts.get('shorebird', 0))
-        total_exports = int(rec.get('export_count', 0))
-
         rec_failures: list[str] = []
-        if debug_info:
-            rec_failures.append('contains debug info (must be stripped)')
-        if boringssl != 0:
-            rec_failures.append(f'exports {boringssl} BoringSSL symbols (must be 0)')
-        if dart_api != 0:
-            rec_failures.append(f'exports {dart_api} Dart VM API symbols (must be 0)')
-        if rust_internal > budget.max_rust_internal:
-            rec_failures.append(
-                f'exports {rust_internal} rust_internal symbols (max {budget.max_rust_internal})'
-            )
-        if shorebird_count < budget.min_shorebird_exports:
-            rec_failures.append(
-                f'exports only {shorebird_count} shorebird symbols (min {budget.min_shorebird_exports})'
-            )
-        if budget.max_total_exports is not None and total_exports > budget.max_total_exports:
-            rec_failures.append(
-                f'exports {total_exports} total symbols (max {budget.max_total_exports})'
-            )
+        measurements = [rec[key] for key in ('debug_info', 'elf_debug_info') if key in rec]
+        legacy_elf = rec_os in ('android', 'linux') and rec.get('format', 'elf') == 'elf'
+        if (not measurements or any(type(value) is not bool for value in measurements)
+                or len(set(measurements)) != 1 or ('elf_debug_info' in rec and not legacy_elf)):
+            debug_info = None
+            rec_failures.append('missing, malformed or conflicting debug info measurement')
+        else:
+            debug_info = measurements[0]
+            if debug_info:
+                rec_failures.append('contains debug info (must be stripped)')
 
-        by_cat = rec.get('exports_by_category') or {}
-        shorebird_syms = list(by_cat.get('shorebird') or [])
-        if shorebird_syms:
-            normalized = [s.lstrip('_') for s in shorebird_syms]
-            required = list(budget.required_shorebird_substrings)
-            if require_v3_provider_exports:
-                for sym in V3_PROVIDER_REQUIRED_EXPORTS:
-                    if sym not in required:
-                        required.append(sym)
-            for req in required:
-                if req not in normalized:
-                    rec_failures.append(f'missing required Shorebird ABI export {req!r}')
-            for sym in normalized:
-                for forbidden in FORBIDDEN_EXPORT_PATTERNS:
-                    if forbidden in sym:
-                        rec_failures.append(f'forbidden export {sym!r}')
-                if sym in PRIVATE_ADMISSION_EXPORTS or sym.startswith(PRIVATE_ADMISSION_PREFIXES):
-                    rec_failures.append(f'leaked private admission export {sym!r}')
+        counts = rec.get('export_counts')
+        total_exports = rec.get('export_count')
+        required_counts = {'boringssl', 'dart_api', 'rust_internal', 'shorebird'}
+        if (not isinstance(counts, dict) or not required_counts.issubset(counts)
+                or any(type(value) is not int or value < 0 for value in counts.values())
+                or type(total_exports) is not int or total_exports < 0):
+            rec_failures.append('missing or malformed export counts')
+        else:
+            if sum(counts.values()) != total_exports:
+                rec_failures.append('category counts do not add up to total exports')
+            for category, label in (('boringssl', 'BoringSSL'), ('dart_api', 'Dart VM API')):
+                if counts[category]:
+                    rec_failures.append(f'exports {counts[category]} {label} symbols (must be 0)')
+            if counts['rust_internal'] > budget.max_rust_internal:
+                rec_failures.append(
+                    f"exports {counts['rust_internal']} rust_internal symbols (max {budget.max_rust_internal})"
+                )
+            if counts['shorebird'] < budget.min_shorebird_exports:
+                rec_failures.append(
+                    f"exports only {counts['shorebird']} shorebird symbols (min {budget.min_shorebird_exports})"
+                )
+            if budget.max_total_exports is not None and total_exports > budget.max_total_exports:
+                rec_failures.append(
+                    f'exports {total_exports} total symbols (max {budget.max_total_exports})'
+                )
+
+        by_cat = rec.get('exports_by_category')
+        shorebird_syms = by_cat.get('shorebird') if isinstance(by_cat, dict) else None
+        if (not isinstance(shorebird_syms, list) or not shorebird_syms
+                or any(not isinstance(sym, str) for sym in shorebird_syms)):
+            rec_failures.append('missing or malformed Shorebird export list')
+            shorebird_syms = []
+        normalized = [sym.removeprefix('_') if rec_os in ('ios', 'macos') else sym
+                      for sym in shorebird_syms]
+        if any(not sym.startswith('shorebird_') or not sym.isidentifier() for sym in normalized):
+            rec_failures.append('invalid Shorebird export name')
+        if (len(set(normalized)) != len(normalized) or not isinstance(counts, dict)
+                or counts.get('shorebird') != len(normalized)):
+            rec_failures.append('Shorebird export count does not match distinct names')
+        required = list(budget.required_shorebird_substrings)
+        if require_v3_provider_exports:
+            required.extend(sym for sym in V3_PROVIDER_REQUIRED_EXPORTS if sym not in required)
+        for req in required:
+            if req not in normalized:
+                rec_failures.append(f'missing required Shorebird ABI export {req!r}')
+        for sym in normalized:
+            for forbidden in FORBIDDEN_EXPORT_PATTERNS:
+                if forbidden in sym:
+                    rec_failures.append(f'forbidden export {sym!r}')
+            if sym in PRIVATE_ADMISSION_EXPORTS or sym.startswith(PRIVATE_ADMISSION_PREFIXES):
+                rec_failures.append(f'leaked private admission export {sym!r}')
 
         for f in rec_failures:
             failures.append(f'{name} ({rec_os}/{rec.get("arch", "?")}): {f}')
@@ -169,6 +204,7 @@ def evaluate_inventory(
             'debug_info': debug_info,
             'export_count': total_exports,
             'export_counts': counts,
+            'exports_by_category': {'shorebird': shorebird_syms},
             'passed': not rec_failures,
             'failures': rec_failures,
         })
@@ -199,16 +235,23 @@ def main(argv: list[str] | None = None) -> int:
     if args.from_inventory:
         if len(args.inputs) != 1:
             parser.error('--from-inventory expects exactly one JSON path')
-        inventory = json.loads(args.inputs[0].read_text(encoding='utf-8'))
+        try:
+            inventory = decode(args.inputs[0].read_bytes())
+        except (OSError, ValueError) as error:
+            parser.error(f'cannot read inventory: {error}')
     else:
         inv_script = Path(__file__).resolve().parent / 'inventory_release_binaries.py'
         with tempfile.TemporaryDirectory(prefix='export-surface-') as td:
             inv_out = Path(td) / 'inventory.json'
-            subprocess.run(
+            result = subprocess.run(
                 [sys.executable, str(inv_script), '--output', str(inv_out), *(str(p) for p in args.inputs)],
-                check=True,
+                check=False,
             )
-            inventory = json.loads(inv_out.read_text(encoding='utf-8'))
+            if not inv_out.is_file():
+                parser.error('inventory did not produce a report')
+            inventory = decode(inv_out.read_bytes())
+            if result.returncode and not inventory.get('errors'):
+                parser.error('inventory failed without reporting parse errors')
 
     verdict = evaluate_inventory(
         inventory,
