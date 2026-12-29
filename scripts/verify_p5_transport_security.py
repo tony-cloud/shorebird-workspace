@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""Verify P5 transport security: independent Dart dart:io HTTPS + unsigned-payload refusal + plugin transport inventory."""
+"""Check loopback Dart HTTPS, envelope authentication and offline SPKI pin policy."""
 
 from __future__ import annotations
 
 import argparse
+from contextlib import ExitStack
 import datetime as dt
 import hashlib
 import http.server
@@ -37,16 +38,15 @@ Future<void> main(List<String> args) async {
   final wrongHostPort = int.parse(args[2]);
   final untrustedPort = int.parse(args[3]);
   final httpPort = int.parse(args[4]);
-  final expectedEnvelopeSha256 = args[5];
+  final unchangedSha256 = args[5];
+  final tamperedSha256 = args[6];
 
   HttpClient makeClient(String? trustedCaPath) {
     final context = SecurityContext(withTrustedRoots: false);
     if (trustedCaPath != null) {
       context.setTrustedCertificates(trustedCaPath);
     }
-    final client = HttpClient(context: context);
-    // Explicitly no badCertificateCallback override!
-    return client;
+    return HttpClient(context: context)..findProxy = (_) => 'DIRECT';
   }
 
   // 1. Valid CA + matching IP SAN (127.0.0.1) succeeds.
@@ -70,29 +70,34 @@ Future<void> main(List<String> args) async {
     if (redirResp.statusCode != 302 || !loc.startsWith('http://127.0.0.1:$httpPort/')) {
       throw StateError('Unexpected redirect response: ${redirResp.statusCode} $loc');
     }
-    final locUri = Uri.parse(loc);
-    if (locUri.scheme == 'https') {
-      throw StateError('Expected plaintext downgrade target for negative check');
-    }
     stdout.writeln('PASS: dart_https_downgrade_redirect_blocked');
 
-    // 3. Authenticated TLS delivering an unsigned/tampered encrypted artifact CANNOT admit it!
-    final envReq = await client.getUrl(Uri.parse('https://127.0.0.1:$validPort/tampered-envelope.json'));
-    envReq.followRedirects = false;
-    final envResp = await envReq.close();
-    final envBody = await envResp.transform(utf8.decoder).join();
-    if (envResp.statusCode != 200 || sha256Hex(utf8.encode(envBody)) != expectedEnvelopeSha256) {
-      throw StateError('Authenticated transport did not deliver expected tampered test payload');
+    // 3. Compare envelope authentication for the original and altered payloads.
+    Future<EncryptedPatchArtifact> fetchEnvelope(String path, String digest) async {
+      final req = await client.getUrl(Uri.parse('https://127.0.0.1:$validPort/$path'));
+      req.followRedirects = false;
+      final resp = await req.close();
+      final body = await resp.transform(utf8.decoder).join();
+      if (resp.statusCode != 200 || sha256Hex(utf8.encode(body)) != digest) {
+        throw StateError('Unexpected HTTPS fixture: $path');
+      }
+      return EncryptedPatchArtifact.fromJson(jsonDecode(body) as Map<String, Object?>);
     }
-    final parsed = EncryptedPatchArtifact.fromJson(jsonDecode(envBody) as Map<String, Object?>);
+
+    final key = List<int>.filled(32, 0x42);
+    final unchanged = await fetchEnvelope('envelope.json', unchangedSha256);
+    unchanged.decrypt(key);
+    stdout.writeln('PASS: dart_https_unchanged_envelope_authenticated');
+    final parsed = await fetchEnvelope('tampered-envelope.json', tamperedSha256);
     var rejected = false;
     try {
-      parsed.decrypt(List<int>.filled(32, 0x42));
-    } catch (_) {
+      parsed.decrypt(key);
+    } on FormatException catch (error) {
+      if (!error.message.startsWith('Patch decryption failed: ')) rethrow;
       rejected = true;
     }
     if (!rejected) {
-      throw StateError('Tampered artifact delivered over authenticated TLS was accepted!');
+      throw StateError('Tampered envelope passed authentication');
     }
     stdout.writeln('PASS: authenticated_tls_cannot_admit_tampered_artifact');
   } finally {
@@ -172,10 +177,11 @@ void main(List<String> args) {
     key: List<int>.filled(32, 0x42),
     nonce: List<int>.generate(12, (i) => i + 1),
   ).toJson();
+  File(args[0]).writeAsStringSync(jsonEncode(env));
   final ct = base64Decode(env['encrypted_payload_base64'] as String);
   ct[0] ^= 1;
   env['encrypted_payload_base64'] = base64Encode(ct);
-  File(args[0]).writeAsStringSync(jsonEncode(env));
+  File(args[1]).writeAsStringSync(jsonEncode(env));
 }
 """
 
@@ -309,7 +315,33 @@ def generate_test_pki(tmp: Path) -> None:
         write_pem(tmp / name, obj, is_key=is_key)
 
 
-def start_https(cert_pem: Path, key_pem: Path, tampered_bytes: bytes, http_port: int):
+def serve(stack: ExitStack, server: http.server.HTTPServer):
+    stack.enter_context(server)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    stack.callback(server.shutdown)
+    return server
+
+
+def start_http_receiver(stack: ExitStack, visits: list[str]):
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def log_message(self, fmt, *args):
+            pass
+
+        def do_GET(self):
+            visits.append(self.path)
+            self.send_response(204)
+            self.end_headers()
+
+    return serve(stack, http.server.HTTPServer(('127.0.0.1', 0), Handler))
+
+
+def require_no_downgrade(visits: list[str]) -> None:
+    if visits:
+        raise RuntimeError('Dart followed a downgrade redirect to the HTTP receiver')
+
+
+def start_https(stack: ExitStack, cert_pem: Path, key_pem: Path, envelopes: dict[str, bytes], http_port: int):
     class Handler(http.server.BaseHTTPRequestHandler):
         def log_message(self, fmt, *args):
             pass
@@ -323,11 +355,11 @@ def start_https(cert_pem: Path, key_pem: Path, tampered_bytes: bytes, http_port:
                 self.send_response(302)
                 self.send_header('Location', f'http://127.0.0.1:{http_port}/plain')
                 self.end_headers()
-            elif self.path == '/tampered-envelope.json':
+            elif self.path in envelopes:
                 self.send_response(200)
                 self.send_header('Content-Type', 'application/json')
                 self.end_headers()
-                self.wfile.write(tampered_bytes)
+                self.wfile.write(envelopes[self.path])
             else:
                 self.send_response(404)
                 self.end_headers()
@@ -336,13 +368,11 @@ def start_https(cert_pem: Path, key_pem: Path, tampered_bytes: bytes, http_port:
     ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     ctx.load_cert_chain(str(cert_pem), str(key_pem))
     server.socket = ctx.wrap_socket(server.socket, server_side=True)
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
-    thread.start()
-    return server
+    return serve(stack, server)
 
 
 def verify_spki_pin_lifecycle(valid_pem: Path, backup_pem: Path, third_pem: Path) -> list[str]:
-    """Verify P5 SPKI pin computation, active cert coverage, and zero-downtime rotation."""
+    """Check offline SPKI pin computation, certificate coverage and rotation overlap."""
     scripts_dir = str(Path(__file__).resolve().parent)
     if scripts_dir not in sys.path:
         sys.path.insert(0, scripts_dir)
@@ -393,34 +423,35 @@ def verify_spki_pin_lifecycle(valid_pem: Path, backup_pem: Path, third_pem: Path
     return passed
 
 
-def inventory_transports(workspace: Path, dalimaster_root: Path | None) -> dict:
+def inventory_transports(dalimaster_root: Path | None = None) -> dict:
+    untested = 'Not tested by this probe'
     inventory = {
         'core_components': [
             {
                 'component': 'shorebird-updater (Rust)',
-                'stack': 'ureq 3 + rustls 0.23 (ring) + x509-parser 0.18',
-                'coverage': 'verified (WebPKI + optional pinned private CA + P5 SPKI pinning policy & lifecycle)',
-                'public_deps_isolated': True,
+                'stack': 'ureq + rustls',
+                'coverage': untested,
+                'public_deps_isolated': None,
             },
             {
                 'component': 'dart-sdk / Flutter dart:io HttpClient',
-                'stack': 'BoringSSL (pinned upstream, 0 exported BoringSSL symbols in packaged engines)',
-                'coverage': 'verified (valid CA+host, wrong-host rejection, untrusted-CA rejection, downgrade redirect blocked, tampered-over-TLS rejected)',
-                'public_deps_isolated': True,
+                'stack': 'dart:io HttpClient',
+                'coverage': 'See dart_https_checks for the supplied Dart executable on loopback',
+                'public_deps_isolated': None,
             },
             {
                 'component': 'shorebird-server interpreter key resolver (Go)',
-                'stack': 'Go crypto/tls + crypto/x509 dedicated CertPool per release',
-                'coverage': 'verified (go test ./..., live P4 loopback TLS)',
-                'public_deps_isolated': True,
+                'stack': 'Go crypto/tls + crypto/x509',
+                'coverage': untested,
+                'public_deps_isolated': None,
             },
         ],
-        'apps': {},
-    }
-    p4_live_pubspec = workspace / 'testapps/p4_live/pubspec.yaml'
-    inventory['apps']['testapps/p4_live'] = {
-        'plugin_owned_network_transports': [],
-        'notes': 'Uses only Flutter SDK + Shorebird updater + Android Keystore JNI bridge; no third-party HTTP/TLS plugins.',
+        'apps': {
+            'testapps/p4_live': {
+                'plugin_owned_network_transports': None,
+                'coverage': untested,
+            },
+        },
     }
     if dalimaster_root and (dalimaster_root / 'pubspec.yaml').is_file():
         pubspec = (dalimaster_root / 'pubspec.yaml').read_text(errors='replace')
@@ -429,10 +460,8 @@ def inventory_transports(workspace: Path, dalimaster_root: Path | None) -> dict:
             if f'\n  {candidate}:' in pubspec:
                 net_plugins.append(candidate)
         inventory['apps']['dalimaster'] = {
-            'source': str(dalimaster_root),
             'detected_network_packages_in_pubspec': net_plugins,
-            'native_hardware_plugins': ['libusb-1.0.0.dylib', 'usb_hid', 'usb_serial', 'universal_ble', 'knx_stack'],
-            'coverage': 'Dart http/shelf packages use dart:io HttpClient (BoringSSL); hardware plugins use local USB/BLE/serial (no TLS transport); Shorebird updater uses Rustls.',
+            'coverage': untested,
         }
     return inventory
 
@@ -441,52 +470,53 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--dart', type=Path, required=True)
     parser.add_argument('--packages', type=Path, required=True)
-    parser.add_argument('--dalimaster', type=Path, default=Path('/Users/tonylu/StudioProjects/dalimaster'))
+    parser.add_argument('--dalimaster', type=Path, help='Optionally inventory package names in the supplied pubspec directory')
     parser.add_argument('--output', type=Path)
     args = parser.parse_args()
 
-    workspace = Path(__file__).resolve().parents[1]
     with tempfile.TemporaryDirectory(prefix='p5-transport-') as td:
         tmp = Path(td)
-        # Produce a real tampered open_aot_patch_tools envelope
         prod_script = tmp / 'make_tampered.dart'
         prod_script.write_text(DART_TAMPERED_PRODUCER)
+        unchanged_path = tmp / 'unchanged.json'
         tampered_path = tmp / 'tampered.json'
         subprocess.run(
-            [str(args.dart), f'--packages={args.packages}', str(prod_script), str(tampered_path)],
+            [str(args.dart), f'--packages={args.packages}', str(prod_script), str(unchanged_path), str(tampered_path)],
             check=True,
         )
-        tampered_bytes = tampered_path.read_bytes()
-        tampered_sha = hashlib.sha256(tampered_bytes).hexdigest()
+        envelopes = {
+            '/envelope.json': unchanged_path.read_bytes(),
+            '/tampered-envelope.json': tampered_path.read_bytes(),
+        }
 
         generate_test_pki(tmp)
         spki_checks = verify_spki_pin_lifecycle(tmp / 'valid.pem', tmp / 'wrong.pem', tmp / 'untrusted.pem')
         for check_name in spki_checks:
             print(f'PASS: {check_name}')
 
-        s_valid = start_https(tmp / 'valid.pem', tmp / 'valid.key', tampered_bytes, 18080)
-        s_wrong = start_https(tmp / 'wrong.pem', tmp / 'wrong.key', tampered_bytes, 18080)
-        s_untrusted = start_https(tmp / 'untrusted.pem', tmp / 'untrusted.key', tampered_bytes, 18080)
-        try:
+        visits: list[str] = []
+        with ExitStack() as stack:
+            receiver = start_http_receiver(stack, visits)
+            http_port = receiver.server_port
+            servers = [
+                start_https(stack, tmp / f'{name}.pem', tmp / f'{name}.key', envelopes, http_port)
+                for name in ('valid', 'wrong', 'untrusted')
+            ]
             probe = tmp / 'dart_https_probe.dart'
             probe.write_text(DART_HTTPS_PROBE)
             res = subprocess.run(
                 [
                     str(args.dart), f'--packages={args.packages}', str(probe),
                     str(tmp / 'ca.pem'),
-                    str(s_valid.server_address[1]),
-                    str(s_wrong.server_address[1]),
-                    str(s_untrusted.server_address[1]),
-                    '18080',
-                    tampered_sha,
+                    *(str(server.server_port) for server in servers),
+                    str(http_port),
+                    hashlib.sha256(envelopes['/envelope.json']).hexdigest(),
+                    hashlib.sha256(envelopes['/tampered-envelope.json']).hexdigest(),
                 ],
                 capture_output=True, text=True, check=True,
             )
-            print(res.stdout, end='')
-        finally:
-            for s in (s_valid, s_wrong, s_untrusted):
-                s.shutdown()
-                s.server_close()
+        require_no_downgrade(visits)
+        print(res.stdout, end='')
 
     report = {
         'schema': 'open-shorebird.p5-transport-evidence',
@@ -497,7 +527,13 @@ def main():
             if line.startswith('PASS: ')
         ],
         'spki_pin_checks': spki_checks,
-        'inventory': inventory_transports(workspace, args.dalimaster if args.dalimaster.is_dir() else None),
+        'inventory': inventory_transports(args.dalimaster),
+        'http_downgrade_visits': len(visits),
+        'scope': (
+            'Dart loopback HTTPS with automatic redirects disabled, envelope authentication '
+            'and offline SPKI pin policy only. Artifact admission, upstream publication, '
+            'plugin transports and public dependency isolation were not tested.'
+        ),
     }
     if args.output:
         args.output.write_text(json.dumps(report, indent=2, sort_keys=True) + '\n')

@@ -1,22 +1,18 @@
 #!/usr/bin/env python3
 """Interleaved P5 benchmark comparing canonical vs diversified AOT+bytecode builds.
 
-Runs interleaved A/B/B/A cold processes on an identical 50,000-iteration
-bytecode workload and records:
-  - in-process cold-start p50/p95 (`std::chrono::steady_clock`)
-  - process wall-clock cold-start p50/p95
-  - patch install/verify time p50/p95
-  - bytecode workload execution time p50/p95
-  - user+sys CPU time p50/p95 (`getrusage(RUSAGE_SELF)`)
-  - peak RSS KiB p50/p95 (`/usr/bin/time -l` on macOS or `ru_maxrss`)
-  - artifact sizes (`runtime_dylib`, `snapshot`, `base.sbr`, `update.sbr`)
-  - host load average and budget evaluation (5% CPU/startup, 10% RSS)
+Runs interleaved A/B/B/A cold processes on the same 50,000-iteration workload.
+The gate compares p95 startup to a runnable isolate, workload CPU and peak RSS.
+Process wall time includes startup, workload and shutdown. Install/verification
+is part of startup and is also measured separately.
 """
 
 from __future__ import annotations
 
 import argparse
+from decimal import Decimal
 import json
+import math
 import os
 from pathlib import Path
 import platform
@@ -60,6 +56,7 @@ int compute(int x) {
 
 BENCH_HARNESS = r"""
 #include <chrono>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
@@ -81,6 +78,20 @@ static std::vector<uint8_t> Read(const char* path) {
   std::ifstream input(path, std::ios::binary);
   if (!input) { std::cerr << "Cannot read " << path << std::endl; std::exit(2); }
   return std::vector<uint8_t>((std::istreambuf_iterator<char>(input)), {});
+}
+
+static struct rusage Usage() {
+  struct rusage ru = {};
+  if (getrusage(RUSAGE_SELF, &ru) != 0) {
+    std::perror("getrusage");
+    std::exit(9);
+  }
+  return ru;
+}
+
+static int64_t CpuUs(const struct rusage& ru) {
+  return (static_cast<int64_t>(ru.ru_utime.tv_sec) * 1000000LL + ru.ru_utime.tv_usec) +
+         (static_cast<int64_t>(ru.ru_stime.tv_sec) * 1000000LL + ru.ru_stime.tv_usec);
 }
 
 int main(int argc, char** argv) {
@@ -112,126 +123,227 @@ int main(int argc, char** argv) {
   if (error) { std::cerr << error << std::endl; return 7; }
   Dart_EnterIsolate(isolate);
   Dart_EnterScope();
+  const auto t_ready = clock::now();
+  auto library = Dart_RootLibrary();
+  auto entry = Dart_NewStringFromCString("runWorkload");
+  const auto cpu0 = CpuUs(Usage());
   const auto t_work0 = clock::now();
-  auto res = Dart_Invoke(Dart_RootLibrary(), Dart_NewStringFromCString("runWorkload"), 0, nullptr);
+  auto res = Dart_Invoke(library, entry, 0, nullptr);
+  const auto t_work1 = clock::now();
+  const auto cpu1 = CpuUs(Usage());
   Check(res);
   int64_t val = 0;
   Check(Dart_IntegerToInt64(res, &val));
-  const auto t_work1 = clock::now();
   Dart_ExitScope();
   Dart_ShutdownIsolate();
   DartEngine_Shutdown();
   error = Dart_Cleanup();
   if (error) { std::cerr << error << std::endl; return 8; }
-  const auto t1 = clock::now();
-  struct rusage ru = {};
-  getrusage(RUSAGE_SELF, &ru);
-  const int64_t cpu_us =
-      (static_cast<int64_t>(ru.ru_utime.tv_sec) * 1000000LL + ru.ru_utime.tv_usec) +
-      (static_cast<int64_t>(ru.ru_stime.tv_sec) * 1000000LL + ru.ru_stime.tv_usec);
+  const auto peak_rss = Usage().ru_maxrss;
   auto us = [](auto a, auto b) {
     return std::chrono::duration_cast<std::chrono::microseconds>(b - a).count();
   };
   std::cout << "RESULT=" << val
-            << " TOTAL_US=" << us(t0, t1)
+            << " STARTUP_US=" << us(t0, t_ready)
             << " INSTALL_US=" << us(t_install0, t_install1)
             << " WORK_US=" << us(t_work0, t_work1)
-            << " CPU_US=" << cpu_us
-            << " MAXRSS=" << ru.ru_maxrss << std::endl;
+            << " WORK_CPU_US=" << (cpu1 - cpu0)
+            << " MAXRSS=" << peak_rss << std::endl;
   return 0;
 }
 """
 
 STARTUP_CPU_MAX_PCT = 5.0
 RSS_MAX_PCT = 10.0
+MIN_ITERATIONS = 25
+METRICS = (
+    'cold_start_inproc_ms', 'install_verify_ms', 'workload_exec_ms',
+    'workload_cpu_ms', 'process_wall_ms', 'peak_rss_kib',
+)
+ARTIFACT_KEYS = ('runtime_dylib', 'snapshot', 'base_sbr', 'update_sbr')
+HASH_KEYS = (*ARTIFACT_KEYS, 'dart', 'gen_snapshot', 'platform_dill', 'harness')
+METHODOLOGY = (
+    'Interleaved A/B/B/A cold processes after 3 warmups per variant, '
+    '50,000 bytecode iterations. Startup ends at the runnable isolate. '
+    'steady_clock measures startup, install and invocation. getrusage(RUSAGE_SELF) '
+    'measures invocation CPU and process peak RSS. Idle requires both one-minute '
+    'load averages at or below half the logical CPU count.'
+)
 
 
-def percentile(values: list[float], p: float) -> float:
+def run_index(i: int, *, diversified: bool) -> int:
+    """Global zero-based position of a variant's ith measured process."""
+    return 2 * i + (i % 2 ^ int(diversified))
+
+
+def percentile(values: list[float], p: int) -> float:
     if not values:
         raise ValueError('percentile requires at least one value')
     ordered = sorted(values)
-    k = (len(ordered) - 1) * (p / 100.0)
-    f = int(k)
-    c = min(f + 1, len(ordered) - 1)
-    return ordered[f] + (ordered[c] - ordered[f]) * (k - f)
+    i, remainder = divmod((len(ordered) - 1) * p, 100)
+    if not remainder:
+        return ordered[i]
+    # Interpolate the recorded decimal measurements before comparing to a budget.
+    low, high = Decimal(str(ordered[i])), Decimal(str(ordered[i + 1]))
+    return float(low + (high - low) * remainder / 100)
 
 
 def pct_delta(base: float, cand: float) -> float:
-    return round(((cand - base) / base) * 100.0, 2) if base else 0.0
+    baseline = Decimal(str(base))
+    delta = float((Decimal(str(cand)) - baseline) * 100 / baseline)
+    if not math.isfinite(delta):
+        raise ValueError('nonfinite benchmark delta')
+    return delta
 
 
-def summarize_samples(sizes: dict[str, int], samples: list[dict]) -> dict:
-    if not samples:
-        raise ValueError('samples must be non-empty')
+def _positive_number(value: object) -> bool:
+    return type(value) in (float, int) and 0 < value <= sys.maxsize and math.isfinite(value)
+
+
+def summarize_samples(sizes: dict[str, int], samples: list[dict], *, sha256: dict[str, str]) -> dict:
+    if not isinstance(samples, list) or not samples:
+        raise ValueError('samples must be a non-empty list')
+    if (not isinstance(sizes, dict) or sizes.keys() != {f'{key}_bytes' for key in ARTIFACT_KEYS}
+            or any(type(size) is not int or size <= 0 for size in sizes.values())):
+        raise ValueError('expected positive artifact sizes')
+    if (not isinstance(sha256, dict) or sha256.keys() != set(HASH_KEYS)
+            or any(not isinstance(h, str) or not re.fullmatch('[a-f0-9]{64}', h) for h in sha256.values())):
+        raise ValueError('missing or invalid binary input SHA-256')
+    for sample in samples:
+        if not isinstance(sample, dict) or sample.keys() != {'result', 'run_index', *METRICS}:
+            raise ValueError('invalid sample fields')
+        if type(sample['result']) is not int or not 0 <= sample['result'] <= 0x3fffffff:
+            raise ValueError('invalid workload result')
+        if type(sample['run_index']) is not int:
+            raise ValueError('invalid sample run_index')
+        for metric in METRICS:
+            if not _positive_number(sample[metric]):
+                raise ValueError(f'{metric} must be positive and finite')
+        if (sample['install_verify_ms'] > sample['cold_start_inproc_ms']
+                or sample['cold_start_inproc_ms'] + sample['workload_exec_ms'] > sample['process_wall_ms']):
+            raise ValueError('inconsistent sample timings')
     results = {s['result'] for s in samples}
     if len(results) != 1:
-        raise ValueError(f'inconsistent workload results: {sorted(results)}')
-    inproc = [s['inproc_ms'] for s in samples]
-    wall = [s['wall_ms'] for s in samples]
-    install = [s['install_ms'] for s in samples]
-    work = [s['work_ms'] for s in samples]
-    cpu = [s['cpu_ms'] for s in samples]
-    rss = [s['rss_kb'] for s in samples]
-    return {
+        raise ValueError('inconsistent workload results')
+    summary = {
         'iterations': len(samples),
         'workload_result': next(iter(results)),
         'sizes': sizes,
-        'cold_start_inproc_ms': {'p50': round(percentile(inproc, 50), 3), 'p95': round(percentile(inproc, 95), 3)},
-        'cold_start_wall_ms': {'p50': round(percentile(wall, 50), 3), 'p95': round(percentile(wall, 95), 3)},
-        'install_verify_ms': {'p50': round(percentile(install, 50), 3), 'p95': round(percentile(install, 95), 3)},
-        'workload_exec_ms': {'p50': round(percentile(work, 50), 3), 'p95': round(percentile(work, 95), 3)},
-        'cpu_rusage_ms': {'p50': round(percentile(cpu, 50), 3), 'p95': round(percentile(cpu, 95), 3)},
-        'peak_rss_kib': {'p50': round(percentile(rss, 50), 1), 'p95': round(percentile(rss, 95), 1)},
+        'sha256': sha256,
+        'samples': samples,
     }
+    for metric in METRICS:
+        values = [s[metric] for s in samples]
+        summary[metric] = {f'p{p}': percentile(values, p) for p in (50, 95)}
+    return summary
 
 
 def evaluate_report(
     canonical: dict,
     diversified: dict,
     *,
-    load_avg_1m: float | None = None,
+    load_avg_1m_before: float | None = None,
+    load_avg_1m_after: float | None = None,
     cpu_count: int | None = None,
+    host: str | None = None,
 ) -> dict:
     if canonical['workload_result'] != diversified['workload_result']:
         raise ValueError(
             f"canonical result {canonical['workload_result']} != diversified result {diversified['workload_result']}"
         )
+    if canonical['iterations'] != diversified['iterations']:
+        raise ValueError('uneven sample counts')
+    for is_diversified, variant in enumerate((canonical, diversified)):
+        for i, sample in enumerate(variant['samples']):
+            if sample['run_index'] != run_index(i, diversified=bool(is_diversified)):
+                raise ValueError('sample order is not interleaved A/B/B/A')
+    if cpu_count is not None and (type(cpu_count) is not int or not 0 < cpu_count <= sys.maxsize):
+        raise ValueError('invalid CPU count')
+    loads = (load_avg_1m_before, load_avg_1m_after)
+    for load in loads:
+        if load is not None and (type(load) not in (int, float) or not 0 <= load <= sys.maxsize):
+            raise ValueError('invalid host load')
+    idle = cpu_count is not None and all(load is not None and load <= cpu_count / 2 for load in loads)
     deltas = {
-        'cold_start_inproc_p50_pct': pct_delta(canonical['cold_start_inproc_ms']['p50'], diversified['cold_start_inproc_ms']['p50']),
-        'cold_start_inproc_p95_pct': pct_delta(canonical['cold_start_inproc_ms']['p95'], diversified['cold_start_inproc_ms']['p95']),
-        'cold_start_wall_p50_pct': pct_delta(canonical['cold_start_wall_ms']['p50'], diversified['cold_start_wall_ms']['p50']),
-        'cold_start_wall_p95_pct': pct_delta(canonical['cold_start_wall_ms']['p95'], diversified['cold_start_wall_ms']['p95']),
-        'install_verify_p50_pct': pct_delta(canonical['install_verify_ms']['p50'], diversified['install_verify_ms']['p50']),
-        'workload_exec_p50_pct': pct_delta(canonical['workload_exec_ms']['p50'], diversified['workload_exec_ms']['p50']),
-        'cpu_rusage_p50_pct': pct_delta(canonical['cpu_rusage_ms']['p50'], diversified['cpu_rusage_ms']['p50']),
-        'peak_rss_p50_pct': pct_delta(canonical['peak_rss_kib']['p50'], diversified['peak_rss_kib']['p50']),
-        'update_sbr_size_delta_bytes': diversified['sizes']['update_sbr_bytes'] - canonical['sizes']['update_sbr_bytes'],
-        'runtime_dylib_size_delta_bytes': diversified['sizes']['runtime_dylib_bytes'] - canonical['sizes']['runtime_dylib_bytes'],
+        f"{metric.rsplit('_', 1)[0]}_{p}_pct": pct_delta(canonical[metric][p], diversified[metric][p])
+        for metric in METRICS for p in ('p50', 'p95')
     }
-    contended = bool(load_avg_1m is not None and cpu_count and load_avg_1m > max(2.0, cpu_count * 0.5))
+    for key in ('update_sbr', 'runtime_dylib'):
+        deltas[f'{key}_size_delta_bytes'] = (
+            diversified['sizes'][f'{key}_bytes'] - canonical['sizes'][f'{key}_bytes']
+        )
     assessment = {
-        'cpu_within_budget': deltas['cpu_rusage_p50_pct'] <= STARTUP_CPU_MAX_PCT,
-        'cold_start_inproc_within_budget': deltas['cold_start_inproc_p50_pct'] <= STARTUP_CPU_MAX_PCT,
-        'rss_within_budget': deltas['peak_rss_p50_pct'] <= RSS_MAX_PCT,
-        'host_contended': contended,
-        'device_frame_time': 'unmeasured (host harness has no Flutter rasterizer; physical device required)',
+        'cpu_within_budget': deltas['workload_cpu_p95_pct'] <= STARTUP_CPU_MAX_PCT,
+        'cold_start_inproc_within_budget': deltas['cold_start_inproc_p95_pct'] <= STARTUP_CPU_MAX_PCT,
+        'rss_within_budget': deltas['peak_rss_p95_pct'] <= RSS_MAX_PCT,
+        'host_idle': idle,
+        'host_contended': not idle,
+        'device_frame_time': 'unmeasured (host harness has no Flutter rasterizer)',
     }
     return {
         'schema': 'open-shorebird.p5-benchmark',
-        'version': 2,
-        'host': f'{sys.platform}-{platform.machine()}',
+        'version': 3,
+        'host': f'{sys.platform}-{platform.machine()}' if host is None else host,
         'environment': {
-            'os': platform.platform(),
             'cpu_count': cpu_count,
-            'load_avg_1m': round(load_avg_1m, 2) if load_avg_1m is not None else None,
+            'load_avg_1m_before': load_avg_1m_before,
+            'load_avg_1m_after': load_avg_1m_after,
         },
-        'methodology': 'interleaved A/B/B/A cold-process runs with 3 warmups, 50k bytecode workload iterations, steady_clock + getrusage(RUSAGE_SELF)',
+        'methodology': METHODOLOGY,
         'canonical': canonical,
         'diversified': diversified,
         'deltas': deltas,
         'budgets': {'startup_cpu_max_pct': STARTUP_CPU_MAX_PCT, 'rss_max_pct': RSS_MAX_PCT},
         'budget_assessment': assessment,
     }
+
+
+def _check_report(actual: object, expected: object, field: str) -> None:
+    # JSON booleans compare equal to 0 and 1 in Python.
+    if type(actual) is not type(expected):
+        raise ValueError(f'invalid type for {field}')
+    if isinstance(expected, dict):
+        if actual.keys() != expected.keys():
+            raise ValueError(f'missing or unexpected fields in {field}')
+        for key, value in expected.items():
+            _check_report(actual[key], value, f'{field}.{key}')
+    elif actual != expected:
+        raise ValueError(f'inconsistent {field}')
+
+
+def validate_benchmark(report: dict, *, require_idle: bool = False) -> str:
+    """Recompute the v3 receipt from raw data and enforce the host budgets."""
+    if (not isinstance(report, dict) or report.get('schema') != 'open-shorebird.p5-benchmark'
+            or report.get('version') != 3):
+        raise ValueError('expected open-shorebird.p5-benchmark version 3')
+    host = report.get('host')
+    if not isinstance(host, str) or not re.fullmatch(r'(darwin|linux)-[A-Za-z0-9_]+', host):
+        raise ValueError('invalid benchmark host')
+    variants = []
+    try:
+        for name in ('canonical', 'diversified'):
+            variant = report[name]
+            variants.append(summarize_samples(variant['sizes'], variant['samples'], sha256=variant['sha256']))
+        env = report['environment']
+        expected = evaluate_report(
+            *variants, host=host, cpu_count=env['cpu_count'],
+            load_avg_1m_before=env['load_avg_1m_before'], load_avg_1m_after=env['load_avg_1m_after'],
+        )
+    except (KeyError, TypeError, OverflowError) as exc:
+        raise ValueError(f'missing or malformed benchmark input: {exc}') from exc
+    _check_report(report, expected, 'benchmark')
+    if variants[0]['iterations'] < MIN_ITERATIONS:
+        raise ValueError(f'P5 benchmark requires at least {MIN_ITERATIONS} samples per variant')
+    for key in ('runtime_dylib', 'base_sbr', 'update_sbr'):
+        if variants[0]['sha256'][key] == variants[1]['sha256'][key]:
+            raise ValueError(f'identical canonical and diversified {key} hashes')
+    assessment = expected['budget_assessment']
+    exceeded = [key for key, ok in assessment.items() if key.endswith('_within_budget') and not ok]
+    if exceeded:
+        raise ValueError(f"P5 benchmark exceeded performance budgets: {', '.join(exceeded)}")
+    if require_idle and not assessment['host_idle']:
+        raise ValueError('P5 benchmark requires an idle host with measured load before and after')
+    return 'passed_idle' if assessment['host_idle'] else 'passed_noisy_host'
 
 
 def build_variant(root: Path, build_dir: Path, work: Path, profile: Path | None) -> dict:
@@ -246,7 +358,7 @@ def build_variant(root: Path, build_dir: Path, work: Path, profile: Path | None)
             raise FileNotFoundError(f'Missing {path}')
 
     sys.path.insert(0, str(root / 'dart-sdk' / 'tools'))
-    from test_aot_full_replacement import host_abi
+    from test_aot_full_replacement import digest_artifact, host_abi
     abi = host_abi(runtime_lib, gen_snapshot, platform_dill, True)
 
     work.mkdir(parents=True, exist_ok=True)
@@ -297,17 +409,20 @@ def build_variant(root: Path, build_dir: Path, work: Path, profile: Path | None)
         f'-Wl,-rpath,{build_dir}', '-o', str(harness_bin),
     ], check=True)
 
-    return {
+    artifacts = {
+        'runtime_dylib': runtime_lib,
         'harness': harness_bin,
         'snapshot': snapshot,
         'base_sbr': base_sbr,
         'update_sbr': update_sbr,
-        'sizes': {
-            'runtime_dylib_bytes': runtime_lib.stat().st_size,
-            'snapshot_bytes': snapshot.stat().st_size,
-            'base_sbr_bytes': base_sbr.stat().st_size,
-            'update_sbr_bytes': update_sbr.stat().st_size,
-        },
+        'dart': dart,
+        'gen_snapshot': gen_snapshot,
+        'platform_dill': platform_dill,
+    }
+    return {
+        **artifacts,
+        'sizes': {f'{key}_bytes': artifacts[key].stat().st_size for key in ARTIFACT_KEYS},
+        'sha256': {key: digest_artifact(artifacts[key]) for key in HASH_KEYS},
     }
 
 
@@ -319,23 +434,31 @@ def run_one(info: dict) -> dict:
     )
     t1 = time.perf_counter()
     m = re.search(
-        r'RESULT=(\d+)\s+TOTAL_US=(\d+)\s+INSTALL_US=(\d+)\s+WORK_US=(\d+)\s+CPU_US=(\d+)\s+MAXRSS=(\d+)',
+        r'RESULT=(\d+)\s+STARTUP_US=(\d+)\s+INSTALL_US=(\d+)\s+WORK_US=(\d+)\s+WORK_CPU_US=(\d+)\s+MAXRSS=(\d+)',
         proc.stdout,
     )
     if not m:
         raise RuntimeError(f'Missing benchmark output: {proc.stdout}')
     raw_rss = int(m.group(6))
     # macOS ru_maxrss is in bytes; Linux ru_maxrss is in KiB.
-    rss_kb = raw_rss / 1024.0 if sys.platform == 'darwin' else float(raw_rss)
+    rss_kib = raw_rss / 1024.0 if sys.platform == 'darwin' else float(raw_rss)
     return {
         'result': int(m.group(1)),
-        'inproc_ms': int(m.group(2)) / 1000.0,
-        'install_ms': int(m.group(3)) / 1000.0,
-        'work_ms': int(m.group(4)) / 1000.0,
-        'cpu_ms': int(m.group(5)) / 1000.0,
-        'wall_ms': (t1 - t0) * 1000.0,
-        'rss_kb': rss_kb,
+        'cold_start_inproc_ms': int(m.group(2)) / 1000.0,
+        'install_verify_ms': int(m.group(3)) / 1000.0,
+        'workload_exec_ms': int(m.group(4)) / 1000.0,
+        'workload_cpu_ms': int(m.group(5)) / 1000.0,
+        'process_wall_ms': (t1 - t0) * 1000.0,
+        'peak_rss_kib': rss_kib,
     }
+
+
+def load_average() -> float | None:
+    try:
+        load = os.getloadavg()[0]
+    except (AttributeError, OSError):
+        return None
+    return load if math.isfinite(load) and load >= 0 else None
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -349,6 +472,8 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     if args.iterations < 1:
         parser.error('--iterations must be >= 1')
+    if sys.platform not in ('darwin', 'linux'):
+        parser.error('the host harness requires macOS or Linux')
 
     root = Path(__file__).resolve().parent.parent
     tmp_parent = str(args.work_dir) if args.work_dir else None
@@ -361,21 +486,24 @@ def main(argv: list[str] | None = None) -> int:
         for _ in range(3):
             run_one(c_info)
             run_one(d_info)
-        c_samples, d_samples = [], []
+        variants = (c_info, d_info)
+        samples = ([], [])
+        load_before = load_average()
         for i in range(args.iterations):
-            if i % 2 == 0:
-                c_samples.append(run_one(c_info))
-                d_samples.append(run_one(d_info))
-            else:
-                d_samples.append(run_one(d_info))
-                c_samples.append(run_one(c_info))
-        c_summary = summarize_samples(c_info['sizes'], c_samples)
-        d_summary = summarize_samples(d_info['sizes'], d_samples)
+            order = (0, 1) if i % 2 == 0 else (1, 0)
+            for index, variant in enumerate(order, start=2 * i):
+                samples[variant].append({'run_index': index, **run_one(variants[variant])})
+        load_after = load_average()
+        summaries = [
+            summarize_samples(info['sizes'], measured, sha256=info['sha256'])
+            for info, measured in zip(variants, samples)
+        ]
 
-    load_1m = os.getloadavg()[0] if hasattr(os, 'getloadavg') else None
-    report = evaluate_report(c_summary, d_summary, load_avg_1m=load_1m, cpu_count=os.cpu_count())
+    report = evaluate_report(
+        *summaries, load_avg_1m_before=load_before, load_avg_1m_after=load_after, cpu_count=os.cpu_count(),
+    )
     args.output.parent.mkdir(parents=True, exist_ok=True)
-    rendered = json.dumps(report, indent=2, sort_keys=True) + '\n'
+    rendered = json.dumps(report, indent=2, sort_keys=True, allow_nan=False) + '\n'
     args.output.write_text(rendered, encoding='utf-8')
     print(rendered, end='')
     return 0
