@@ -1,6 +1,6 @@
 # External P4 operator handoff
 
-The macOS gate is open. P4 still needs Android and macOS results from the same server revision. P5 and P6 depend on those results. This handoff follows the [December 4 pause](HARDENING_PAUSE_20261204_EXTERNAL_P4.md).
+The [four-pair P4 live gate](validation/hardening-p4-cross-platform-live-20261229.json) is open. This handoff follows the [December 4 pause](HARDENING_PAUSE_20261204_EXTERNAL_P4.md).
 
 Keep all new work, including caches, logs and temporary files, on external storage.
 For guarded macOS runs, use an external APFS workspace with ownership enabled.
@@ -10,6 +10,23 @@ publisher home directory.
 
 Earlier work could use external storage directly without a disk image.
 Historical entries below preserve the `/Volumes/P4AppleProducer` and `/Volumes/P4Android` paths recorded on `TonyCL6APFS` at the time of those runs.
+
+## Cross-platform live gate on 2026-12-29
+
+The unmodified `scripts/p4_matrix.py` at `aaac217` verified all four receipt
+and event pairs in one invocation and reported `live_gate=open`. The Android
+API 34 ARM64 emulator ran the native AOT fixture on December 29. The validator
+rechecked the signed macOS ARM64 interpreter runs from December 27 under
+App Sandbox in a guarded foreground login. Each platform passed 17/17 stages
+and completed cleanup on both SQLite v1.33.1 and PostgreSQL 15.14.
+
+All four targets used clean workspace `8b717bc` and the same server build.
+
+- Server revision `e0c89a04aa1770c963d11cc1f4502ef5153842fc`
+- Binary SHA-256 `938a179d39d5472a22e7c7e5a3daf288b662bf982405d1435d41f6b63c4ec68d`
+
+The evidence is unsigned. Provider callbacks were unobserved. Physical
+Android testing and production acceptance remain open.
 
 ## macOS host evidence on 2026-12-27
 
@@ -39,9 +56,8 @@ in the push workflow passed all 16 signed lifecycle stages and confirmed
 that seven binaries were native x64.
 
 The [historical Android pairs](validation/hardening-p4-android-live-20261224.json)
-used server `a50b202`. They cannot be combined with the macOS pairs from
-`e0c89a0`, so the four-pair `live_gate` remains closed. Provider callbacks
-were unobserved.
+used server `a50b202`. The December 29 matrix excludes those pairs because
+the macOS runs used `e0c89a0`.
 
 ### Earlier launch failure on 2026-12-27
 
@@ -128,7 +144,7 @@ The primary checkout also avoids Python’s `-P` flag, which requires Python 3.1
 
 The team signed and installed freeze `05e1ebd9` from `bc3b457`. The live SQLite release passed approval and finalization. After a clean install, BASE rendered and passed the integrity checks. The authority request returned HTTP 200, but the server received no patch check. Public verification and TLS replay passed. The APK’s `libflutter.so` journal routine references `lock() not supported`, and the library has no `flock` import.
 
-Updater `6581ade` uses `flock` on Android. All seven host journal tests passed and the Android arm64 release build compiled. Flutter `8173722e` pins that updater and CLI `14d67976` pins Flutter. The fixture diagnostics in `aaabac8` passed 35 Python tests and 45 Dart tests. A signed device rerun is pending.
+Updater `6581ade` uses `flock` on Android. All seven host journal tests passed and the Android arm64 release build compiled. Flutter `8173722e` pins that updater and CLI `14d67976` pins Flutter. The fixture diagnostics in `aaabac8` passed 35 Python tests and 45 Dart tests. A signed device rerun was pending at that point.
 
 ## Verified builds from `fa504dd`
 
@@ -253,6 +269,6 @@ All 12 Rust runtime tests passed, including the cases added in `bff5e3f`. With s
 
 ## Live evidence
 
-Rerun the Android ARM64 native-AOT fixture on SQLite and PostgreSQL with the same server revision as the macOS ARM64 interpreter. Use separate work directories. Record redacted receipts for stock release and patch publication, cold launch, offline use, expiry, revocation, rejection and recovery under the [P4 exit conditions](HARDENING_P4_IMPLEMENTATION.md#commands-and-live-exit-conditions). Keep VM and emulator results separate from physical-device and store evidence in the [phase contract](HARDENING_IMPLEMENTATION_CONTRACT.md).
+For future runs, use separate work directories. Record redacted receipts for stock release and patch publication, cold launch, offline use, expiry, revocation, rejection and recovery under the [P4 exit conditions](HARDENING_P4_IMPLEMENTATION.md#commands-and-live-exit-conditions). Keep VM and emulator results separate from physical-device and store evidence in the [phase contract](HARDENING_IMPLEMENTATION_CONTRACT.md).
 
 Run `python3 scripts/p4_matrix.py` with `--pair RECEIPT EVENTS` four times in one invocation, once per platform and database combination. The validator checks receipts against installed observations. The validator does not authenticate receipts. All four pairs must use the same server revision.
