@@ -59,6 +59,8 @@ class PreparedTransportTest(unittest.TestCase):
             inputs = {'original-inputs/' + role: build_bytes[name] for role, name in roles.items()}
             runtime = ['strict-signing/' + transport.HARNESSES[suite], *transport.RUNTIME[suite]]
             inputs.update({name: MACHO + name.encode() for name in runtime})
+            if suite == 'callbacks':
+                inputs.update({'listener.dart': b'source', 'listener.bytecode': b'bytecode'})
             manifest = {
                 'suite': suite, 'status': 'prepared_runtime_pending',
                 'target': {'os': 'macos', 'arch': 'x64', 'machine': 'x86_64'},
@@ -70,9 +72,9 @@ class PreparedTransportTest(unittest.TestCase):
                 'signed_runtime_inputs': [{'path': name, 'sha256': sha(inputs[name]),
                     'certificate_sha1': CERT, 'machine': 'x86_64', 'hardened_runtime': True,
                     'entitlements': {}} for name in runtime],
-                'test_cases': [{'id': 'case-' + str(index),
+                'test_cases': [{'id': case_id,
                     'argv': [str(self.root / suite / runtime[0]), 'fixture']}
-                    for index in range(transport.CASE_COUNTS[suite])],
+                    for case_id in sorted(transport.CASE_IDS[suite])],
             }
             for name, value in inputs.items():
                 self.entries[suite + '/' + name] = value
@@ -116,7 +118,78 @@ class PreparedTransportTest(unittest.TestCase):
         self.assertEqual(root, self.root)
         self.assertEqual(set(manifest['suites']), set(transport.SUITES))
         self.assertFalse(root.exists())
-        self.assertEqual(sum(transport.CASE_COUNTS.values()), 93)
+        self.assertEqual(sum(transport.CASE_COUNTS.values()), 82)
+        self.assertEqual(transport.CASE_COUNTS, {'callouts': 8, 'callbacks': 8, 'full': 66})
+        self.assertEqual(transport.HARNESSES['callbacks'], 'product_ffi_callback_test')
+        self.assertEqual(transport.RUNTIME['callbacks'],
+                         ['libcallback_fixture.dylib', 'baseline.snapshot', 'compiled_controls.snapshot'])
+
+    def test_stable_inventory_matches_sdk(self):
+        source = Path(__file__).resolve().parents[1] / 'dart-sdk/tools/native_ffi_prepared_cases.py'
+        if not source.is_file():
+            self.skipTest('Requires the dart-sdk submodule')
+        spec = importlib.util.spec_from_file_location('native_ffi_prepared_cases', source)
+        sdk = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(sdk)
+        work = self.directory.resolve()
+        (work / 'admission-mutations').mkdir()
+        for name in ('base.sbr', 'update.sbr', 'admission-mutations/cleared-ffi-flag.sbr'):
+            (work / name).write_bytes(b'synthetic')
+        symbols = {'DRT_FfiCall': [0, 0], 'InterpreterFfiCallbackEntry': [0, 0]}
+        for suite in transport.SUITES:
+            with self.subTest(suite=suite):
+                cases = sdk.expected_cases(suite, work, symbols)
+                self.assertCountEqual([case['id'] for case in cases], transport.CASE_IDS[suite])
+                self.assertEqual(sdk.signed_runtime_paths(suite, work),
+                                 [work / 'strict-signing' / transport.HARNESSES[suite],
+                                  *(work / name for name in transport.RUNTIME[suite])])
+
+    def test_same_count_case_substitution_rejected_in_each_suite(self):
+        original = self.entries.copy()
+        for suite, target in [('callouts', 'ordinary-assets'), ('callbacks', 'listener'),
+                              ('full', 'from-dill-reject-missing-full')]:
+            with self.subTest(suite=suite):
+                self.entries = original.copy()
+                self.edit_suite(suite, lambda data: next(
+                    case for case in data['test_cases'] if case['id'] == target).update(id='async-runtime'))
+                with self.assertRaisesRegex(ValueError, 'Incomplete cases'):
+                    self.verify(self.archive())
+
+    def test_experimental_callback_snapshots_rejected_even_when_declared(self):
+        original = self.entries.copy()
+        for name in ('async_group.snapshot', 'shared-baseline.snapshot', 'async_shared.snapshot'):
+            for signed in (False, True):
+                with self.subTest(name=name, signed=signed):
+                    self.entries = original.copy()
+                    self.entries['callbacks/' + name] = MACHO
+                    def add_snapshot(data):
+                        data['inputs'][name] = sha(MACHO)
+                        if signed:
+                            data['signed_runtime_inputs'].append(
+                                dict(data['signed_runtime_inputs'][0], path=name, sha256=sha(MACHO)))
+                    self.edit_suite('callbacks', add_snapshot)
+                    with self.assertRaisesRegex(ValueError, 'Signed execution inputs|Unexpected stable callback snapshots'):
+                        self.verify(self.archive())
+
+    def test_callback_count_and_listener_are_required(self):
+        original = self.entries.copy()
+        for count in (7, 19, 20):
+            with self.subTest(count=count):
+                self.entries = original.copy()
+                def resize(data):
+                    cases = data['test_cases']
+                    del cases[count:]
+                    cases.extend(dict(cases[0], id=f'async-{i}') for i in range(len(cases), count))
+                self.edit_suite('callbacks', resize)
+                with self.assertRaisesRegex(ValueError, 'Incomplete cases'):
+                    self.verify(self.archive())
+        for name in ('listener.dart', 'listener.bytecode'):
+            with self.subTest(name=name):
+                self.entries = original.copy()
+                del self.entries['callbacks/' + name]
+                self.edit_suite('callbacks', lambda data: data['inputs'].pop(name))
+                with self.assertRaisesRegex(ValueError, 'Missing stable listener inputs'):
+                    self.verify(self.archive())
 
     def test_external_hash_source_root_and_certificate_pins(self):
         path = self.archive()

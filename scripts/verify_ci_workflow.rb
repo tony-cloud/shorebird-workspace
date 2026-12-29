@@ -260,8 +260,10 @@ required_files = %w[
   shorebird/packages/shorebird_cli/test/src/archive_analysis/release_supplement_validator_test.dart
   dart-sdk/pkg/frontend_server/test/shorebird_native_assets_descriptor_test.dart
   dart-sdk/pkg/vm/lib/native_assets/shorebird_descriptor.dart
-  dart-sdk/runtime/vm/zone_memory_tagging.h
+  dart-sdk/runtime/vm/zone.h
+  dart-sdk/runtime/vm/zone.cc
   dart-sdk/runtime/vm/zone_test.cc
+  dart-sdk/runtime/vm/virtual_memory_test.cc
   flutter/packages/flutter_tools/lib/src/shorebird/shorebird_native_assets.dart
   flutter/packages/flutter_tools/test/general.shard/shorebird/shorebird_native_assets_test.dart
   testapps/license_flavor_patch_test/tool/android_native_app.py
@@ -2542,7 +2544,38 @@ jobs.each do |job_name, job|
 end
 
 run_text_by_job = jobs.transform_values { |job| job_runs(job).join("\n") }
-%w[custom-dart-sdk custom-dart-sdk-macos custom-dart-sdk-macos-x64 custom-dart-sdk-windows].each do |job_name|
+# Dart reverted Zone tagging after SIGILL on ARM64. The untagged allocator
+# still needs 16-byte alignment for both the initial buffer and new segments.
+zone_header = read_repo_file(repo_root, 'dart-sdk/runtime/vm/zone.h')
+zone_source = read_repo_file(repo_root, 'dart-sdk/runtime/vm/zone.cc')
+assert!(
+  zone_header.include?('kAlignment = 16;') &&
+    zone_header.include?('kAlignment >= alignof(std::max_align_t)') &&
+    zone_header.include?('ALIGN16 uint8_t buffer_') &&
+    zone_header.include?('Utils::RoundUp(size, kAlignment)') &&
+    zone_source.include?('Utils::RoundUp(segments_->start(), kAlignment)') &&
+    !(zone_header + zone_source).match?(/memory_tagging_enabled|__builtin_arm_(irg|stg)|\+mte/),
+  'Dart Zones must retain the untagged allocator and 16-byte alignment'
+)
+allocator_tests = {
+  'zone_test.cc' => %w[AllocateZone AllocGeneric_Success ZoneRealloc ZoneObject],
+  'virtual_memory_test.cc' => %w[AllocateAlignedVirtualMemory],
+}
+allocator_tests.each do |file, names|
+  source = read_repo_file(repo_root, "dart-sdk/runtime/vm/#{file}")
+  names.each do |name|
+    assert!(source.include?("VM_UNIT_TEST_CASE(#{name})"), "#{file} must define #{name}")
+  end
+end
+sdk_outputs = {
+  'custom-dart-sdk' => 'out/ReleaseX64',
+  'custom-dart-sdk-linux-arm64' => 'out/ReleaseARM64',
+  'custom-dart-sdk-macos' => 'xcodebuild/ReleaseARM64',
+  'custom-dart-sdk-macos-x64' => 'xcodebuild/ReleaseX64',
+  'custom-dart-sdk-windows' => 'out/ReleaseX64',
+  'custom-dart-sdk-windows-arm64' => 'out/ReleaseARM64',
+}
+sdk_outputs.each do |job_name, output|
   steps = jobs.fetch(job_name).fetch('steps')
   test_index = steps.index { |step| step['run'].to_s.include?('pkg/frontend_server/test/shorebird_native_assets_descriptor_test.dart') }
   package_index = steps.index { |step| step['name'] == 'Package Dart SDK artifact' }
@@ -2551,14 +2584,15 @@ run_text_by_job = jobs.transform_values { |job| job_runs(job).join("\n") }
     path = "pkg/#{compiler}/test/shorebird_ios_full_replacement_target_test.dart"
     assert!(steps.fetch(test_index).fetch('run').split.include?(path), "#{job_name} must test #{compiler} Apple target admission and iOS-only marker semantics")
   end
-  tagging_index = steps.index { |step| step['name'] == 'Run zone memory tagging capability tests' }
-  assert!(tagging_index && tagging_index < package_index, "#{job_name} must test MTE capability handling before SDK packaging")
-  tagging = steps.fetch(tagging_index)
-  assert!(!tagging.key?('if') && !tagging['continue-on-error'], "#{job_name} MTE capability tests must be unconditional and required")
-  commands = tagging.fetch('run').lines.map(&:strip)
-  assert!(commands.include?('set -euo pipefail'), "#{job_name} MTE capability tests must propagate failures")
-  runner = job_name == 'custom-dart-sdk-windows' ? './run_vm_tests.exe' : './run_vm_tests'
-  %w[ZoneMemoryTaggingUnsupportedPreservesTaggedPointers ZoneMemoryTaggingSetFailurePreservesTaggedPointers ZoneMemoryTaggingGetFailure ZoneMemoryTaggingIncompleteControl ZoneMemoryTaggingSupportedFaultModes ZoneWithMemoryTagging].each do |test_name|
+  zone_index = steps.index { |step| step['name'] == 'Run Zone allocation and alignment tests' }
+  assert!(zone_index && zone_index < package_index, "#{job_name} must test Zone allocation before SDK packaging")
+  zone_step = steps.fetch(zone_index)
+  assert!(!zone_step.key?('if') && !zone_step['continue-on-error'], "#{job_name} Zone tests must be unconditional and required")
+  assert!(zone_step['working-directory'] == "dart-sdk/#{output}", "#{job_name} must run Zone tests in dart-sdk/#{output}")
+  commands = zone_step.fetch('run').lines.map(&:strip)
+  assert!(commands.first == 'set -euo pipefail', "#{job_name} Zone tests must propagate failures")
+  runner = job_name.start_with?('custom-dart-sdk-windows') ? './run_vm_tests.exe' : './run_vm_tests'
+  allocator_tests.values.flatten.each do |test_name|
     assert!(commands.include?("#{runner} #{test_name}"), "#{job_name} must execute #{test_name}")
   end
 end

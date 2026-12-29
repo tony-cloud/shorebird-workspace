@@ -76,6 +76,7 @@ from artifact_routes import (  # noqa: E402
     toolchain_base,
 )
 from hardened_lifecycle import parse_integrity, tamper_config  # noqa: E402
+from prepare_flutter_version_tag import TAG as FLUTTER_VERSION  # noqa: E402
 import provision_release_keys as provision  # noqa: E402
 import release_trust  # noqa: E402
 import selection_v3 as wire  # noqa: E402
@@ -1451,14 +1452,12 @@ Write-Output ("SHA256=" + $digest)
         self.pub_cache = self.work / 'pub-cache'
         self._snapshot_repo(ROOT / 'shorebird', self.cli_root)
         flutter_ref = self._snapshot_repo(ROOT / 'flutter', self.flutter_root)
-        # Stamp an exact 3.47.9 tag on HEAD of the disposable isolated Flutter
-        # clone so `flutter create` keeps `frameworkVersion == "3.47.9"` (not a
-        # pre-release ahead of an older tag, which fails the Windows ARM64
-        # `minimumSupportedWindowsArm64FlutterVersion = 3.47.9` check).
+        # Tag only the disposable clone so `flutter create` reports the same
+        # stable version as the staged cache, including on Windows ARM64.
         self.run_cmd('tag-isolated-flutter', [
             'git', '-C', str(self.flutter_root),
             '-c', 'user.name=shorebird-p4', '-c', 'user.email=p4@localhost',
-            'tag', '-a', '-f', '3.47.9', '-m', '3.47.9', 'HEAD',
+            'tag', '-a', '-f', FLUTTER_VERSION, '-m', FLUTTER_VERSION, 'HEAD',
         ])
         shutil.copytree(self.args.pub_cache, self.pub_cache)
 
@@ -1468,7 +1467,7 @@ Write-Output ("SHA256=" + $digest)
         upstream_rev = os.environ.get('BASE_FLUTTER_ENGINE_REVISION', '').strip() or (
             (ROOT / 'flutter/bin/internal/upstream_engine.version').read_text(encoding='utf-8').strip()
             if (ROOT / 'flutter/bin/internal/upstream_engine.version').is_file()
-            else 'cf636b1dfb818dd6a3ff16e390e93b1a036969c8'
+            else '9cd60c2018612c4602571f959abc20236181c996'
         )
         dart_rev = subprocess.check_output(['git', '-C', str(ROOT / 'dart-sdk'), 'rev-parse', 'HEAD'], text=True).strip()
         flutter_commit_date = subprocess.check_output(
@@ -1587,14 +1586,14 @@ Write-Output ("SHA256=" + $digest)
         trust_doc = build_artifact_trust_json(cat_key_meta['key_id'], cat_pub)
         sig_bytes = canonical_json(sig_doc)
         flutter_versions = {
-            'frameworkVersion': '3.47.9',
-            'flutterVersion': '3.47.9',
+            'frameworkVersion': FLUTTER_VERSION,
+            'flutterVersion': FLUTTER_VERSION,
             'frameworkRevision': flutter_ref,
             'engineRevision': engine_rev,
             'frameworkCommitDate': flutter_commit_date,
             'channel': 'stable',
             'repositoryUrl': 'https://github.com/tony-cloud/flutter.git',
-            'dartSdkVersion': '3.11.0',
+            'dartSdkVersion': '3.14.4',
             'devToolsVersion': '2.52.0',
         }
         engine_stamp_meta = {
@@ -1613,7 +1612,7 @@ Write-Output ("SHA256=" + $digest)
         (self.flutter_root / 'bin/cache/engine.realm').write_text('\n', encoding='utf-8', newline='\n')
         (self.flutter_root / 'bin/cache/flutter.version.json').write_bytes(canonical_json(flutter_versions))
         (self.flutter_root / 'bin/cache/engine_stamp.json').write_bytes(canonical_json(engine_stamp_meta))
-        (self.flutter_root / 'version').write_text('3.47.9\n', encoding='utf-8', newline='\n')
+        (self.flutter_root / 'version').write_text(FLUTTER_VERSION + '\n', encoding='utf-8', newline='\n')
         for internal_dir in (self.flutter_root / 'bin/internal', self.cli_root / 'bin/internal'):
             internal_dir.mkdir(parents=True, exist_ok=True)
             (internal_dir / 'engine.version').write_text(engine_rev + '\n', encoding='utf-8', newline='\n')

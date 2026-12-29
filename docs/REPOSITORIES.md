@@ -1,14 +1,34 @@
 # Repository Inventory
 
 The current CLI fork includes Shorebird CLI 1.6.162 from
-[upstream main](https://github.com/shorebirdtech/shorebird/commit/9789b0516a0c3600871765fac7d03266439822d9).
+[upstream main](https://github.com/shorebirdtech/shorebird/commit/70eea6f9e608924cfb4e1f035786ce94b3b625bc).
 CI checks that this commit is an ancestor of the pinned CLI fork. The CLI
 pins Flutter with macOS SDK selection for Android host tools. The
 [P4 handoff](HARDENING_P4_EXTERNAL_PROGRESS.md) records the earlier revisions
-used by the isolated producers. The CLI and Flutter
-pin the custom engine `44a553c3b3c7797c7f0f20961d46a8b17e06444c`.
-Producers use the [official Flutter 3.47.8 engine](HARDENING_P4_APPLE_MANAGED.md)
-`cf636b1dfb818dd6a3ff16e390e93b1a036969c8` for unchanged artifacts.
+used by the isolated producers.
+
+The CLI and Flutter pin the custom engine `0b63fbb053c8792c6c45d1ffa531e65f4937d043`.
+Its ID is the SHA-1 of the following UTF-8 lines, each ending in LF. The three
+commits identify the Dart fork, the Flutter source merge before the engine pin,
+and the updater, in that order.
+
+```text
+open-shorebird-toolchain-v1
+db9291d54e3bf8be71c6ca5f0495e90a7d05c2a8
+b926f3819fecdebde228f2198163ff510834d51f
+fd56a276086e729c2e882438af83e2e67c72ee85
+```
+
+Producers use the [official Flutter 3.50.4 engine](https://github.com/flutter/flutter/blob/fd84ba6db81a704a5cc59ea539c3ecc244c930b3/bin/internal/engine.version)
+`9cd60c2018612c4602571f959abc20236181c996` for unchanged artifacts. This
+Flutter release includes Dart 3.14.4. The `3.50.4` tag stays on the upstream
+commit `fd84ba6db81a704a5cc59ea539c3ecc244c930b3`, an ancestor of the fork.
+The pinned Flutter commit carries exactly one `Shorebird-Flutter-Version: 3.50.4`
+trailer.
+
+The unpublished `flutter/bin/internal/shorebird_dart_sdk.pins` records the
+SDK identity only. When bootstrap needs a Dart SDK, it stops before downloading
+until the lock includes the published archives and their checksums.
 
 The [self-hosted server](../shorebird-server/docs/UPSTREAM_COMPATIBILITY.md)
 has no billing provider or store feed. Percentage rollouts, platform
@@ -25,10 +45,10 @@ and watchdog rollback. Production signing and release are separate steps.
 
 | Path | Remote URL | Branch in `.gitmodules` | Pinned commit |
 | --- | --- | --- | --- |
-| `dart-sdk` | `https://github.com/tony-cloud/dart-sdk.git` | `tonycloud/dev` | `87a054f6c8b3f65d40df665faaa8ea1c3fd0eae6` |
+| `dart-sdk` | `https://github.com/tony-cloud/dart-sdk.git` | `tonycloud/dev` | `db9291d54e3bf8be71c6ca5f0495e90a7d05c2a8` |
 | `depot_tools` | `https://chromium.googlesource.com/chromium/tools/depot_tools.git` | `main` | `e154c8eda5e63cbe85a765ae9d06e2b7af05139e` |
-| `flutter` | `https://github.com/tony-cloud/flutter.git` | `tonycloud/dev` | `0a656fecd60fedfe2c724c810ba84f7210dd0dd3` |
-| `shorebird` | `https://github.com/tony-cloud/shorebird.git` | `main` | `16107d528f94767504d624980e7f2bcaefaf170f` |
+| `flutter` | `https://github.com/tony-cloud/flutter.git` | `tonycloud/dev` | `62abeeb883e57b9fd0a526786962cd9441aa1285` |
+| `shorebird` | `https://github.com/tony-cloud/shorebird.git` | `main` | `c0d053e996541519359732b8ac0287507caf8534` |
 | `shorebird-server` | `https://github.com/tony-cloud/shorebird-server.git` | `main` | `e0c89a04aa1770c963d11cc1f4502ef5153842fc` |
 | `updater` | `https://github.com/tony-cloud/shorebird-updater.git` | `main` | `fd56a276086e729c2e882438af83e2e67c72ee85` |
 

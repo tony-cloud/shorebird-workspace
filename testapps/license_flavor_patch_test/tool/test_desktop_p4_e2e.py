@@ -20,6 +20,7 @@ import sys
 import tempfile
 import threading
 import unittest
+from unittest import mock
 import urllib.request
 
 TOOL = Path(__file__).resolve().parent
@@ -324,31 +325,36 @@ class DesktopP4PureTests(unittest.TestCase):
         self.assertIn('shorebird_selection_status_json', src)
 
     def test_expect_tampered_collects_refusal_when_gui_stays_open(self):
-        # Simulate a hardened desktop runner that logs config_digest_mismatch
-        # and refuses to boot Dart, keeping its empty GUI window alive until
-        # _launch_app kills it on timeout.
-        stub = self.work / 'stub_tampered.sh'
-        stub.write_text(
-            '#!/bin/sh\n'
-            'echo "ERROR: integrity check failed: config_digest_mismatch (42 us)" >&2\n'
-            'sleep 30\n',
-            encoding='utf-8',
-        )
-        stub.chmod(0o700)
         args = e2e.build_parser().parse_args([
             'run', '--execute', '--platform', 'linux', '--arch', 'x64',
             '--work', str(self.work / 'w'), '--results', str(self.work / 'r'),
-            '--runtime-timeout', '2',
         ])
         driver = e2e.DesktopP4Lifecycle(args)
-        driver.data_dir = self.work / 'data'
-        driver.data_dir.mkdir(parents=True, exist_ok=True)
-        driver.linux_xdg_root = self.work / 'xdg'
-        driver.linux_xdg_root.mkdir(parents=True, exist_ok=True)
-        obs, integrity, _ = driver._launch_app('tampered', 'probe', app_exe=stub, expect_tampered=True)
-        self.assertIsNone(obs)
-        self.assertEqual(integrity['outcome'], 'refused')
-        self.assertEqual(integrity['code'], 'config_digest_mismatch')
+        driver.work.mkdir()
+        driver.data_dir = driver.work / 'data'
+        driver.data_dir.mkdir()
+        driver.runner = driver.work / 'runner'
+        # A GUI can stay open after a refusal. Only captured output proves it.
+        refusal = b'ERROR: integrity check failed: config_digest_mismatch (42 us)\n'
+        for stdout, stderr, outcome, code in (
+            (None, refusal, 'refused', 'config_digest_mismatch'),
+            (refusal, None, 'refused', 'config_digest_mismatch'),
+            (None, None, 'unknown', None),
+        ):
+            with self.subTest(stdout=stdout, stderr=stderr):
+                timeout = subprocess.TimeoutExpired([str(driver.runner)], 15, output=stdout, stderr=stderr)
+                with mock.patch.object(e2e.subprocess, 'run', side_effect=timeout) as run:
+                    obs, integrity, _ = driver._launch_app('tampered', 'probe', expect_tampered=True)
+                self.assertTrue(run.call_args.kwargs['capture_output'])
+                self.assertEqual(run.call_args.kwargs['timeout'], 15)
+                self.assertIsNone(obs)
+                self.assertEqual(integrity['outcome'], outcome)
+                self.assertEqual(integrity['code'], code)
+
+        timeout = subprocess.TimeoutExpired([str(driver.runner)], args.runtime_timeout, stderr=refusal)
+        with mock.patch.object(e2e.subprocess, 'run', side_effect=timeout):
+            with self.assertRaises(subprocess.TimeoutExpired):
+                driver._launch_app('baseline', 'probe')
 
     def test_validate_lifecycle_report_accepts_seven_distinct_preflight_binaries(self):
         for plat, arch in (('linux', 'x64'), ('linux', 'arm64'), ('windows', 'x64'), ('windows', 'arm64')):

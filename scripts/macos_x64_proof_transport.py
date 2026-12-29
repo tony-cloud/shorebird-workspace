@@ -25,11 +25,29 @@ HARNESSES = {'callouts': 'product_ffi_test', 'callbacks': 'product_ffi_callback_
 RUNTIME = {
     'callouts': ['libfixture.dylib', 'body.snapshot', 'structural.snapshot',
                  'ordinary-assets.snapshot', 'full.snapshot', 'full-from-dill.snapshot'],
-    'callbacks': ['libcallback_fixture.dylib', 'baseline.snapshot', 'compiled_controls.snapshot',
-                  'async_group.snapshot', 'shared-baseline.snapshot', 'async_shared.snapshot'],
+    'callbacks': ['libcallback_fixture.dylib', 'baseline.snapshot', 'compiled_controls.snapshot'],
     'full': ['libreleased_full_ffi.dylib', 'native-source.snapshot', 'native-from-dill.snapshot'],
 }
-CASE_COUNTS = {'callouts': 8, 'callbacks': 19, 'full': 66}
+# Keep archive validation independent of SDK imports and unextracted payloads.
+# The parity test compares these IDs with the pinned SDK's expected_cases().
+FULL_MUTATIONS = """
+    missing-full ffi-only mirrors-flag structural-flag unknown-flag plain-external
+    old-native-flags old-native-name missing-ffi-annotation nonarray-metadata
+    fullFfiBadOption fullFfiBadSignature fullFfiBadIdentity invalid-ffi-owner
+    ffi-cache-out-of-range ffi-cache-wrong-kind wide-ffi-cache-out-of-range resolve-cache-out-of-range
+    resolve-missing-annotation-push resolve-wrong-annotation external-pool external-opcode
+    external-wide-opcode unknown-opcode truncated-ffi truncated-wide-ffi truncated-resolve
+    truncated-wide-resolve closure-missing-pragma reserved-assets-carrier
+""".split()
+CASE_IDS = {
+    'callouts': {'body-baseline', 'structural-baseline', 'ordinary-assets', 'structural-execution',
+                 'full-source-base', 'full-from-dill-base', 'full-source-update', 'full-from-dill-update'},
+    'callbacks': {'runtime', 'aggregates', 'missing-handle-scope', 'handle-result-unwind',
+                  'listener', 'compiled-controls', 'kill', 'handle-kill'},
+    'full': {label + '-' + name for label in ('source', 'from-dill')
+             for name in ['base', 'update', 'cleared-ffi-flag', *('reject-' + item for item in FULL_MUTATIONS)]},
+}
+CASE_COUNTS = {suite: len(ids) for suite, ids in CASE_IDS.items()}
 # v1 omitted the build-root launcher's adjacent dartvm. It must remain bound to
 # its original source-pinned tooling; never silently upgrade its provenance.
 BUILD_FORMAT_VERSION = 2
@@ -338,10 +356,16 @@ def validate_prepared_zip(path, expected_sha, workspace_commit, sdk_commit, cert
                     x64_macho(binary.read(12))
             cases = data.get('test_cases')
             if (not isinstance(cases, list) or len(cases) != CASE_COUNTS[suite] or
-                    len({case.get('id') for case in cases}) != len(cases) or
+                    any(not isinstance(case, dict) or not isinstance(case.get('id'), str) for case in cases) or
+                    {case['id'] for case in cases} != CASE_IDS[suite] or
                     any(not isinstance(case.get('argv'), list) or not case['argv'] or
                         case['argv'][0] != str(root / suite / 'strict-signing' / HARNESSES[suite]) for case in cases)):
                 raise ValueError('Incomplete cases or non-harness execution target')
+            if suite == 'callbacks':
+                if not {'listener.dart', 'listener.bytecode'}.issubset(inputs):
+                    raise ValueError('Missing stable listener inputs')
+                if any(name.endswith('.snapshot') and name not in signed_paths for name in inputs):
+                    raise ValueError('Unexpected stable callback snapshots')
         files = manifest['files']
         if not isinstance(files, dict) or set(files) != expected_files or set(entries) != {prefix + name for name in files} | {prefix + 'transport-manifest.json'}:
             raise ValueError('Undeclared or missing proof archive files')

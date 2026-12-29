@@ -4,8 +4,8 @@ import argparse
 from pathlib import Path
 import subprocess
 
-TAG = '3.47.8'
-REVISION = '737ba8f885dc774b53b442759999a312c9461e4e'
+TAG = '3.50.4'
+REVISION = 'fd84ba6db81a704a5cc59ea539c3ecc244c930b3'
 UPSTREAM = 'https://github.com/flutter/flutter.git'
 
 

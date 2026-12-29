@@ -105,13 +105,13 @@ defaults:
 
 env:
   COPYFILE_DISABLE: "1"
-  SHOREBIRD_UPSTREAM_REVISION: 9789b0516a0c3600871765fac7d03266439822d9
+  SHOREBIRD_UPSTREAM_REVISION: 70eea6f9e608924cfb4e1f035786ce94b3b625bc
   DART_SDK_CHANNEL: stable
   GO_VERSION: "1.26.10"
   JAVA_VERSION: "17"
   DEPOT_TOOLS_UPDATE: "0"
   PUB_CACHE: ${{ github.workspace }}/.pub-cache
-  BASE_FLUTTER_ENGINE_REVISION: ${{ inputs.base_flutter_engine_revision || 'cf636b1dfb818dd6a3ff16e390e93b1a036969c8' }}
+  BASE_FLUTTER_ENGINE_REVISION: ${{ inputs.base_flutter_engine_revision || '9cd60c2018612c4602571f959abc20236181c996' }}
   SDK_MIN_FREE_DISK_GB: ${{ inputs.sdk_min_free_disk_gb || 8 }}
   ENGINE_MIN_FREE_DISK_GB: ${{ inputs.engine_min_free_disk_gb || 8 }}
 
@@ -626,6 +626,7 @@ jobs:
               "bin/open_aot_patch_tools${{ matrix.extension }}",
               "bin/artifact_proxy${{ matrix.extension }}",
               "bin/internal/flutter.version",
+              "bin/internal/flutter.release.json",
               "bin/internal/engine.version"
             ]
           }
@@ -647,6 +648,7 @@ jobs:
           tar -C "$cli_extract_dir" -xzf open-shorebird-cli-${{ matrix.artifact_os }}-${{ matrix.artifact_arch }}.tar.gz
           test -f "$cli_extract_dir/manifest.json"
           test -f "$cli_extract_dir/bin/internal/flutter.version"
+          test -f "$cli_extract_dir/bin/internal/flutter.release.json"
           test -f "$cli_extract_dir/bin/internal/engine.version"
           python3 scripts/write_cli_toolchain_pins.py verify --workspace "$PWD" --package "$cli_extract_dir"
           HOME="$PWD/artifacts/cli-extracted-home" "$cli_extract_dir/bin/open_aot_patch_tools${{ matrix.extension }}" --help >/dev/null
@@ -1231,16 +1233,15 @@ jobs:
           ./run_vm_tests DartAPI_SnapshotRegionSizes
           ./run_vm_tests DartAPI_SnapshotRegionSizesRejectInvalidHeaders
 
-      - name: Run zone memory tagging capability tests
+      - name: Run Zone allocation and alignment tests
         working-directory: dart-sdk/out/ReleaseX64
         run: |
           set -euo pipefail
-          ./run_vm_tests ZoneMemoryTaggingUnsupportedPreservesTaggedPointers
-          ./run_vm_tests ZoneMemoryTaggingSetFailurePreservesTaggedPointers
-          ./run_vm_tests ZoneMemoryTaggingGetFailure
-          ./run_vm_tests ZoneMemoryTaggingIncompleteControl
-          ./run_vm_tests ZoneMemoryTaggingSupportedFaultModes
-          ./run_vm_tests ZoneWithMemoryTagging
+          ./run_vm_tests AllocateZone
+          ./run_vm_tests AllocGeneric_Success
+          ./run_vm_tests ZoneRealloc
+          ./run_vm_tests ZoneObject
+          ./run_vm_tests AllocateAlignedVirtualMemory
 
       - name: Resolve public encryption tooling
         working-directory: shorebird
@@ -1590,16 +1591,15 @@ jobs:
           ./run_vm_tests DartAPI_SnapshotRegionSizes
           ./run_vm_tests DartAPI_SnapshotRegionSizesRejectInvalidHeaders
 
-      - name: Run zone memory tagging capability tests
+      - name: Run Zone allocation and alignment tests
         working-directory: dart-sdk/xcodebuild/ReleaseARM64
         run: |
           set -euo pipefail
-          ./run_vm_tests ZoneMemoryTaggingUnsupportedPreservesTaggedPointers
-          ./run_vm_tests ZoneMemoryTaggingSetFailurePreservesTaggedPointers
-          ./run_vm_tests ZoneMemoryTaggingGetFailure
-          ./run_vm_tests ZoneMemoryTaggingIncompleteControl
-          ./run_vm_tests ZoneMemoryTaggingSupportedFaultModes
-          ./run_vm_tests ZoneWithMemoryTagging
+          ./run_vm_tests AllocateZone
+          ./run_vm_tests AllocGeneric_Success
+          ./run_vm_tests ZoneRealloc
+          ./run_vm_tests ZoneObject
+          ./run_vm_tests AllocateAlignedVirtualMemory
 
       - name: Run AOT bytecode replacement regression
         run: python3 dart-sdk/tools/test_aot_bytecode_patch.py --build-dir dart-sdk/xcodebuild/ReleaseARM64
@@ -1857,16 +1857,15 @@ jobs:
           ./run_vm_tests DartAPI_SnapshotRegionSizes
           ./run_vm_tests DartAPI_SnapshotRegionSizesRejectInvalidHeaders
 
-      - name: Run zone memory tagging capability tests
+      - name: Run Zone allocation and alignment tests
         working-directory: dart-sdk/xcodebuild/ReleaseX64
         run: |
           set -euo pipefail
-          ./run_vm_tests ZoneMemoryTaggingUnsupportedPreservesTaggedPointers
-          ./run_vm_tests ZoneMemoryTaggingSetFailurePreservesTaggedPointers
-          ./run_vm_tests ZoneMemoryTaggingGetFailure
-          ./run_vm_tests ZoneMemoryTaggingIncompleteControl
-          ./run_vm_tests ZoneMemoryTaggingSupportedFaultModes
-          ./run_vm_tests ZoneWithMemoryTagging
+          ./run_vm_tests AllocateZone
+          ./run_vm_tests AllocGeneric_Success
+          ./run_vm_tests ZoneRealloc
+          ./run_vm_tests ZoneObject
+          ./run_vm_tests AllocateAlignedVirtualMemory
 
       - name: Run AOT bytecode replacement regression
         run: python3 dart-sdk/tools/test_aot_bytecode_patch.py --build-dir dart-sdk/xcodebuild/ReleaseX64
@@ -2140,16 +2139,15 @@ jobs:
           ./run_vm_tests.exe DartAPI_SnapshotRegionSizes
           ./run_vm_tests.exe DartAPI_SnapshotRegionSizesRejectInvalidHeaders
 
-      - name: Run zone memory tagging capability tests
+      - name: Run Zone allocation and alignment tests
         working-directory: dart-sdk/out/ReleaseX64
         run: |
           set -euo pipefail
-          ./run_vm_tests.exe ZoneMemoryTaggingUnsupportedPreservesTaggedPointers
-          ./run_vm_tests.exe ZoneMemoryTaggingSetFailurePreservesTaggedPointers
-          ./run_vm_tests.exe ZoneMemoryTaggingGetFailure
-          ./run_vm_tests.exe ZoneMemoryTaggingIncompleteControl
-          ./run_vm_tests.exe ZoneMemoryTaggingSupportedFaultModes
-          ./run_vm_tests.exe ZoneWithMemoryTagging
+          ./run_vm_tests.exe AllocateZone
+          ./run_vm_tests.exe AllocGeneric_Success
+          ./run_vm_tests.exe ZoneRealloc
+          ./run_vm_tests.exe ZoneObject
+          ./run_vm_tests.exe AllocateAlignedVirtualMemory
 
       - name: Package Dart SDK artifact
         run: |
@@ -4843,16 +4841,15 @@ jobs:
           ./run_vm_tests DartAPI_SnapshotRegionSizes
           ./run_vm_tests DartAPI_SnapshotRegionSizesRejectInvalidHeaders
 
-      - name: Run zone memory tagging capability tests
+      - name: Run Zone allocation and alignment tests
         working-directory: dart-sdk/out/ReleaseARM64
         run: |
           set -euo pipefail
-          ./run_vm_tests ZoneMemoryTaggingUnsupportedPreservesTaggedPointers
-          ./run_vm_tests ZoneMemoryTaggingSetFailurePreservesTaggedPointers
-          ./run_vm_tests ZoneMemoryTaggingGetFailure
-          ./run_vm_tests ZoneMemoryTaggingIncompleteControl
-          ./run_vm_tests ZoneMemoryTaggingSupportedFaultModes
-          ./run_vm_tests ZoneWithMemoryTagging
+          ./run_vm_tests AllocateZone
+          ./run_vm_tests AllocGeneric_Success
+          ./run_vm_tests ZoneRealloc
+          ./run_vm_tests ZoneObject
+          ./run_vm_tests AllocateAlignedVirtualMemory
 
       - name: Resolve public encryption tooling
         working-directory: shorebird
@@ -5171,16 +5168,15 @@ jobs:
           ./run_vm_tests.exe DartAPI_SnapshotRegionSizes
           ./run_vm_tests.exe DartAPI_SnapshotRegionSizesRejectInvalidHeaders
 
-      - name: Run zone memory tagging capability tests
+      - name: Run Zone allocation and alignment tests
         working-directory: dart-sdk/out/ReleaseARM64
         run: |
           set -euo pipefail
-          ./run_vm_tests.exe ZoneMemoryTaggingUnsupportedPreservesTaggedPointers
-          ./run_vm_tests.exe ZoneMemoryTaggingSetFailurePreservesTaggedPointers
-          ./run_vm_tests.exe ZoneMemoryTaggingGetFailure
-          ./run_vm_tests.exe ZoneMemoryTaggingIncompleteControl
-          ./run_vm_tests.exe ZoneMemoryTaggingSupportedFaultModes
-          ./run_vm_tests.exe ZoneWithMemoryTagging
+          ./run_vm_tests.exe AllocateZone
+          ./run_vm_tests.exe AllocGeneric_Success
+          ./run_vm_tests.exe ZoneRealloc
+          ./run_vm_tests.exe ZoneObject
+          ./run_vm_tests.exe AllocateAlignedVirtualMemory
 
       - name: Package Dart SDK artifact
         run: |
