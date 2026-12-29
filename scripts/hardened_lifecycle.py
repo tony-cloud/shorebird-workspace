@@ -5,7 +5,7 @@ docs/HARDENING_CONTRACTS.md section 12.6. One command per platform runs the
 device-side half of the hardened acceptance on a real installation:
 
   baseline         the release as built: the integrity gate passes and logs
-                   "Integrity check passed (N us)" (startup cost, N samples)
+                   "Integrity check passed (N us)" (gate admission time)
   tampered-config  shorebird.yaml edited after signing (base_url redirected):
                    the gate refuses with config_digest_mismatch
   replaced-engine  one byte of a measured (non-writable) section of the engine
@@ -14,9 +14,9 @@ device-side half of the hardened acceptance on a real installation:
                    module_mismatch
   reinstalled      the original release installed again: the gate passes
 
-A refused gate keeps the bundled release running without patches; the runbook
-checks the log line only, not the UI. The evidence (JSON) records every
-launch's log lines, the outcome, and the startup-cost samples.
+The evidence records every launch's gate logs and outcome. startup_cost
+summarizes the first successful integrity check per launch. It does not
+measure elapsed time to first frame or application readiness.
 
 Subcommands:
   desktop  --platform macos|linux|windows --app <bundle>   (runs locally)
@@ -33,6 +33,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+import hashlib
 import json
 import os
 import plistlib
@@ -52,7 +53,20 @@ from typing import Callable
 PASSED = re.compile(r'Integrity check passed \((\d+) us\)')
 REFUSED_UPDATER = re.compile(r'integrity check failed: ([a-z_]+)(?: \([^)]*\))*(?: \((\d+) us\))?')
 REFUSED_ENGINE = re.compile(r'Shorebird (?:integrity check failed|installed policy refused) \(([a-z_]+)\)')
+MOBILE_GATE_SIGNAL = re.compile(
+    rf'{PASSED.pattern}|{REFUSED_ENGINE.pattern}|integrity check failed: [a-z_]+'
+)
 MANIFEST_PREFIX = 'shorebird_build_manifest:'
+SHA256 = re.compile(r'[0-9a-f]{64}')
+MOBILE_SOURCES = {'android': 'android-app-private', 'ios': 'ios-app-private'}
+ANDROID_ARCHES = {'arm64-v8a': 'aarch64', 'armeabi-v7a': 'arm', 'x86_64': 'x86_64', 'x86': 'x86'}
+LOADER_PATHS = {
+    'android': 'assets/flutter_assets/shorebird.yaml',
+    'ios': 'Frameworks/App.framework/flutter_assets/shorebird.yaml',
+    'macos': 'Contents/Frameworks/App.framework/Versions/A/Resources/flutter_assets/shorebird.yaml',
+    'linux': 'data/flutter_assets/shorebird.yaml',
+    'windows': 'data/flutter_assets/shorebird.yaml',
+}
 
 EXPECTED = {
     'baseline': ('passed', None),
@@ -76,10 +90,10 @@ def parse_integrity(text: str) -> dict:
     refused += REFUSED_ENGINE.findall(text)
     if refused:
         codes = sorted(set(refused))
-        return {'outcome': 'refused' if len(codes) == 1 else 'ambiguous', 'code': ','.join(codes),
+        return {'outcome': 'refused' if not passed and len(codes) == 1 else 'ambiguous', 'code': ','.join(codes),
                 'micros': None}
     if passed:
-        return {'outcome': 'passed', 'code': None, 'micros': int(passed[-1])}
+        return {'outcome': 'passed', 'code': None, 'micros': int(passed[0])}
     return {'outcome': 'unknown', 'code': None, 'micros': None}
 
 
@@ -273,7 +287,8 @@ def prepare_variant(platform: str, original: Path, work: Path, variant: str,
     return target
 
 
-def mutate_apk(source: Path, target: Path, variant: str, abi: str) -> None:
+def mutate_apk(source: Path, target: Path, variant: str, abi: str, *,
+               config_mutator: Callable[[bytes], bytes] = tamper_config) -> None:
     """Rewrite an APK with the variant's mutation (unsigned; sign afterwards)."""
     config_name = 'assets/flutter_assets/shorebird.yaml'
     engine_name = f'lib/{abi}/libflutter.so'
@@ -285,7 +300,10 @@ def mutate_apk(source: Path, target: Path, variant: str, abi: str) -> None:
                 continue  # the old v1 signature; apksigner writes a new one
             data = zin.read(info)
             if variant == 'tampered-config' and info.filename == config_name:
-                data = tamper_config(data)
+                original = data
+                data = config_mutator(original)
+                if data == original:
+                    raise LifecycleError('the config mutation changed nothing')
                 seen.add(config_name)
             elif variant == 'replaced-engine' and info.filename == engine_name:
                 data = flip_measured_byte(data)
@@ -312,6 +330,7 @@ class Launch:
     micros: int | None
     app_outcome: str | None = None
     data_sentinel_sha256: str | None = None
+    admission_samples_us: list[int] = field(default_factory=list)
 
 
 @dataclass
@@ -326,6 +345,10 @@ class Evidence:
     artifact_verification: dict | None = None
     surface: dict | None = None
     surface_verdict: dict | None = None
+    data_sentinel_source: str | None = None
+    environment: str | None = None
+    abi: str | None = None
+    artifact_sha256: str | None = None
 
     def add(
         self,
@@ -338,24 +361,52 @@ class Evidence:
         parsed = parse_integrity(text)
         app_outcome = None
         if self.app_outcome_pattern:
-            match = re.search(self.app_outcome_pattern, text, re.M)
-            if match:
-                app_outcome = match.group(0).strip()
+            matches = {m.group(0).strip() for m in re.finditer(self.app_outcome_pattern, text, re.M)}
+            if len(matches) == 1:
+                app_outcome = matches.pop() or None
         launch = Launch(
             variant,
             run,
-            integrity_lines(text),
+            [match.group(0) for match in MOBILE_GATE_SIGNAL.finditer(text)]
+            if self.platform in MOBILE_SOURCES else integrity_lines(text),
             parsed['outcome'],
             parsed['code'],
             parsed['micros'],
             app_outcome=app_outcome,
             data_sentinel_sha256=data_sentinel_sha256,
+            admission_samples_us=[int(sample) for sample in PASSED.findall(text)],
         )
         self.launches.append(launch)
         return launch
 
-    def verdict(self) -> dict:
+    def preflight_failures(self) -> list[str]:
         failures = []
+        report = self.artifact_verification
+        if report is not None:
+            try:
+                if not isinstance(report, dict):
+                    raise LifecycleError('invalid artifact verifier report')
+                checked = _checked_artifact_report(report, report.get('stage'), self.platform, self.release)
+                if self.platform == 'android' and self.abi is not None:
+                    if ANDROID_ARCHES.get(self.abi) not in {m['arch'] for m in checked['modules']}:
+                        raise LifecycleError('requested Android ABI is missing from the verified release')
+            except LifecycleError as error:
+                failures.append(f'artifact_verification: {error}')
+        if self.surface_verdict is not None and self.surface_verdict.get('accepted') is not True:
+            failures.append('surface_verdict: failed')
+        return failures
+
+    def verdict(self) -> dict:
+        failures = self.preflight_failures()
+        sentinel_valid = True
+        if self.expected_data_sentinel_sha256 is not None or self.data_sentinel_source is not None:
+            if not SHA256.fullmatch(self.expected_data_sentinel_sha256 or ''):
+                failures.append('data sentinel: expected a lowercase SHA-256 digest')
+                sentinel_valid = False
+            if self.platform in MOBILE_SOURCES and (
+                    not self.in_place_repair or self.data_sentinel_source != MOBILE_SOURCES[self.platform]):
+                failures.append('data sentinel: mobile repair requires an in-place install and an app-private marker')
+                sentinel_valid = False
         for variant, (outcome, code) in EXPECTED.items():
             runs = [launch for launch in self.launches if launch.variant == variant]
             if not runs:
@@ -365,17 +416,14 @@ class Evidence:
                     failures.append(f'{variant} run {launch.run}: {launch.outcome} {launch.code or ""}'
                                     f' (expected {outcome} {code or ""})'.rstrip())
                 if self.app_outcome_pattern and launch.app_outcome is None:
-                    failures.append(f'{variant} run {launch.run}: missing app outcome matching {self.app_outcome_pattern!r}')
+                    failures.append(f'{variant} run {launch.run}: missing or conflicting app outcome matching '
+                                    f'{self.app_outcome_pattern!r}')
                 if self.expected_data_sentinel_sha256 is not None:
                     if launch.data_sentinel_sha256 != self.expected_data_sentinel_sha256:
                         failures.append(
                             f'{variant} run {launch.run}: data sentinel changed '
                             f'({launch.data_sentinel_sha256} != {self.expected_data_sentinel_sha256})'
                         )
-        if self.artifact_verification is not None and not self.artifact_verification.get('verified', False):
-            failures.append('artifact_verification: failed')
-        if self.surface_verdict is not None and not self.surface_verdict.get('accepted', False):
-            failures.append('surface_verdict: failed')
         samples = [launch.micros for launch in self.launches
                    if launch.outcome == 'passed' and launch.micros is not None]
         cost = None
@@ -383,6 +431,7 @@ class Evidence:
             ordered = sorted(samples)
             p95_idx = min(len(ordered) - 1, int((len(ordered) - 1) * 0.95 + 0.5))
             cost = {
+                'metric': 'integrity_gate_admission',
                 'samples_us': samples,
                 'p50_us': int(statistics.median(ordered)),
                 'p95_us': ordered[p95_idx],
@@ -391,7 +440,9 @@ class Evidence:
             }
         data_preserved = None
         if self.expected_data_sentinel_sha256 is not None:
-            data_preserved = bool(self.launches) and all(
+            data_preserved = sentinel_valid and set(EXPECTED).issubset(
+                launch.variant for launch in self.launches
+            ) and all(
                 launch.data_sentinel_sha256 == self.expected_data_sentinel_sha256
                 for launch in self.launches
             )
@@ -419,6 +470,13 @@ class Evidence:
             'platform': self.platform,
             'subject': self.subject,
             'release': self.release,
+            **{key: value for key, value in (
+                ('data_sentinel_source', self.data_sentinel_source),
+                ('expected_data_sentinel_sha256', self.expected_data_sentinel_sha256),
+                ('environment', self.environment),
+                ('abi', self.abi),
+                ('artifact_sha256', self.artifact_sha256),
+            ) if value is not None},
             'launches': [launch.__dict__ for launch in self.launches],
             **self.verdict(),
         }
@@ -431,24 +489,32 @@ def release_facts(config: bytes) -> dict:
     for key in ('security_profile', 'toolchain_id', 'diversification_profile_id', 'security_development_exceptions'):
         match = re.search(rf'^{key}: *(.+)$', text, re.M)
         if match:
-            facts[key] = match.group(1).strip()
+            value = match.group(1).strip()
+            if len(value) >= 2 and value[0] == value[-1] and value[0] in ('"', "'"):
+                value = value[1:-1]
+            facts[key] = value
     spki_match = re.search(r'^update_service_spki_pins: *(.+)$', text, re.M)
     if spki_match:
         facts['spki_pins_count'] = len([p for p in spki_match.group(1).strip().split(',') if p.strip()])
     line = text.rstrip('\n').splitlines()[-1] if text.strip() else ''
     if line.startswith(MANIFEST_PREFIX):
-        payload = line.split(':', 1)[1].strip().split('.')[1]
         try:
-            manifest = json.loads(base64.urlsafe_b64decode(payload + '=' * (-len(payload) % 4)))
+            payload = line.split(':', 1)[1].strip().split('.')[1]
+            raw = base64.urlsafe_b64decode(payload + '=' * (-len(payload) % 4))
+            manifest = json.loads(raw)
+            if not isinstance(manifest, dict):
+                raise ValueError('manifest must be a JSON object')
+            facts['manifest_sha256'] = hashlib.sha256(raw).hexdigest()
             facts['manifest_contract_version'] = manifest.get('contract_version')
             facts['modules'] = manifest.get('modules')
-        except ValueError:
+            if isinstance(manifest.get('development_exceptions'), bool):
+                facts.setdefault('security_development_exceptions', str(manifest['development_exceptions']).lower())
+        except (ValueError, IndexError):
             facts['manifest'] = 'unparsable'
     return facts
 
 
 def _sha256_file(path: Path) -> str | None:
-    import hashlib
     if not path.is_file():
         return None
     h = hashlib.sha256()
@@ -458,11 +524,101 @@ def _sha256_file(path: Path) -> str | None:
     return h.hexdigest()
 
 
+def _unique_fields(pairs: list[tuple[str, object]]) -> dict:
+    result = dict(pairs)
+    if len(result) != len(pairs):
+        raise LifecycleError('duplicate field in artifact verifier report')
+    return result
+
+
+def _module_measurements(entries: object, platform: str) -> dict[str, str]:
+    measurements = {}
+    if not isinstance(entries, list) or not entries:
+        raise LifecycleError('missing artifact module measurements')
+    for entry in entries:
+        if not isinstance(entry, dict) or entry.get('platform') != platform:
+            raise LifecycleError('artifact module platform mismatch')
+        arch, measurement = entry.get('arch'), entry.get('measurement')
+        if (not isinstance(arch, str) or not re.fullmatch(r'[a-z0-9_]+', arch) or arch in measurements or
+                not isinstance(measurement, str) or not re.fullmatch(r'sha256:[0-9a-f]{64}', measurement)):
+            raise LifecycleError('invalid or duplicate artifact module measurement')
+        measurements[arch] = measurement
+    return measurements
+
+
+def verify_artifact_report(stdout: str, *, stage: str, platform: str, release: dict,
+                           record_manifest: str | None = None, target_records: dict[str, str] | None = None,
+                           target_arches: list[str] | None = None) -> dict:
+    """Check the last stdout line of a successful Flutter verifier. Retain only release evidence."""
+    try:
+        report = json.loads(stdout.strip().splitlines()[-1], object_pairs_hook=_unique_fields)
+    except (ValueError, IndexError) as error:
+        raise LifecycleError('artifact verifier printed no valid JSON report') from error
+    if record_manifest is not None and target_records:
+        raise LifecycleError('use either a manifest digest or loader target records')
+    if stage != 'build' and record_manifest is None and not target_records:
+        raise LifecycleError(f'{stage} requires a registered manifest digest or loader target records')
+    checked = _checked_artifact_report(report, stage, platform, release)
+    digest = release['manifest_sha256'] if record_manifest is None else record_manifest
+    expected = target_records or {LOADER_PATHS[platform]: digest}
+    if {m['path']: m['manifest_sha256'] for m in checked['manifests']} != expected:
+        raise LifecycleError('artifact verifier loader paths or manifest digests differ from the release record')
+    if target_arches and set(target_arches) != {m['arch'] for m in checked['modules']}:
+        raise LifecycleError('artifact verifier module identities differ from the requested architectures')
+    return checked
+
+
+def _checked_artifact_report(report: dict, stage: str, platform: str, release: dict) -> dict:
+    final = stage == 'final-host'
+    status = 'verified' if final else 'pending'
+    if (stage not in ('build', 'component', 'final-host') or not isinstance(report, dict) or
+            report.get('verified') is not True or report.get('content_verified') is not True or
+            report.get('stage') != stage or report.get('distribution_verified') is not final or
+            not isinstance(report.get('distribution'), dict) or report['distribution'].get('status') != status):
+        raise LifecycleError(f'artifact verifier did not confirm the requested {stage} stage')
+    if final and release.get('security_development_exceptions') != 'false':
+        raise LifecycleError('final-host requires a release without development exceptions')
+    loader = LOADER_PATHS.get(platform)
+    if loader is None:
+        raise LifecycleError('unsupported artifact verifier platform')
+    manifests = {}
+    if not isinstance(report.get('manifests'), list):
+        raise LifecycleError('artifact verifier provided no loader records')
+    for record in report['manifests']:
+        if not isinstance(record, dict):
+            raise LifecycleError('invalid artifact manifest record')
+        path, digest = record.get('path'), record.get('manifest_sha256')
+        if (not isinstance(path, str) or path in manifests or
+                not isinstance(digest, str) or not SHA256.fullmatch(digest)):
+            raise LifecycleError('invalid or duplicate artifact manifest record')
+        manifests[path] = digest
+    if loader not in manifests or manifests[loader] != release.get('manifest_sha256'):
+        raise LifecycleError('verified manifest does not match the packaged release')
+    signed = release.get('modules')
+    if not isinstance(signed, list) or not all(isinstance(m, dict) for m in signed):
+        raise LifecycleError('missing packaged module bindings')
+    modules = _module_measurements(report.get('modules'), platform)
+    if modules != _module_measurements([m for m in signed if m.get('platform') == platform], platform):
+        raise LifecycleError('artifact verifier module identities differ from the requested release')
+    return {
+        'verified': True, 'content_verified': True, 'stage': stage,
+        'distribution_verified': final, 'distribution': {'status': status},
+        'manifests': [{'path': path, 'manifest_sha256': digest} for path, digest in manifests.items()],
+        'modules': [{'platform': platform, 'arch': arch, 'measurement': measurement}
+                    for arch, measurement in modules.items()],
+    }
+
+
 def run_lifecycle(evidence: Evidence, runs: int,
                   launch: Callable[[str, int], str],
                   *,
                   read_sentinel: Callable[[], str | None] | None = None) -> dict:
     """baseline xN, tampered-config, replaced-engine, reinstalled xN."""
+    if evidence.platform in MOBILE_SOURCES and read_sentinel is not None:
+        raise LifecycleError('mobile markers must come from the app observation for each launch')
+    failures = evidence.preflight_failures()
+    if failures:
+        raise LifecycleError(', '.join(failures))
     for variant, count in (('baseline', runs), ('tampered-config', 1), ('replaced-engine', 1),
                            ('reinstalled', runs)):
         for run in range(1, count + 1):
@@ -564,8 +720,6 @@ def android_launcher(args, work: Path) -> Callable[[str, int], str]:
             apks[variant] = build(variant)
         if installed['variant'] != variant:
             if getattr(args, 'in_place_repair', False):
-                if installed['variant'] is None:
-                    subprocess.run(adb + ['uninstall', args.package], capture_output=True)
                 subprocess.run(adb + ['install', '-r', str(apks[variant])], check=True, capture_output=True)
             else:
                 subprocess.run(adb + ['uninstall', args.package], capture_output=True)
@@ -622,11 +776,7 @@ def ios_launcher(args, work: Path) -> Callable[[str, int], str]:
             if variant == 'tampered-config':
                 resign(copies[variant], desktop_layout('ios', copies[variant]))
         if installed['variant'] != variant:
-            if getattr(args, 'in_place_repair', False):
-                if installed['variant'] is None:
-                    subprocess.run(device + ['uninstall', 'app', '--device', args.device, args.bundle_id],
-                                   capture_output=True)
-            else:
+            if not getattr(args, 'in_place_repair', False):
                 subprocess.run(device + ['uninstall', 'app', '--device', args.device, args.bundle_id],
                                capture_output=True)
             subprocess.run(device + ['install', 'app', '--device', args.device, str(copies[variant])], check=True)
@@ -641,13 +791,13 @@ def ios_launcher(args, work: Path) -> Callable[[str, int], str]:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('--output', required=True, type=Path, help='evidence JSON')
-    parser.add_argument('--runs', type=int, default=5, help='baseline and reinstalled launches (startup cost)')
+    parser.add_argument('--runs', type=int, default=5, help='baseline and reinstalled launches (gate admission time)')
     parser.add_argument('--seconds', type=float, default=6.0, help='how long each launch runs')
     parser.add_argument('--work', type=Path, help='work directory for mutated copies (default: a temp dir)')
     parser.add_argument('--in-place-repair', action='store_true',
                         help='replace the same installed bundle/package in place (adb install -r on Android) without wiping app data')
     parser.add_argument('--data-sentinel-file', type=Path,
-                        help='path to an app-data sentinel file whose SHA-256 must stay unchanged across baseline, tamper, and repair')
+                        help='desktop only: app-data file whose SHA-256 must stay unchanged across launches')
     parser.add_argument('--app-outcome-regex',
                         help='optional regex that must match application-visible output on every launch')
     parser.add_argument('--measure-surface', action='store_true',
@@ -655,11 +805,18 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument('--enforce-surface', action='store_true',
                         help='also enforce P6 export-surface budgets via scripts/verify_export_surface.py (implies --measure-surface)')
     parser.add_argument('--require-v3-provider-exports', action='store_true',
-                        help='require P4 v3 installation key provider exports when enforcing export-surface budgets')
+                        help='require P4 v3 installation key provider exports (implies --enforce-surface)')
     parser.add_argument('--verify-artifact-flutter', type=Path,
                         help='optional path to managed flutter binary to run shorebird-verify-artifact before lifecycle')
-    parser.add_argument('--verify-artifact-stage', default='build', choices=('build', 'component', 'final-host'),
+    parser.add_argument('--verify-artifact-stage', choices=('build', 'component', 'final-host'),
                         help='stage passed to shorebird-verify-artifact (default: build)')
+    records = parser.add_mutually_exclusive_group()
+    records.add_argument('--record-manifest', metavar='SHA256', action='append',
+                         help='registered manifest digest for a single loader')
+    records.add_argument('--target-record', metavar='LOADER-PATH=SHA256', action='append', default=[],
+                         help='registered manifest digest for each loader (repeat for multiple loaders)')
+    parser.add_argument('--target-arch', action='append', default=[], metavar='ARCH',
+                        help='architecture requested at build time, e.g. aarch64 (repeat for multiple architectures)')
     sub = parser.add_subparsers(dest='command', required=True)
     desktop = sub.add_parser('desktop')
     desktop.add_argument('--platform', required=True, choices=('macos', 'linux', 'windows'))
@@ -668,7 +825,7 @@ def main(argv: list[str] | None = None) -> int:
     android = sub.add_parser('android')
     android.add_argument('--apk', required=True)
     android.add_argument('--package', required=True)
-    android.add_argument('--abi', default='arm64-v8a')
+    android.add_argument('--abi', choices=tuple(ANDROID_ARCHES), default='arm64-v8a')
     android.add_argument('--keystore', required=True, help='the release keystore (same key as the release)')
     android.add_argument('--ks-pass', help='apksigner --ks-pass value, e.g. env:KS_PASS')
     android.add_argument('--ks-key-alias')
@@ -684,6 +841,27 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     if args.runs < 1:
         parser.error('--runs must be at least 1')
+    if args.command in MOBILE_SOURCES and args.data_sentinel_file:
+        parser.error('--data-sentinel-file is desktop only. Mobile repair requires an app-private marker.')
+    if not args.verify_artifact_flutter and (
+            args.verify_artifact_stage or args.record_manifest or args.target_record or args.target_arch):
+        parser.error('artifact verification options require --verify-artifact-flutter')
+    stage = args.verify_artifact_stage or 'build'
+    if stage != 'build' and not (args.record_manifest or args.target_record):
+        parser.error(f'{stage} requires --record-manifest or --target-record')
+    if args.record_manifest and (len(args.record_manifest) != 1 or not SHA256.fullmatch(args.record_manifest[0])):
+        parser.error('--record-manifest requires one lowercase SHA-256 digest')
+    record_manifest = args.record_manifest[0] if args.record_manifest else None
+    target_records = {}
+    for record in args.target_record:
+        path, _, digest = record.rpartition('=')
+        if not path or path in target_records or not SHA256.fullmatch(digest):
+            parser.error('--target-record requires distinct LOADER-PATH=SHA256 entries')
+        target_records[path] = digest
+    if len(set(args.target_arch)) != len(args.target_arch):
+        parser.error('duplicate --target-arch')
+    if args.require_v3_provider_exports:
+        args.enforce_surface = True
 
     work = args.work or Path(tempfile.mkdtemp(prefix='hardened-lifecycle-'))
     work.mkdir(parents=True, exist_ok=True)
@@ -697,23 +875,22 @@ def main(argv: list[str] | None = None) -> int:
                 app_outcome_pattern=args.app_outcome_regex,
             )
             evidence.release = release_facts(layout.config.read_bytes())
-            launcher = desktop_launcher(
-                args.platform, args.app, work, args.seconds, args.executable,
-                in_place_repair=args.in_place_repair,
-            )
             verify_platform = args.platform
             surface_subject = args.app
         elif args.command == 'android':
             with zipfile.ZipFile(args.apk) as apk:
                 config = apk.read('assets/flutter_assets/shorebird.yaml')
+                if f'lib/{args.abi}/libflutter.so' not in apk.namelist():
+                    raise LifecycleError(f'APK has no engine for {args.abi}')
             evidence = Evidence(
                 'android',
                 args.apk,
                 in_place_repair=args.in_place_repair,
                 app_outcome_pattern=args.app_outcome_regex,
+                abi=args.abi,
+                artifact_sha256=_sha256_file(Path(args.apk)),
             )
             evidence.release = release_facts(config)
-            launcher = android_launcher(args, work)
             verify_platform = 'android'
             surface_subject = Path(args.apk)
         else:
@@ -725,7 +902,6 @@ def main(argv: list[str] | None = None) -> int:
                 app_outcome_pattern=args.app_outcome_regex,
             )
             evidence.release = release_facts(layout.config.read_bytes())
-            launcher = ios_launcher(args, work)
             verify_platform = 'ios'
             surface_subject = Path(args.app)
 
@@ -734,16 +910,19 @@ def main(argv: list[str] | None = None) -> int:
                 [str(args.verify_artifact_flutter), '--no-version-check',
                  'shorebird-verify-artifact',
                  f'--platform={verify_platform}',
-                 f'--stage={args.verify_artifact_stage}',
-                 f'--artifact={surface_subject}'],
+                 f'--stage={stage}',
+                 f'--artifact={surface_subject}',
+                 *(f'--target-arch={arch}' for arch in args.target_arch),
+                 *(f'--record-manifest={digest}' for digest in args.record_manifest or []),
+                 *(f'--target-record={record}' for record in args.target_record)],
                 capture_output=True, text=True,
             )
-            evidence.artifact_verification = {
-                'verified': verify_proc.returncode == 0,
-                'returncode': verify_proc.returncode,
-                'stdout': verify_proc.stdout.strip(),
-                'stderr': verify_proc.stderr.strip(),
-            }
+            if verify_proc.returncode != 0:
+                raise LifecycleError(f'artifact verifier exited with status {verify_proc.returncode}')
+            evidence.artifact_verification = verify_artifact_report(
+                verify_proc.stdout, stage=stage, platform=verify_platform, release=evidence.release,
+                record_manifest=record_manifest, target_records=target_records, target_arches=args.target_arch,
+            )
         if args.measure_surface or args.enforce_surface:
             inv_script = Path(__file__).resolve().parent / 'inventory_release_binaries.py'
             inv_out = work / 'surface-inventory.json'
@@ -761,6 +940,11 @@ def main(argv: list[str] | None = None) -> int:
                 check=True, capture_output=True, text=True,
             )
             evidence.surface = json.loads(inv_out.read_text(encoding='utf-8'))
+            if (not isinstance(evidence.surface, dict) or evidence.surface.get('errors') or
+                    not isinstance(evidence.surface.get('records'), list) or
+                    not any(isinstance(row, dict) and row.get('role') == 'runtime'
+                            for row in evidence.surface['records'])):
+                raise LifecycleError('surface inventory could not establish the packaged runtime')
             if args.enforce_surface:
                 import verify_export_surface as ves  # noqa: E402
                 evidence.surface_verdict = ves.evaluate_inventory(
@@ -768,15 +952,28 @@ def main(argv: list[str] | None = None) -> int:
                     platform=verify_platform,
                     require_v3_provider_exports=args.require_v3_provider_exports,
                 )
+                if evidence.surface_verdict.get('accepted') is not True:
+                    raise LifecycleError(f"surface verification failed: {evidence.surface_verdict.get('failures')}")
         read_sentinel = None
         if args.data_sentinel_file:
             initial = _sha256_file(args.data_sentinel_file)
             if initial is None:
                 raise LifecycleError(f'data sentinel file does not exist: {args.data_sentinel_file}')
             evidence.expected_data_sentinel_sha256 = initial
+            evidence.data_sentinel_source = 'desktop-file'
             read_sentinel = lambda: _sha256_file(args.data_sentinel_file)
+        if args.command == 'desktop':
+            launcher = desktop_launcher(
+                args.platform, args.app, work, args.seconds, args.executable,
+                in_place_repair=args.in_place_repair,
+            )
+        elif args.command == 'android':
+            launcher = android_launcher(args, work)
+        else:
+            launcher = ios_launcher(args, work)
         result = run_lifecycle(evidence, args.runs, launcher, read_sentinel=read_sentinel)
-    except (LifecycleError, subprocess.CalledProcessError, OSError, KeyError) as error:
+    except (LifecycleError, subprocess.CalledProcessError, OSError, KeyError, json.JSONDecodeError,
+            zipfile.BadZipFile) as error:
         print(f'error: {error}', file=sys.stderr)
         return 1
     finally:

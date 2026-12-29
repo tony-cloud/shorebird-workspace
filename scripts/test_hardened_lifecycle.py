@@ -8,6 +8,7 @@ orchestration is exercised without a device or a hardened engine.
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import json
 import struct
@@ -16,6 +17,8 @@ import tempfile
 import unittest
 import zipfile
 from pathlib import Path
+from types import SimpleNamespace
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import hardened_lifecycle as hl  # noqa: E402
@@ -23,6 +26,13 @@ import hardened_lifecycle as hl  # noqa: E402
 CONFIG = (b'app_id: p6\nbase_url: https://updates.example.invalid\nsecurity_profile: hardened\n'
           b'toolchain_id: sha256:' + b'1' * 64 + b'\n'
           b'shorebird_build_manifest: v2.eyJjb250cmFjdF92ZXJzaW9uIjoyLCJtb2R1bGVzIjpbXX0.c2ln.dHJ1c3Q\n')
+
+
+def gate_log(variant: str, run: int) -> str:
+    code = hl.EXPECTED[variant][1]
+    if code:
+        return f'integrity check failed: {code} (5 us)'
+    return f'Integrity check passed ({100 + run} us)\nIntegrity check passed (9 us)'
 
 
 def elf64(rodata: bytes = b'R' * 64, writable: bool = False) -> bytes:
@@ -95,8 +105,8 @@ class ParseTest(unittest.TestCase):
         self.assertEqual(hl.parse_integrity(updater)['code'], 'module_mismatch')
         self.assertEqual(hl.parse_integrity(engine)['code'], 'config_digest_mismatch')
         self.assertEqual(hl.parse_integrity(detailed)['code'], 'manifest_invalid')
-        # A refusal wins over an earlier pass; two different codes are ambiguous.
-        self.assertEqual(hl.parse_integrity('Integrity check passed (5 us)\n' + engine)['outcome'], 'refused')
+        self.assertEqual(hl.parse_integrity('Integrity check passed (5 us)\n' + engine)['outcome'], 'ambiguous')
+        self.assertEqual(hl.parse_integrity(engine + '\nIntegrity check passed (5 us)')['outcome'], 'ambiguous')
         self.assertEqual(hl.parse_integrity(updater + '\n' + engine)['outcome'], 'ambiguous')
         self.assertEqual(hl.parse_integrity('nothing here')['outcome'], 'unknown')
 
@@ -105,7 +115,7 @@ class ParseTest(unittest.TestCase):
                    '(config_digest_mismatch). Reinstall the app from its original source.')
         text = 'Integrity check passed (5 us)\n' + refusal
         self.assertEqual(hl.parse_integrity(text),
-                         {'outcome': 'refused', 'code': 'config_digest_mismatch', 'micros': None})
+                         {'outcome': 'ambiguous', 'code': 'config_digest_mismatch', 'micros': None})
         self.assertIn(refusal, hl.integrity_lines(text))
         self.assertEqual(hl.parse_integrity(text + '\nintegrity check failed: module_mismatch')['outcome'],
                          'ambiguous')
@@ -161,6 +171,14 @@ class MutationTest(unittest.TestCase):
                     self.assertEqual(changed, [name])
             with self.assertRaisesRegex(hl.LifecycleError, 'has no lib/x86_64/libflutter.so'):
                 hl.mutate_apk(source, Path(directory) / 'x.apk', 'replaced-engine', 'x86_64')
+            local = Path(directory) / 'local.apk'
+            hl.mutate_apk(source, local, 'tampered-config', 'arm64-v8a',
+                          config_mutator=lambda data: data.replace(b'app_id: p6', b'app_id: modified'))
+            with zipfile.ZipFile(local) as apk:
+                self.assertEqual(apk.read('assets/flutter_assets/shorebird.yaml'),
+                                 CONFIG.replace(b'app_id: p6', b'app_id: modified'))
+            with self.assertRaisesRegex(hl.LifecycleError, 'changed nothing'):
+                hl.mutate_apk(source, local, 'tampered-config', 'arm64-v8a', config_mutator=lambda data: data)
 
 
 def linux_bundle(root: Path) -> Path:
@@ -176,6 +194,58 @@ def linux_bundle(root: Path) -> Path:
 
 
 class LifecycleTest(unittest.TestCase):
+    def test_first_admission_per_launch_is_summarized_and_all_passes_are_retained(self):
+        result = hl.run_lifecycle(hl.Evidence('linux', 'bundle'), 2, gate_log)
+        self.assertTrue(result['accepted'])
+        self.assertEqual(result['startup_cost']['metric'], 'integrity_gate_admission')
+        self.assertEqual(result['startup_cost']['samples_us'], [101, 102, 101, 102])
+        self.assertEqual(result['launches'][0]['micros'], 101)
+        self.assertEqual(result['launches'][0]['admission_samples_us'], [101, 9])
+        self.assertEqual(result['launches'][2]['admission_samples_us'], [])
+
+    def test_conflicting_gate_and_app_signals_fail_the_launch(self):
+        evidence = hl.Evidence('android', 'app.apk', app_outcome_pattern=r'APP_OUTCOME=[A-Z_]+')
+        for variant in hl.EXPECTED:
+            log = gate_log(variant, 1) + '\nAPP_OUTCOME=OK'
+            if variant == 'tampered-config':
+                log += '\nIntegrity check passed (50 us)'
+            if variant == 'reinstalled':
+                log += '\nAPP_OUTCOME=ERROR'
+            evidence.add(variant, 1, log)
+        result = evidence.to_json()
+        self.assertFalse(result['accepted'])
+        self.assertEqual(result['launches'][1]['outcome'], 'ambiguous')
+        self.assertEqual(result['launches'][1]['admission_samples_us'], [50])
+        self.assertIsNone(result['launches'][-1]['app_outcome'])
+        self.assertEqual(len(result['failures']), 2)
+
+    def test_mobile_marker_must_be_app_private_and_unchanged_across_all_installs(self):
+        digest = '3' * 64
+        for platform in ('android', 'ios'):
+            source = f'{platform}-app-private'
+            for origin, in_place, final_marker, success in (
+                    (source, True, digest, True), (source, False, digest, False),
+                    (None, True, digest, False), ('desktop-file', True, digest, False),
+                    (source, True, '4' * 64, False), (source, True, None, False)):
+                with self.subTest(platform=platform, origin=origin, in_place=in_place, marker=final_marker):
+                    ev = hl.Evidence(platform, 'test', environment='emulator', abi='arm64-v8a',
+                                     artifact_sha256='2' * 64, in_place_repair=in_place,
+                                     expected_data_sentinel_sha256=digest, data_sentinel_source=origin)
+                    for variant in hl.EXPECTED:
+                        marker = final_marker if variant == 'reinstalled' else digest
+                        ev.add(variant, 1, 'private-prefix ' + gate_log(variant, 1) + ' private-suffix',
+                               data_sentinel_sha256=marker)
+                    result = ev.to_json()
+                    self.assertIs(result['accepted'], success)
+                    self.assertIs(result['data_preserved'], success)
+                    self.assertEqual(result['expected_data_sentinel_sha256'], digest)
+                    self.assertEqual(result.get('data_sentinel_source'), origin)
+                    self.assertEqual(result['environment'], 'emulator')
+                    self.assertEqual(result['abi'], 'arm64-v8a')
+                    self.assertEqual(result['artifact_sha256'], '2' * 64)
+                    self.assertNotIn('private-prefix', json.dumps(result))
+                    self.assertNotIn('private-suffix', json.dumps(result))
+
     def test_gate_behaviour_is_accepted_and_costed(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -303,10 +373,7 @@ class LifecycleTest(unittest.TestCase):
         self.assertEqual(facts['spki_pins_count'], 2)
         self.assertEqual(facts['manifest_contract_version'], 3)
 
-    def test_ios_in_place_repair_uninstalls_only_before_initial_install(self):
-        import types
-        from unittest import mock
-
+    def test_ios_in_place_repair_never_uninstalls(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             app = root / 'Runner.app'
@@ -315,7 +382,7 @@ class LifecycleTest(unittest.TestCase):
             (app / 'Frameworks' / 'App.framework' / 'flutter_assets' / 'shorebird.yaml').write_bytes(CONFIG)
             (app / 'Frameworks' / 'Flutter.framework' / 'Flutter').write_bytes(macho64())
 
-            args = types.SimpleNamespace(
+            args = SimpleNamespace(
                 app=str(app),
                 bundle_id='com.example.p6',
                 device='DEVICE-1',
@@ -340,63 +407,190 @@ class LifecycleTest(unittest.TestCase):
 
             uninstalls = [c for c in calls if 'uninstall' in c]
             installs = [c for c in calls if 'install' in c]
-            self.assertEqual(len(uninstalls), 1, f'expected single clean uninstall before baseline, got {uninstalls}')
+            self.assertEqual(uninstalls, [])
             self.assertEqual(len(installs), 4)
 
-    def test_verify_artifact_flutter_uses_artifact_option_and_surface_verdict_gates_acceptance(self):
-        from unittest import mock
-
+    def test_android_in_place_repair_replaces_every_variant_and_never_uninstalls(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            bundle = linux_bundle(root)
-            out_json = root / 'out.json'
-            fake_flutter = root / 'flutter'
-            fake_flutter.write_text('#!/bin/sh\nexit 0\n')
-            fake_flutter.chmod(0o755)
-            seen_cmds: list[list[str]] = []
+            (root / 'build-tools' / '35').mkdir(parents=True)
+            apk = root / 'app.apk'
+            with zipfile.ZipFile(apk, 'w') as archive:
+                archive.writestr('assets/flutter_assets/shorebird.yaml', CONFIG)
+                archive.writestr('lib/arm64-v8a/libflutter.so', elf64())
+            args = SimpleNamespace(
+                android_sdk=str(root), adb='adb', serial='test-emulator', package='org.example.test',
+                apk=str(apk), abi='arm64-v8a', keystore='test', ks_pass=None, ks_key_alias=None,
+                seconds=0, in_place_repair=True,
+            )
+            launch = hl.android_launcher(args, root)
+            with mock.patch.object(hl.subprocess, 'run', return_value=mock.Mock(returncode=0, stdout='')) as run:
+                launch('baseline', 1)
+                launch('baseline', 2)
+                for variant in ('tampered-config', 'replaced-engine', 'reinstalled'):
+                    launch(variant, 1)
+            adb_calls = [call.args[0][3:] for call in run.call_args_list if call.args[0][0] == 'adb']
+            self.assertFalse(any('uninstall' in cmd or 'clear' in cmd for cmd in adb_calls))
+            self.assertEqual([c for c in adb_calls if c[0] == 'install'],
+                             [['install', '-r', str(root / name)]
+                              for name in ('app.apk', 'tampered-config.apk', 'replaced-engine.apk', 'app.apk')])
 
-            def fake_subproc_run(argv, **kwargs):
-                seen_cmds.append(list(argv))
-                return mock.Mock(returncode=0, stdout='{"verified":true}', stderr='')
+    def test_mobile_cli_rejects_host_sentinel_before_device_access(self):
+        for cmd in (['android', '--apk', 'app.apk', '--package', 'app', '--keystore', 'test'],
+                    ['ios', '--app', 'test.app', '--bundle-id', 'app', '--device', 'test', '--identity', 'test']):
+            with self.subTest(cmd=cmd), mock.patch.object(hl.subprocess, 'run') as run, \
+                    self.assertRaises(SystemExit) as error:
+                hl.main(['--output', 'unused', '--in-place-repair', '--data-sentinel-file', 'host-file', *cmd])
+            self.assertEqual(error.exception.code, 2)
+            run.assert_not_called()
+            launch = mock.Mock()
+            with self.assertRaisesRegex(hl.LifecycleError, 'app observation'):
+                hl.run_lifecycle(hl.Evidence(cmd[0], 'test'), 1, launch, read_sentinel=lambda: 'a' * 64)
+            launch.assert_not_called()
 
-            def fake_launcher(*_args, **_kwargs):
-                def launch(variant, run):
-                    if variant == 'tampered-config':
-                        return 'integrity check failed: config_digest_mismatch (5 us)'
-                    if variant == 'replaced-engine':
-                        return 'integrity check failed: module_mismatch (5 us)'
-                    return 'Integrity check passed (10 us)'
-                return launch
 
-            with mock.patch.object(hl.subprocess, 'run', side_effect=fake_subproc_run), \
-                    mock.patch.object(hl, 'desktop_launcher', side_effect=fake_launcher):
-                code = hl.main([
-                    '--output', str(out_json),
-                    '--runs', '1',
-                    '--verify-artifact-flutter', str(fake_flutter),
-                    '--verify-artifact-stage', 'final-host',
-                    'desktop', '--platform', 'linux', '--app', str(bundle),
+class ArtifactPreflightTest(unittest.TestCase):
+    def setUp(self):
+        scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        root = Path(scratch.name)
+        self.output = root / 'evidence.json'
+        self.bundle = linux_bundle(root)
+        self.loader = 'data/flutter_assets/shorebird.yaml'
+        module = {'platform': 'linux', 'arch': 'aarch64', 'measurement': 'sha256:' + '7' * 64}
+        payload = json.dumps({'contract_version': 2, 'modules': [module], 'development_exceptions': False}).encode()
+        self.digest = hashlib.sha256(payload).hexdigest()
+        config = (b'security_profile: "hardened"\ntoolchain_id: \'sha256:' + b'1' * 64 +
+                  b"\'\nshorebird_build_manifest: v2." + base64.urlsafe_b64encode(payload).rstrip(b'=') + b'.sig.trust\n')
+        (self.bundle / self.loader).write_bytes(config)
+        self.release = hl.release_facts(config)
+        self.report = {
+            'verified': True, 'content_verified': True, 'distribution_verified': True,
+            'stage': 'final-host', 'distribution': {'status': 'verified', 'private': 'omit-me'},
+            'manifests': [{'path': self.loader, 'manifest_sha256': self.digest}],
+            'modules': [module],
+        }
+        self.common = ['--output', str(self.output), '--runs', '1', '--work', str(root / 'work')]
+        self.verify = ['--verify-artifact-flutter', str(root / 'flutter'), '--verify-artifact-stage', 'final-host']
+        self.desktop = ['desktop', '--platform', 'linux', '--app', str(self.bundle)]
+
+    def test_final_host_forwards_both_record_forms_and_retains_verified_identity(self):
+        for flag, value in (('--record-manifest', self.digest), ('--target-record', self.loader + '=' + self.digest)):
+            proc = mock.Mock(returncode=0, stdout='omit-me\n' + json.dumps(self.report) + '\n', stderr='omit-me')
+            with self.subTest(flag=flag), mock.patch.object(hl.subprocess, 'run', return_value=proc) as run, \
+                    mock.patch.object(hl, 'desktop_launcher', return_value=gate_log):
+                code = hl.main([*self.common, *self.verify, flag, value, '--target-arch', 'aarch64', *self.desktop])
+                self.assertEqual(code, 0)
+                run.assert_called_once()
+                self.assertEqual(run.call_args.args[0], [
+                    self.verify[1], '--no-version-check', 'shorebird-verify-artifact', '--platform=linux',
+                    '--stage=final-host', f'--artifact={self.bundle}', '--target-arch=aarch64', f'{flag}={value}',
                 ])
-            self.assertEqual(code, 0)
-            verify_cmds = [c for c in seen_cmds if 'shorebird-verify-artifact' in c]
-            self.assertEqual(len(verify_cmds), 1)
-            self.assertIn(f'--artifact={bundle}', verify_cmds[0])
-            self.assertIn('--platform=linux', verify_cmds[0])
-            self.assertIn('--stage=final-host', verify_cmds[0])
+                result = json.loads(self.output.read_text())
+                self.assertNotIn('omit-me', json.dumps(result))
+                self.assertEqual(result['release']['manifest_sha256'], self.digest)
+                self.assertEqual(result['release']['security_profile'], 'hardened')
+                self.assertEqual(result['release']['toolchain_id'], 'sha256:' + '1' * 64)
+                self.assertEqual(result['release']['security_development_exceptions'], 'false')
+                self.assertEqual(result['artifact_verification']['distribution'], {'status': 'verified'})
+                self.assertEqual(result['artifact_verification']['modules'], self.report['modules'])
+                self.assertEqual(result['artifact_verification']['manifests'], self.report['manifests'])
 
-            # Failing surface verdict must fail Evidence.verdict() acceptance.
-            ev = hl.Evidence('linux', str(bundle))
-            ev.surface_verdict = {'accepted': False, 'failures': ['boringssl export leak']}
-            for variant, out in (
-                ('baseline', 'Integrity check passed (10 us)'),
-                ('tampered-config', 'integrity check failed: config_digest_mismatch (5 us)'),
-                ('replaced-engine', 'integrity check failed: module_mismatch (5 us)'),
-                ('reinstalled', 'Integrity check passed (10 us)'),
-            ):
-                ev.add(variant, 1, out)
-            verdict = ev.verdict()
-            self.assertFalse(verdict['accepted'])
-            self.assertIn('surface_verdict: failed', verdict['failures'])
+    def test_build_verification_retains_pending_distribution(self):
+        report = {**self.report, 'stage': 'build', 'distribution_verified': False,
+                  'distribution': {'status': 'pending'}}
+        result = hl.verify_artifact_report(json.dumps(report), stage='build', platform='linux', release=self.release)
+        self.assertIs(result['distribution_verified'], False)
+        with self.assertRaises(hl.LifecycleError):
+            hl.verify_artifact_report(json.dumps(self.report), stage='build', platform='linux', release=self.release)
+
+    def test_incomplete_options_do_not_start_verifier_or_launcher(self):
+        for opts in ([], ['--record-manifest', 'BAD'], ['--record-manifest', self.digest] * 2,
+                     ['--target-record', self.loader + '=' + self.digest] * 2,
+                     ['--target-record', 'bad'], ['--record-manifest', self.digest, '--target-record', 'other']):
+            with self.subTest(opts=opts), mock.patch.object(hl.subprocess, 'run') as run, \
+                    mock.patch.object(hl, 'desktop_launcher') as launch, self.assertRaises(SystemExit) as error:
+                hl.main([*self.common, *self.verify, *opts, *self.desktop])
+            self.assertEqual(error.exception.code, 2)
+            run.assert_not_called()
+            launch.assert_not_called()
+
+    def test_invalid_verifier_output_or_status_prevents_launch(self):
+        module = self.report['modules'][0]
+        invalid = [
+            (1, json.dumps(self.report)), (0, ''), (0, 'not JSON'), (0, '[]'),
+            (0, '{"verified":true}'), (0, json.dumps(self.report) + '\nnot JSON'),
+            (0, '{"verified":false,' + json.dumps(self.report)[1:]),
+        ]
+        for change in (
+                {'verified': False}, {'content_verified': 1}, {'stage': 'build'}, {'distribution_verified': False},
+                {'distribution': {'status': 'pending'}}, {'manifests': []},
+                {'manifests': self.report['manifests'] * 2},
+                {'manifests': [{'path': self.loader, 'manifest_sha256': 'e' * 64}]},
+                {'manifests': [{'path': 'elsewhere', 'manifest_sha256': self.digest}]},
+                {'modules': []}, {'modules': [module, module]}, {'modules': [{**module, 'platform': 'ios'}]},
+                {'modules': [{**module, 'arch': 'x86_64'}]},
+                {'modules': [{**module, 'measurement': 'sha256:' + 'f' * 64}]}):
+            invalid.append((0, json.dumps({**self.report, **change})))
+        for status, stdout in invalid:
+            proc = mock.Mock(returncode=status, stdout=stdout, stderr='')
+            with self.subTest(status=status, stdout=stdout), mock.patch.object(hl.subprocess, 'run', return_value=proc), \
+                    mock.patch.object(hl, 'desktop_launcher') as launcher:
+                self.assertEqual(hl.main([*self.common, *self.verify, '--record-manifest', self.digest,
+                                          *self.desktop]), 1)
+                launcher.assert_not_called()
+                self.assertFalse(self.output.exists())
+
+    def test_report_cannot_override_packaged_digest_or_requested_architectures(self):
+        for digest, arches in (('8' * 64, ['aarch64']), (self.digest, ['x86_64'])):
+            report = {**self.report, 'manifests': [{'path': self.loader, 'manifest_sha256': digest}]}
+            with self.subTest(digest=digest, arches=arches), self.assertRaises(hl.LifecycleError):
+                hl.verify_artifact_report(json.dumps(report), stage='final-host', platform='linux',
+                                          release=self.release, record_manifest=digest, target_arches=arches)
+
+    def test_direct_evidence_preflight_checks_android_identity_and_surface_before_launch(self):
+        module = {**self.report['modules'][0], 'platform': 'android'}
+        release = {**self.release, 'modules': [module]}
+        report = {**self.report, 'modules': [module], 'manifests': [
+            {'path': 'assets/flutter_assets/shorebird.yaml', 'manifest_sha256': self.digest},
+        ]}
+        verified = hl.verify_artifact_report(json.dumps(report), platform='android', stage='final-host',
+                                             release=release, record_manifest=self.digest, target_arches=['aarch64'])
+        defaults = dict(release=release, artifact_verification=verified, abi='arm64-v8a')
+        self.assertTrue(hl.run_lifecycle(hl.Evidence('android', 'test', **defaults), 1, gate_log)['accepted'])
+        for changes in (
+                {'abi': 'x86_64'}, {'artifact_verification': {'verified': True}},
+                {'release': {**release, 'security_development_exceptions': 'true'}},
+                {'surface_verdict': {'accepted': False, 'failures': ['export leak']}}):
+            ev = hl.Evidence('android', 'test', **{**defaults, **changes})
+            launch = mock.Mock()
+            with self.subTest(changes=changes), self.assertRaises(hl.LifecycleError):
+                hl.run_lifecycle(ev, 1, launch)
+            launch.assert_not_called()
+            for variant in hl.EXPECTED:
+                ev.add(variant, 1, gate_log(variant, 1))
+            self.assertFalse(ev.verdict()['accepted'])
+
+    def test_artifact_or_surface_failure_stops_before_mobile_install(self):
+        apk = self.bundle.parent / 'test.apk'
+        with zipfile.ZipFile(apk, 'w') as archive:
+            archive.writestr('assets/flutter_assets/shorebird.yaml', CONFIG)
+            archive.writestr('lib/arm64-v8a/libflutter.so', elf64())
+        android = ['android', '--apk', str(apk), '--package', 'org.example', '--keystore', 'test']
+
+        def fake_run(argv, **kwargs):
+            if '--output' in argv:
+                Path(argv[argv.index('--output') + 1]).write_text(json.dumps({
+                    'records': [{'role': 'runtime', 'basename': 'libflutter.so', 'export_counts': {'boringssl': 1}}],
+                }))
+            return mock.Mock(returncode=0, stdout='{"verified":true}', stderr='')
+
+        for opts in (['--enforce-surface'], ['--require-v3-provider-exports'], self.verify[:2]):
+            with self.subTest(opts=opts), mock.patch.object(hl.subprocess, 'run', side_effect=fake_run), \
+                    mock.patch.object(hl, 'android_launcher') as launcher:
+                self.assertEqual(hl.main([*self.common, *opts, *android]), 1)
+                launcher.assert_not_called()
+                self.assertFalse(self.output.exists())
 
 
 if __name__ == '__main__':

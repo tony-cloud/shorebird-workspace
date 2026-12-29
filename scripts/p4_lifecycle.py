@@ -541,6 +541,7 @@ class DeviceTraffic:
     operations: list[tuple[str, int]] = field(default_factory=list)
     attempts: list[str] = field(default_factory=list)
     held_authority_served: bool = False
+    unsigned_statement_served: bool = False
     race_entered: threading.Event = field(default_factory=threading.Event)
     race_resume: threading.Event = field(default_factory=threading.Event)
 
@@ -690,7 +691,14 @@ class Proxy(BaseHTTPRequestHandler):
                         body = wire.canonical_json({k: v for k, v in parsed.items() if k != 'selection'})
                     if traffic.mutation == 'downgrade':
                         body = b'{"patch_available":false}'
+                    if traffic.mutation == 'unsigned-statement':
+                        statement = parsed.get('statement')
+                        require(isinstance(statement, dict) and statement.get('signatures'),
+                                'Expected a signed patch statement')
+                        body = wire.canonical_json({**parsed, 'statement': {**statement, 'signatures': []}})
                 self.send_bytes(response.status, body)
+                if traffic.mutation == 'unsigned-statement' and parsed.get('version') == 3:
+                    traffic.unsigned_statement_served = True
                 return
             self.send_response(response.status)
             for name in ('Content-Type', 'Content-Length', 'Content-Range', 'Accept-Ranges',
@@ -727,8 +735,15 @@ def wrong_signer(response):
     }}
 
 
-def mutate_apk_configuration(original, output):
+def tamper_auto_update(data):
     # Keep the signed origin reachable so accidental control I/O is observable.
+    require(b'shorebird_build_manifest:' in data, 'APK has no signed fixture YAML')
+    changed, count = re.subn(rb'^auto_update: false$', b'auto_update: true', data, flags=re.M)
+    require(count == 1, 'Expected one signed auto-update setting to mutate')
+    return changed
+
+
+def mutate_apk_configuration(original, output):
     yaml = 'assets/flutter_assets/shorebird.yaml'
     affected = 0
     with zipfile.ZipFile(original) as source, zipfile.ZipFile(output, 'w') as target:
@@ -738,8 +753,8 @@ def mutate_apk_configuration(original, output):
                 continue
             data = source.read(member)
             if member.filename == yaml:
-                require(b'shorebird_build_manifest:' in data, 'APK has no signed fixture YAML')
-                data, affected = re.subn(rb'^auto_update: false$', b'auto_update: true', data, flags=re.M)
+                data = tamper_auto_update(data)
+                affected += 1
             target.writestr(member, data)
     require(affected == 1, 'Expected one signed auto-update setting to mutate')
 
@@ -928,10 +943,15 @@ class Android:
         return nonce, pid.decode('ascii')
 
     def report(self, process, phase, *, ui=False):
+        event, _ = self.observation(process, phase, ui=ui)
+        return event
+
+    def observation(self, process, phase, *, ui=False, since=None):
         nonce, pid = process
+        boundary = ('-T', since) if since is not None else ()
 
         def marker():
-            buf = self.command('read-app-observation', 'logcat', '-d', '--pid', pid,
+            buf = self.command('read-app-observation', 'logcat', '-d', '--pid', pid, *boundary,
                                capture=True, check=False)
             if self.run.args.build_diagnostics:
                 self.run.android_failures.update(android_findings(buf))
@@ -947,11 +967,12 @@ class Android:
                             elif event.get('result') in (-1, 2, 3):
                                 self.run.android_failures.add('update-failed')
                         require('failed' not in event, 'Flutter fixture public API failed')
-                        event['integrity'] = parse_integrity(buf.decode('utf-8', 'replace'))
-                        return event
+                        text = buf.decode('utf-8', 'replace')
+                        event['integrity'] = parse_integrity(text)
+                        return event, text
             return None
 
-        observed = wait_for(marker, self.run.args.observation_timeout, 'Flutter fixture observation timed out')
+        observed, text = wait_for(marker, self.run.args.observation_timeout, 'Flutter fixture observation timed out')
         provider = observed['provider']
         require(observed['content'] in ('base', 'paid-first', 'paid-second') and
                 type(observed['running']) is int and type(observed['next']) is int and
@@ -983,13 +1004,16 @@ class Android:
                 self.command('remove-rendered-app-snapshot', 'shell', 'rm', '-f', remote_file, check=False)
             public['rendered_content'] = public['content']
         self.run.event('app-observation', phase=phase, **public)
-        return public
+        return public, text
 
     def tampered(self, original):
         unsigned = self.run.work / 'tampered-unsigned.apk'
-        aligned = self.run.work / 'tampered-aligned.apk'
-        apk = self.run.work / 'tampered.apk'
         mutate_apk_configuration(original, unsigned)
+        return self.sign_replacement(unsigned, 'tampered')
+
+    def sign_replacement(self, unsigned, name):
+        aligned = self.run.work / f'{name}-aligned.apk'
+        apk = self.run.work / f'{name}.apk'
         self.run.command('align-tampered-apk', [self.tools / 'zipalign', '-P', '16', '-f', '4', unsigned, aligned])
         self.run.command('sign-tampered-apk', [
             self.tools / 'apksigner', 'sign', '--ks', self.run.keystore,
@@ -1241,6 +1265,8 @@ class Lifecycle:
         self.phase = 'input-validation'
 
     def event(self, name, **data):
+        if self.log is None:
+            return
         row = wire.canonical_json({'type': name, **data}) + b'\n'
         fd = os.open(self.log, os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW, 0o600)
         with os.fdopen(fd, 'ab') as f:
@@ -2249,6 +2275,15 @@ class Lifecycle:
         self.event('device-traffic-summary', phase=self.phase, attempts=self.proxy.current.attempts,
                    operations=self.proxy.current.operations, fault=self.proxy.current.mutation)
 
+    def android_repair_launch(self, action, expected_content, *, fault=None):
+        traffic = self.proxy.current = DeviceTraffic(fault)
+        stamp = self.android.command('record-log-boundary', 'shell', 'date', '+%s.%N', capture=True).strip()
+        require(re.fullmatch(rb'[0-9]+\.[0-9]{9}', stamp), 'Android log boundary unavailable')
+        process = self.android.start(action)
+        event, text = self.android.observation(process, self.phase, ui=True, since=stamp.decode('ascii'))
+        self.observe_launch(event, expected_content)
+        return event, text, traffic
+
     def synchronize(self, traffic, expected=None):
         grant, digest_value, query = self.check(traffic, expected)
         require(query['client_id_hash'] == self.installation, 'Device installation changed unexpectedly')
@@ -2643,6 +2678,18 @@ class Lifecycle:
             require(recovered['integrity']['outcome'] == 'passed' and bool(recovered['provider']['signing']),
                     'Restored package did not recover with app data and provider state intact')
         self.assert_storage_credentials()
+        if self.args.android_p6_repair:
+            import p6_android_repair
+            self.phase = 'p6-android-repair'
+            # P4's event grammar ends with the original recovery. Only the
+            # sanitized lifecycle sidecar records the extra observations.
+            previous_log, self.log = self.log, None
+            try:
+                self.repair_evidence = p6_android_repair.exercise(self, recovered, tamper_auto_update)
+            except p6_android_repair.LifecycleError as exc:
+                raise LifecycleError(str(exc)) from None
+            finally:
+                self.log = previous_log
         self.status = 'passed'
         self.receipt['live_gate'] = 'open'
         self.receipt['remaining_matrix'] = 'Requires independent SQLite and PostgreSQL receipts for both runtimes'
@@ -2738,6 +2785,9 @@ def parser():
     result.add_argument('--preflight-only', action='store_true',
                         help='validate the supplied production closure and fixture inputs without running the lifecycle')
     result.add_argument('--android-build-tools')
+    result.add_argument('--android-p6-repair', action='store_true',
+                        help='after a successful Android lifecycle, exercise in-place paid patch repair '
+                             'and write WORK_DIR/p6-android-repair.json after cleanup')
     runtime = result.add_mutually_exclusive_group()
     runtime.add_argument('--apple-disposable', action='store_true',
                          help='use a signed read-only macOS publisher and a guarded P4 Live app')
@@ -2771,6 +2821,9 @@ def main(argv=None):
     options = parser()
     args = options.parse_args(argv)
     os.umask(0o077)
+    if args.android_p6_repair and (args.runtime != 'native-aot' or args.prepare_trust or args.preflight_only
+                                   or args.android_image != 'system-images;android-34;google_apis;arm64-v8a'):
+        options.error('--android-p6-repair requires a full Android ARM64 API 34 native-aot run')
     if args.apple_empty_shell is not None and (not args.apple_disposable or not re.fullmatch(
             r'[1-9][0-9]*:[1-9][0-9]*:[1-9][0-9]*', args.apple_empty_shell)):
         options.error('--apple-empty-shell requires --apple-disposable and a UID:DEV:INO pin')
@@ -2813,6 +2866,8 @@ def main(argv=None):
         return 0
     if not all((args.work_dir, args.output, args.database, args.runtime)):
         options.error('--work-dir, --output, --database and --runtime are required')
+    if args.android_p6_repair and args.output.resolve() == args.work_dir.resolve() / 'p6-android-repair.json':
+        options.error('the P4 receipt and the P6 repair output must be separate')
     if min(args.boot_timeout, args.build_timeout, args.observation_timeout) < 1 or args.offline_window < 30:
         options.error('use positive timeouts and an offline interval of at least 30 seconds')
     if os.path.lexists(args.output) or not args.output.parent.is_dir():
@@ -2862,6 +2917,9 @@ def main(argv=None):
     try:
         with args.output.open('xb') as receipt:
             receipt.write(wire.canonical_json(run.receipt) + b'\n')
+        if args.android_p6_repair and run.status == 'passed' and run.receipt['cleanup'] == 'complete':
+            with (work / 'p6-android-repair.json').open('xb') as evidence:
+                evidence.write(wire.canonical_json({**run.repair_evidence, 'cleanup': 'complete'}) + b'\n')
     except OSError:
         print('p4-lifecycle: could not write the receipt', file=sys.stderr)
         return 2
