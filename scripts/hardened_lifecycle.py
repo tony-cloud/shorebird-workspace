@@ -20,6 +20,7 @@ measure elapsed time to first frame or application readiness.
 
 Subcommands:
   desktop  --platform macos|linux|windows --app <bundle>   (runs locally)
+           --arch arm64|x64 selects the slice of a universal macOS app
   android  --apk <apk> --package <id> --keystore <ks>      (adb, apksigner)
   ios      --app <Runner.app> --device <udid> --identity <codesign id>
            (xcrun devicectl; the identity re-signs mutated copies)
@@ -35,6 +36,7 @@ import argparse
 import base64
 import hashlib
 import json
+import mmap
 import os
 import plistlib
 import re
@@ -60,6 +62,7 @@ MANIFEST_PREFIX = 'shorebird_build_manifest:'
 SHA256 = re.compile(r'[0-9a-f]{64}')
 MOBILE_SOURCES = {'android': 'android-app-private', 'ios': 'ios-app-private'}
 ANDROID_ARCHES = {'arm64-v8a': 'aarch64', 'armeabi-v7a': 'arm', 'x86_64': 'x86_64', 'x86': 'x86'}
+MACOS_ARCHES = {'arm64': ('aarch64', '-arm64', 0x0100000C), 'x64': ('x86_64', '-x86_64', 0x01000007)}
 LOADER_PATHS = {
     'android': 'assets/flutter_assets/shorebird.yaml',
     'ios': 'Frameworks/App.framework/flutter_assets/shorebird.yaml',
@@ -124,8 +127,8 @@ def tamper_config(data: bytes) -> bytes:
     return tampered
 
 
-def _macho_cstring_offsets(data: bytes) -> list[tuple[int, int]]:
-    """(file offset, size) of __TEXT,__cstring in every 64-bit slice."""
+def _macho_slices(data: bytes | mmap.mmap) -> list[tuple[int, int]]:
+    """File offset and CPU type of each 64-bit Mach-O slice."""
     magic = struct.unpack_from('>I', data, 0)[0]
     if magic in (0xCAFEBABE, 0xCAFEBABF):  # fat
         count = struct.unpack_from('>I', data, 4)[0]
@@ -133,16 +136,24 @@ def _macho_cstring_offsets(data: bytes) -> list[tuple[int, int]]:
         slices = []
         for index in range(count):
             if wide:
-                _, _, offset, _, _, _ = struct.unpack_from('>iiQQII', data, 8 + index * 32)
+                cpu, _, offset, size, _, _ = struct.unpack_from('>iiQQII', data, 8 + index * 32)
             else:
-                _, _, offset, _, _ = struct.unpack_from('>iiIII', data, 8 + index * 20)
-            slices.append(offset)
+                cpu, _, offset, size, _ = struct.unpack_from('>iiIII', data, 8 + index * 20)
+            if size < 32 or offset + size > len(data):
+                raise LifecycleError('invalid Mach-O slice bounds')
+            slices.append((offset, cpu))
     else:
-        slices = [0]
+        slices = [(0, struct.unpack_from('<I', data, 4)[0])]
+    for base, cpu in slices:
+        if struct.unpack_from('<II', data, base) != (0xFEEDFACF, cpu):
+            raise LifecycleError('invalid 64-bit Mach-O slice or CPU type')
+    return slices
+
+
+def _macho_cstring_offsets(data: bytes) -> list[tuple[int, int]]:
+    """(file offset, size) of __TEXT,__cstring in every 64-bit slice."""
     found = []
-    for base in slices:
-        if struct.unpack_from('<I', data, base)[0] != 0xFEEDFACF:
-            raise LifecycleError('not a 64-bit Mach-O slice')
+    for base, _ in _macho_slices(data):
         ncmds = struct.unpack_from('<I', data, base + 16)[0]
         cursor = base + 32
         for _ in range(ncmds):
@@ -546,6 +557,28 @@ def _module_measurements(entries: object, platform: str) -> dict[str, str]:
     return measurements
 
 
+def _macos_abi(layout: Layout, release: dict, arch: str | None) -> str | None:
+    def cpus(path: Path) -> set[int]:
+        try:
+            with path.open('rb') as source, mmap.mmap(source.fileno(), 0, access=mmap.ACCESS_READ) as data:
+                return {cpu for _, cpu in _macho_slices(data)}
+        except (ValueError, struct.error, OverflowError) as error:
+            raise LifecycleError(f'invalid Mach-O image: {path.name}') from error
+
+    engine = cpus(layout.engine)
+    modules = release.get('modules') or []
+    if arch is None:
+        if len(engine) > 1 or len(modules) > 1:
+            raise LifecycleError('select --arch arm64 or --arch x64 for a universal macOS release')
+        return None
+    module, _, cpu = MACOS_ARCHES[arch]
+    if module not in _module_measurements(modules, 'macos'):
+        raise LifecycleError(f'macOS manifest does not bind the requested {arch} engine')
+    if cpu not in engine or layout.executable is None or cpu not in cpus(layout.executable):
+        raise LifecycleError(f'macOS executable and engine must both contain the requested {arch} slice')
+    return f'darwin-{arch}'
+
+
 def verify_artifact_report(stdout: str, *, stage: str, platform: str, release: dict,
                            record_manifest: str | None = None, target_records: dict[str, str] | None = None,
                            target_arches: list[str] | None = None) -> dict:
@@ -647,7 +680,9 @@ def _run_capture(argv: list[str], seconds: float, cwd: Path | None = None) -> tu
 def desktop_launcher(platform: str, app: Path, work: Path, seconds: float,
                      executable: str | None,
                      *,
-                     in_place_repair: bool = False) -> Callable[[str, int], str]:
+                     in_place_repair: bool = False, arch: str | None = None) -> Callable[[str, int], str]:
+    prefix = ['/usr/bin/arch', MACOS_ARCHES[arch][1]] if arch else []
+
     def resign(target: Path, layout: Layout) -> None:
         if platform == 'macos':
             for path in (layout.engine.parents[2], target):  # FlutterMacOS.framework, the app
@@ -679,7 +714,7 @@ def desktop_launcher(platform: str, app: Path, work: Path, seconds: float,
                     platform, app, work, variant if variant != 'reinstalled' else 'reinstalled', resign, executable)
             bundle_path = copies[variant]
         layout = desktop_layout(platform, bundle_path, executable)
-        output, pid = _run_capture([str(layout.executable)], seconds, cwd=layout.executable.parent)
+        output, pid = _run_capture([*prefix, str(layout.executable)], seconds, cwd=layout.executable.parent)
         if platform == 'macos':
             # The updater logs through os_log; the engine's refusal also reaches stderr.
             unified = subprocess.run(['/usr/bin/log', 'show', '--last', f'{int(seconds) + 30}s', '--style', 'compact',
@@ -822,6 +857,8 @@ def main(argv: list[str] | None = None) -> int:
     desktop.add_argument('--platform', required=True, choices=('macos', 'linux', 'windows'))
     desktop.add_argument('--app', required=True, type=Path, help='.app, Linux bundle or Windows Release dir')
     desktop.add_argument('--executable', help='executable name inside the bundle')
+    desktop.add_argument('--arch', choices=tuple(MACOS_ARCHES),
+                         help='macOS runtime architecture (required for a universal release)')
     android = sub.add_parser('android')
     android.add_argument('--apk', required=True)
     android.add_argument('--package', required=True)
@@ -841,6 +878,8 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     if args.runs < 1:
         parser.error('--runs must be at least 1')
+    if args.command == 'desktop' and args.arch and args.platform != 'macos':
+        parser.error('desktop --arch is only supported on macOS')
     if args.command in MOBILE_SOURCES and args.data_sentinel_file:
         parser.error('--data-sentinel-file is desktop only. Mobile repair requires an app-private marker.')
     if not args.verify_artifact_flutter and (
@@ -875,6 +914,8 @@ def main(argv: list[str] | None = None) -> int:
                 app_outcome_pattern=args.app_outcome_regex,
             )
             evidence.release = release_facts(layout.config.read_bytes())
+            if args.platform == 'macos':
+                evidence.abi = _macos_abi(layout, evidence.release, args.arch)
             verify_platform = args.platform
             surface_subject = args.app
         elif args.command == 'android':
@@ -965,7 +1006,7 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == 'desktop':
             launcher = desktop_launcher(
                 args.platform, args.app, work, args.seconds, args.executable,
-                in_place_repair=args.in_place_repair,
+                in_place_repair=args.in_place_repair, arch=args.arch,
             )
         elif args.command == 'android':
             launcher = android_launcher(args, work)

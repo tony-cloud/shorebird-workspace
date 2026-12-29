@@ -11,6 +11,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
+import plistlib
 import struct
 import sys
 import tempfile
@@ -69,11 +70,11 @@ def pe(rdata: bytes = b'D' * 64) -> bytes:
     return bytes(data)
 
 
-def macho64(cstring: bytes = b'C' * 64) -> bytes:
+def macho64(cstring: bytes = b'C' * 64, *, cpu: int = 0x0100000C) -> bytes:
     """Thin 64-bit Mach-O: one LC_SEGMENT_64 __TEXT with a __cstring section."""
     cmdsize = 72 + 80
     offset = 32 + cmdsize
-    header = struct.pack('<IiiIIIII', 0xFEEDFACF, 0x0100000C, 0, 6, 1, cmdsize, 0, 0)
+    header = struct.pack('<IiiIIIII', 0xFEEDFACF, cpu, 0, 6, 1, cmdsize, 0, 0)
     segment = struct.pack('<II16sQQQQiiII', 0x19, cmdsize, b'__TEXT', 0, 0, 0, 0, 5, 5, 1, 0)
     section = struct.pack('<16s16sQQIIIIIIII', b'__cstring', b'__TEXT', 0, len(cstring), offset, 0, 0, 0, 0, 0, 0, 0)
     return header + segment + section + cstring
@@ -85,7 +86,8 @@ def fat(*slices: bytes) -> bytes:
     entries = b''
     body = b''
     for item in slices:
-        entries += struct.pack('>iiIII', 0x0100000C, 0, offset + len(body), len(item), 12)
+        cpu = struct.unpack_from('<I', item, 4)[0]
+        entries += struct.pack('>iiIII', cpu, 0, offset + len(body), len(item), 12)
         body += item + bytes((-len(item)) % 0x1000)
     return header + entries + bytes(offset - 8 - len(entries)) + body
 
@@ -447,6 +449,90 @@ class LifecycleTest(unittest.TestCase):
             with self.assertRaisesRegex(hl.LifecycleError, 'app observation'):
                 hl.run_lifecycle(hl.Evidence(cmd[0], 'test'), 1, launch, read_sentinel=lambda: 'a' * 64)
             launch.assert_not_called()
+
+
+class MacArchitectureTest(unittest.TestCase):
+    def setUp(self):
+        scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        root = Path(scratch.name)
+        self.output = root / 'evidence.json'
+        bundle = root / 'Runner.app'
+        self.argv = ['--output', str(self.output), '--runs', '1', '--work', str(root / 'work'),
+                     'desktop', '--platform', 'macos', '--app', str(bundle)]
+        contents = bundle / 'Contents'
+        self.executable = contents / 'MacOS' / 'Runner'
+        frameworks = contents / 'Frameworks'
+        self.engine = frameworks / 'FlutterMacOS.framework' / 'Versions' / 'A' / 'FlutterMacOS'
+        self.config = frameworks / 'App.framework' / 'Resources' / 'flutter_assets' / 'shorebird.yaml'
+        for path in (self.executable, self.engine, self.config):
+            path.parent.mkdir(parents=True)
+        (contents / 'Info.plist').write_bytes(plistlib.dumps({'CFBundleExecutable': 'Runner'}))
+        self.arm = macho64()
+        self.x64 = macho64(cpu=0x01000007)
+        universal = fat(self.arm, self.x64)
+        self.executable.write_bytes(universal)
+        self.engine.write_bytes(universal)
+        self.write_manifest(['aarch64', 'x86_64'])
+        capture = mock.patch.object(hl, '_run_capture', side_effect=[
+            (gate_log(variant, 1), 123) for variant in hl.EXPECTED
+        ])
+        self.capture = capture.start()
+        self.addCleanup(capture.stop)
+        processes = mock.patch.object(hl.subprocess, 'run', return_value=mock.Mock(stdout=''))
+        self.processes = processes.start()
+        self.addCleanup(processes.stop)
+
+    def write_manifest(self, arches):
+        modules = [{'platform': 'macos', 'arch': arch, 'measurement': 'sha256:' + '7' * 64} for arch in arches]
+        payload = json.dumps({'contract_version': 2, 'modules': modules}).encode()
+        self.config.write_bytes(CONFIG.split(b'v2.')[0] + b'v2.' +
+                                base64.urlsafe_b64encode(payload).rstrip(b'=') + b'.sig.trust\n')
+
+    def test_explicit_arch_selects_every_launch_and_records_only_the_selected_abi(self):
+        for arch, flag in (('arm64', '-arm64'), ('x64', '-x86_64')):
+            with self.subTest(arch=arch):
+                self.capture.reset_mock()
+                self.capture.side_effect = [(gate_log(variant, 1), 123) for variant in hl.EXPECTED]
+                self.assertEqual(hl.main([*self.argv, '--arch', arch]), 0)
+                result = json.loads(self.output.read_text())
+                self.assertEqual(result['abi'], f'darwin-{arch}')
+                self.assertEqual([m['arch'] for m in result['release']['modules']], ['aarch64', 'x86_64'])
+                self.assertEqual(self.capture.call_count, 4)
+                for call, variant in zip(self.capture.call_args_list, hl.EXPECTED):
+                    self.assertEqual(call.args[0], [
+                        '/usr/bin/arch', flag,
+                        str(self.output.parent / 'work' / variant / 'Runner.app' / 'Contents' / 'MacOS' / 'Runner'),
+                    ])
+
+    def test_single_arch_default_still_launches_directly(self):
+        self.engine.write_bytes(self.arm)
+        self.executable.write_bytes(self.arm)
+        self.write_manifest(['aarch64'])
+        self.assertEqual(hl.main(self.argv), 0)
+        self.assertNotIn('abi', json.loads(self.output.read_text()))
+        self.assertEqual(self.capture.call_count, 4)
+        self.assertTrue(all(len(call.args[0]) == 1 for call in self.capture.call_args_list))
+
+    def test_missing_selection_and_mismatched_module_or_slice_prevent_launch(self):
+        self.assertEqual(hl.main(self.argv), 1)
+        self.write_manifest(['aarch64'])
+        self.assertEqual(hl.main([*self.argv, '--arch', 'x64']), 1)
+        self.write_manifest(['aarch64', 'x86_64'])
+        self.executable.write_bytes(self.arm)
+        self.assertEqual(hl.main([*self.argv, '--arch', 'x64']), 1)
+        self.engine.write_bytes(self.x64)
+        self.assertEqual(hl.main([*self.argv, '--arch', 'arm64']), 1)
+        self.capture.assert_not_called()
+        self.processes.assert_not_called()
+        self.assertFalse(self.output.exists())
+
+    def test_other_desktop_platforms_reject_macos_arch_flag(self):
+        with self.assertRaises(SystemExit) as error:
+            hl.main(['--output', str(self.output), 'desktop', '--platform', 'linux',
+                     '--app', 'unused', '--arch', 'arm64'])
+        self.assertEqual(error.exception.code, 2)
+        self.capture.assert_not_called()
 
 
 class ArtifactPreflightTest(unittest.TestCase):
