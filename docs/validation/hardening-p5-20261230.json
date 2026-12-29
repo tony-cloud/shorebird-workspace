@@ -1,0 +1,138 @@
+{
+  "schema": "open-shorebird.hardening-p5-validation",
+  "version": 1,
+  "date": "2026-12-30",
+  "record": "P5 host and unit evidence collated on 2026-12-30",
+  "status": "passed_host_and_unit_gate",
+  "evidence_class": "Fresh canonical and diversified Dart builds on macOS ARM64, host runtime and compiler checks, updater unit tests, Dart loopback HTTPS and offline SPKI policy.",
+  "inputs": {
+    "source_revisions": {
+      "workspace": "a00f5cc",
+      "dart-sdk": "87a054f6c8b3f65d40df665faaa8ea1c3fd0eae6",
+      "flutter": "0a656fec",
+      "shorebird": "16107d52",
+      "updater": "fd56a276"
+    },
+    "build_scope": "Both Dart builds included PRODUCT targets with the MacOSX14.0 SDK. Flutter and Shorebird CLI revisions identify workspace pins.",
+    "private_lineage_profiles": {
+      "primary_profile_id": "sha256:6c4ef1e9ef875db7e5fa7c10ab92f8b017d4fced228986345c0d9adfd3f3920d",
+      "foreign_alternate_profile_id": "sha256:2a7b0309f0254dfe1d6afdc7252bbaf1fb9bbe2ecf52703a513377fc44b3c4ad"
+    }
+  },
+  "unit_and_contract_suites": [
+    {
+      "name": "diversification_profile_derivation_and_rules",
+      "passed": 14,
+      "failed": 0
+    },
+    {
+      "name": "test_verify_p5_multi_seed",
+      "passed": 3,
+      "failed": 0
+    },
+    {
+      "name": "dart2bytecode_profile_tests",
+      "passed": 19,
+      "failed": 0
+    },
+    {
+      "name": "dart2bytecode_native_assets",
+      "passed": 5,
+      "failed": 0
+    },
+    {
+      "name": "updater_full_suite_including_spki_pins",
+      "passed": 579,
+      "failed": 0,
+      "ignored": 1,
+      "ignored_test": "linked_aot_host_e2e",
+      "spki_checks_included": 6
+    },
+    {
+      "name": "first_party_tls_and_spki_policy_python",
+      "passed": 4,
+      "failed": 0,
+      "source": "test_first_party_tls.py"
+    },
+    {
+      "name": "dart_io_https_and_transport_inventory",
+      "passed": 6,
+      "failed": 0,
+      "checks": [
+        "dart_https_valid_ca_and_host",
+        "dart_https_downgrade_redirect_blocked",
+        "dart_https_unchanged_envelope_authenticated",
+        "authenticated_tls_cannot_admit_tampered_artifact",
+        "dart_https_wrong_host_rejected",
+        "dart_https_untrusted_ca_rejected"
+      ],
+      "report": "hardening-p5-transport-20261230.json",
+      "scope": "Live Dart HTTPS on loopback"
+    },
+    {
+      "name": "offline_spki_policy",
+      "passed": 4,
+      "failed": 0,
+      "checks": [
+        "spki_pin_valid_current_and_backup",
+        "spki_pin_zero_downtime_rotation_overlap",
+        "spki_pin_broken_rotation_rejected",
+        "spki_pin_missing_active_cert_rejected"
+      ],
+      "report": "hardening-p5-transport-20261230.json"
+    }
+  ],
+  "multiseed_report": "hardening-p5-multiseed-20261230.json",
+  "runtime_harness": "scripts/verify_encrypted_aot_runtime.py",
+  "runtime_matrix": {
+    "canonical_ReleaseARM64": {
+      "report": "hardening-p5-control-host-20261230.json",
+      "body_encrypted": "passed",
+      "structural_encrypted": "passed",
+      "structural_product_encrypted": "passed",
+      "full_replacement_encrypted": "passed",
+      "full_replacement_product_encrypted": "passed",
+      "full_replacement_ffi_product_encrypted": "passed",
+      "direct_loader_rejection_count": 31,
+      "fresh_base_recovery": "passed",
+      "wrong_architecture_refused_before_key_lookup": true
+    },
+    "diversified_DiversifiedReleaseARM64": {
+      "report": "hardening-p5-diversified-host-20261230.json",
+      "body_encrypted": "passed",
+      "structural_encrypted": "passed",
+      "structural_product_encrypted": "passed",
+      "full_replacement_encrypted": "passed",
+      "full_replacement_product_encrypted": "passed",
+      "full_replacement_ffi_product_encrypted": {
+        "status": "passed",
+        "profile_mismatch_refused_before_key_callback": true,
+        "host_abi": "eeb9bad36cef28937f10ba14f3bba8663e0227cca982cab9bfc4f9f285828f71",
+        "released_native_sha256": "0a7ff94478178455a622d7b32cc583111e9b648ff801466e22013daf3c3dc9dc",
+        "base_sha256": "71693f779ea09ae339d4cf8c8ab7ff3c5dfd02a22f473f3b08787f5e4a5181e5",
+        "update_sha256": "97d09d289c82ab569c5c43d3e1ebb779e41a60309f11f59ea83a60d3dac96aa7"
+      },
+      "direct_loader_rejection_count": 32,
+      "fresh_base_recovery": "passed",
+      "wrong_architecture_refused_before_key_lookup": true,
+      "profile_id": "sha256:6c4ef1e9ef875db7e5fa7c10ab92f8b017d4fced228986345c0d9adfd3f3920d",
+      "foreign_and_canonical_refusal": {
+        "status": "passed",
+        "refused_inputs": [
+          "alternate profile",
+          "canonical"
+        ]
+      }
+    }
+  },
+  "benchmark": {
+    "host": "macos-arm64",
+    "status": "passed_noisy_host",
+    "report": "hardening-p5-benchmark-20261230.json"
+  },
+  "scope_limits": [
+    "The P6 universal macOS package reused existing engine binaries. The fresh Dart builds above ran separately.",
+    "Android repair ran on an API 34 emulator with the previously signed P4 toolchain. It did not exercise a newly built Rust runtime.",
+    "Physical devices, independent extraction and hook resistance, and production readiness remain unverified by this record."
+  ]
+}

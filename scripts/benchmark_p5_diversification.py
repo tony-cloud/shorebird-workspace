@@ -200,6 +200,10 @@ def _positive_number(value: object) -> bool:
     return type(value) in (float, int) and 0 < value <= sys.maxsize and math.isfinite(value)
 
 
+def _is_idle(load: float | None, cpu_count: int | None) -> bool:
+    return cpu_count is not None and load is not None and load <= cpu_count / 2
+
+
 def summarize_samples(sizes: dict[str, int], samples: list[dict], *, sha256: dict[str, str]) -> dict:
     if not isinstance(samples, list) or not samples:
         raise ValueError('samples must be a non-empty list')
@@ -246,6 +250,7 @@ def evaluate_report(
     load_avg_1m_after: float | None = None,
     cpu_count: int | None = None,
     host: str | None = None,
+    wait_for_idle_seconds: int = 0,
 ) -> dict:
     if canonical['workload_result'] != diversified['workload_result']:
         raise ValueError(
@@ -263,7 +268,18 @@ def evaluate_report(
     for load in loads:
         if load is not None and (type(load) not in (int, float) or not 0 <= load <= sys.maxsize):
             raise ValueError('invalid host load')
-    idle = cpu_count is not None and all(load is not None and load <= cpu_count / 2 for load in loads)
+    idle = all(_is_idle(load, cpu_count) for load in loads)
+    if type(wait_for_idle_seconds) is not int or not 0 <= wait_for_idle_seconds <= sys.maxsize:
+        raise ValueError('invalid idle wait duration')
+    environment = {
+        'cpu_count': cpu_count,
+        'load_avg_1m_before': load_avg_1m_before,
+        'load_avg_1m_after': load_avg_1m_after,
+    }
+    if wait_for_idle_seconds:
+        if not _is_idle(load_avg_1m_before, cpu_count):
+            raise ValueError('idle wait requires a measured idle baseline')
+        environment['wait_for_idle_seconds'] = wait_for_idle_seconds
     deltas = {
         f"{metric.rsplit('_', 1)[0]}_{p}_pct": pct_delta(canonical[metric][p], diversified[metric][p])
         for metric in METRICS for p in ('p50', 'p95')
@@ -284,11 +300,7 @@ def evaluate_report(
         'schema': 'open-shorebird.p5-benchmark',
         'version': 3,
         'host': f'{sys.platform}-{platform.machine()}' if host is None else host,
-        'environment': {
-            'cpu_count': cpu_count,
-            'load_avg_1m_before': load_avg_1m_before,
-            'load_avg_1m_after': load_avg_1m_after,
-        },
+        'environment': environment,
         'methodology': METHODOLOGY,
         'canonical': canonical,
         'diversified': diversified,
@@ -328,6 +340,7 @@ def validate_benchmark(report: dict, *, require_idle: bool = False) -> str:
         expected = evaluate_report(
             *variants, host=host, cpu_count=env['cpu_count'],
             load_avg_1m_before=env['load_avg_1m_before'], load_avg_1m_after=env['load_avg_1m_after'],
+            wait_for_idle_seconds=env.get('wait_for_idle_seconds', 0),
         )
     except (KeyError, TypeError, OverflowError) as exc:
         raise ValueError(f'missing or malformed benchmark input: {exc}') from exc
@@ -461,17 +474,41 @@ def load_average() -> float | None:
     return load if math.isfinite(load) and load >= 0 else None
 
 
+def baseline_load(cpu_count: int | None, wait_seconds: int) -> float | None:
+    if not wait_seconds:
+        return load_average()
+    deadline = time.monotonic() + wait_seconds
+    while True:
+        load = load_average()
+        if _is_idle(load, cpu_count):
+            return load
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError(
+                f'Timed out after {wait_seconds}s waiting for idle load '
+                f'(1m load={load}, logical CPUs={cpu_count}). No samples were measured.'
+            )
+        time.sleep(min(5.0, remaining))
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--canonical-build', type=Path, required=True)
     parser.add_argument('--diversified-build', type=Path, required=True)
     parser.add_argument('--bytecode-profile', type=Path, required=True)
     parser.add_argument('--iterations', type=int, default=25)
+    parser.add_argument(
+        '--wait-for-idle-seconds', type=int, default=0, metavar='N',
+        help='after warmups, wait up to N seconds for 1m load at or below half the logical CPU count '
+             '(default 0 skips waiting). On timeout, exit before measuring.',
+    )
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--work-dir', type=Path, help='optional parent dir for temporary build artifacts')
     args = parser.parse_args(argv)
     if args.iterations < 1:
         parser.error('--iterations must be >= 1')
+    if not 0 <= args.wait_for_idle_seconds <= sys.maxsize:
+        parser.error('--wait-for-idle-seconds must be a nonnegative duration in seconds')
     if sys.platform not in ('darwin', 'linux'):
         parser.error('the host harness requires macOS or Linux')
 
@@ -488,7 +525,12 @@ def main(argv: list[str] | None = None) -> int:
             run_one(d_info)
         variants = (c_info, d_info)
         samples = ([], [])
-        load_before = load_average()
+        cpu_count = os.cpu_count()
+        try:
+            load_before = baseline_load(cpu_count, args.wait_for_idle_seconds)
+        except TimeoutError as exc:
+            print(exc, file=sys.stderr)
+            return 1
         for i in range(args.iterations):
             order = (0, 1) if i % 2 == 0 else (1, 0)
             for index, variant in enumerate(order, start=2 * i):
@@ -500,7 +542,8 @@ def main(argv: list[str] | None = None) -> int:
         ]
 
     report = evaluate_report(
-        *summaries, load_avg_1m_before=load_before, load_avg_1m_after=load_after, cpu_count=os.cpu_count(),
+        *summaries, load_avg_1m_before=load_before, load_avg_1m_after=load_after, cpu_count=cpu_count,
+        wait_for_idle_seconds=args.wait_for_idle_seconds,
     )
     args.output.parent.mkdir(parents=True, exist_ok=True)
     rendered = json.dumps(report, indent=2, sort_keys=True, allow_nan=False) + '\n'

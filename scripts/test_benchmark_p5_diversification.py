@@ -137,6 +137,8 @@ class BenchmarkP5Test(unittest.TestCase):
             lambda r: r['environment'].pop('load_avg_1m_after'),
             lambda r: r['environment'].update(load_avg_1m_before=float('nan')),
             lambda r: r['environment'].update(cpu_count=True),
+            lambda r: r['environment'].update(wait_for_idle_seconds=True),
+            lambda r: r['environment'].update(wait_for_idle_seconds=5, load_avg_1m_before=5.0),
             lambda r: r['budget_assessment'].update(cpu_within_budget=1),
             lambda r: r['budget_assessment'].update(rss_within_budget=False),
             lambda r: r['budgets'].update(startup_cpu_max_pct=500.0),
@@ -199,10 +201,64 @@ class BenchmarkP5Test(unittest.TestCase):
             self.assertNotIn('private-profile', rendered)
             self.assertNotIn(tmp, rendered)
             report = json.loads(rendered)
+            self.assertNotIn('wait_for_idle_seconds', report['environment'])
             self.assertEqual(report['environment']['load_avg_1m_before'], 1.0)
             self.assertEqual(report['environment']['load_avg_1m_after'], 2.0)
             with self.assertRaisesRegex(ValueError, 'exceeded performance budgets'):
                 bench.validate_benchmark(report)
+
+    def test_waits_after_warmups_and_keeps_noisy_end_reading(self) -> None:
+        loads = iter([4.001, 4.0, 5.0])
+        run_counts = []
+
+        def read_load():
+            run_counts.append(run.call_count)
+            return next(loads)
+
+        with tempfile.TemporaryDirectory() as tmp, \
+                mock.patch.object(bench, 'build_variant', side_effect=[_inputs(False), _inputs(True)]), \
+                mock.patch.object(bench, 'run_one', return_value=_measurement()) as run, \
+                mock.patch.object(bench, 'load_average', side_effect=read_load), \
+                mock.patch.object(bench.os, 'cpu_count', return_value=8), \
+                mock.patch.object(bench, 'time') as clock, \
+                mock.patch.object(bench.sys, 'stdout', new_callable=io.StringIO):
+            clock.monotonic.side_effect = [10, 10]
+            output = Path(tmp) / 'benchmark.json'
+            result = bench.main([
+                '--canonical-build', 'A', '--diversified-build', 'B', '--bytecode-profile', 'P',
+                '--output', str(output), '--wait-for-idle-seconds', '30',
+            ])
+            self.assertEqual(result, 0)
+            self.assertEqual(run_counts, [6, 6, 56])
+            self.assertEqual(run.call_count, 56)
+            clock.sleep.assert_called_once_with(5.0)
+            report = json.loads(output.read_text(encoding='utf-8'))
+            self.assertEqual(report['environment']['wait_for_idle_seconds'], 30)
+            self.assertEqual(report['environment']['load_avg_1m_before'], 4.0)
+            self.assertEqual(report['environment']['load_avg_1m_after'], 5.0)
+            self.assertEqual(bench.validate_benchmark(report), 'passed_noisy_host')
+            with self.assertRaisesRegex(ValueError, 'requires an idle host'):
+                bench.validate_benchmark(report, require_idle=True)
+
+    def test_idle_timeout_stops_before_measurements(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp, \
+                mock.patch.object(bench, 'build_variant', side_effect=[_inputs(False), _inputs(True)]), \
+                mock.patch.object(bench, 'run_one') as run, \
+                mock.patch.object(bench, 'load_average', side_effect=[None, 5.0]), \
+                mock.patch.object(bench.os, 'cpu_count', return_value=8), \
+                mock.patch.object(bench, 'time') as clock, \
+                mock.patch.object(bench.sys, 'stderr', new_callable=io.StringIO) as stderr:
+            clock.monotonic.side_effect = [10, 10.5, 12]
+            output = Path(tmp) / 'benchmark.json'
+            result = bench.main([
+                '--canonical-build', 'A', '--diversified-build', 'B', '--bytecode-profile', 'P',
+                '--output', str(output), '--wait-for-idle-seconds', '2',
+            ])
+            self.assertEqual(result, 1)
+            self.assertIn('Timed out after 2s', stderr.getvalue())
+            clock.sleep.assert_called_once_with(1.5)
+            self.assertEqual(run.call_count, 6)
+            self.assertFalse(output.exists())
 
 
 if __name__ == '__main__':

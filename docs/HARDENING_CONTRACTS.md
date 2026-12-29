@@ -15,10 +15,11 @@ documents listed as v2 below; every other document stays v1. **Contract v3
 (2026-11-09) in the Dart VM and dart2bytecode, the updater, engine build,
 flutter_tools, CLI and scripts; §11 records it. Only `hardened-diversified`
 documents use v3; legacy and hardened outputs are unchanged byte for byte.
-**P6 (platform acceptance) is implemented** (2026-11-09) up to production
-keys and physical devices; §12 records it, with the remaining operator and
-device actions in §12.9.
-The server parts of P1–P5 are not implemented yet. Evidence that informed it is in [HARDENING_P0_EVIDENCE.md](HARDENING_P0_EVIDENCE.md).
+The November 9 P6 tooling is described in §12. The December 29 P4 server
+and client matrix passed for the four combinations in §10.9. The
+[acceptance matrix](ACCEPTANCE_MATRIX.md) separates those runs from the
+December 30 host, static and emulator checks. Production and device actions
+remain in §12.9. See the [original P0 evidence](HARDENING_P0_EVIDENCE.md).
 
 Machine-checkable parts:
 
@@ -452,12 +453,8 @@ Tests: updater `security::tests`, `security_inputs::tests`,
 
 Deferred:
 
-- **P4 (server and protocol).** Store `security_profile` and `toolchain_id`
-  in the release record, reject mismatched patch uploads on the server, and
-  make `shorebird patch` follow the release's recorded profile instead of the
-  installed toolchain's. Until then, `shorebird patch` enforces the toolchain
-  floor and the device enforces the release's compiled floor. Split signing
-  roles are also P4; hardened uses the managed key until then.
+- **P4 (server and protocol).** The original P1 flow used the managed key.
+  See §10.9 for protocol 3 release enforcement and split signing roles.
 - **P3.** Detect a replaced bundled shorebird.yaml or `patch_public_key` on a
   repacked or tampered install. P1 makes a tampered YAML fail closed when it
   is weaker or inconsistent, not when it is internally consistent.
@@ -1093,25 +1090,23 @@ validating the authenticated records and staged artifact closure.
 | Legacy updater given a YAML declaring contract 1 or 2 / 3 | accept / reject | `security::tests::legacy_accepts_known_contract_versions_only` |
 | Legacy build, release metadata, YAML | unchanged byte for byte | CLI `a legacy release omits the security record entirely`; P3 legacy tests unchanged; engine `Updater*` legacy filters |
 
-Evidence class: unit and integration tests (Rust, Dart, Python) and engine
-unit tests built in both profiles. There is no device, server or end-to-end
-lifecycle evidence.
+The original matrix covers Rust, Dart and Python tests plus engine unit
+tests built in both profiles. The later live runs have separate receipts.
 
-### 10.9 Deferred
+### 10.9 Server and protocol evidence
 
-- **P4b (server and protocol).** Not implemented here, because no server
-  branch is part of this change:
-  - a constrained online selection signer distinct from the artifact signer;
-  - separately approved, signed artifact statements that the updater
-    verifies;
-  - authenticated installation-key provisioning;
-  - server storage and enforcement of `security_record`: reject a patch
-    upload whose profile, toolchain, root or delegations differ, so that
-    `shorebird patch` follows the release's recorded profile (the
-    `TODO(hardening-p4b)` in `patch_command.dart`).
+In November the server stored the release record as opaque metadata.
+Protocol 3 separates online selection from signed artifact approval and
+authenticates installation-key provisioning. The server enforces the release
+record on patch publication. See the [P4 handoff](HARDENING_P4_EXTERNAL_PROGRESS.md)
+for the tested paths and limits.
 
-  The server stores `UpdateReleaseMetadata` as opaque JSON today, so the
-  record is kept but not enforced.
+The [December 29 live matrix](validation/hardening-p4-cross-platform-live-20261229.json)
+records `live_gate=open` at `8b717bc`. The validator rechecked the December 27
+macOS ARM64 sandbox interpreter runs alongside the Android ARM64 API 34
+emulator native AOT runs. Both passed 17 stages on each of SQLite and
+PostgreSQL. The matrix is unsigned. Provider callbacks were unobserved.
+
 - **P5.** The `hardened-diversified` profile: implemented as contract v3
   (§11).
 - **P6.** The hardened toolchain tooling and its CI leg are in §12.6.
@@ -1444,7 +1439,15 @@ Implementation decisions recorded here (not in the plan):
   a valid profile has exactly one canonical encoding, which `build.rs`
   compares byte for byte; its SHA-256 is pinned against the `sha2` crate.
 
-### 11.10 Deferred
+### 11.10 Host evidence and remaining work
+
+The [December 30 P5 gate](validation/hardening-p5-20261230.json) at `a00f5cc`
+passed six encrypted runtime modes per fresh macOS ARM64 build, including
+PRODUCT full-replacement FFI on both canonical and diversified hosts. The
+[compiler checks](validation/hardening-p5-multiseed-20261230.json) passed
+for 16 seeds. The [transport probe](validation/hardening-p5-transport-20261230.json)
+covered loopback Dart HTTPS and offline SPKI policy. Separately, the updater
+suite passed 579 tests with one ignored.
 
 - **P5b.** Native layout subprofile and its measurement (§11.8); extraction
   and TLS-hook tool assessment on control versus diversified builds (plan §9
@@ -1475,8 +1478,8 @@ Implementation decisions recorded here (not in the plan):
   ZIP/TAR/AAB/cache/preview/token-redaction + `open_aot_patch_tools`/`shorebird_code_push_client`
   canonical-base64/overflow/redirect/redaction hardening, and Python
   `release_trust.py`/`safe_extract_tar.py`/`artifact_catalog.py` hardening).
-- **P4b.** Server storage and enforcement of the release record, which
-  now includes `diversification_profile_id`.
+- **P4b.** The diversified release record binds `diversification_profile_id`.
+  The four runs in §10.9 do not establish a diversified app lifecycle.
 - **P6.** `hardened_toolchain.py --profile hardened-diversified` produces the
   engine args, `toolchain_security.json` v3 and the toolchain ID, and
   `artifact_producer.py stage` produces catalog v4 from rebuilt and attested
@@ -1494,8 +1497,8 @@ Implementation decisions recorded here (not in the plan):
 | Reproduce or recover | `scripts/diversification_profile.py derive PRIVATE/diversification-seed.json` re-creates the profile byte for byte; a lost seed and profile mean a new native release with a new profile, never a guessed map |
 | Check | `scripts/diversification_profile.py verify PROFILE --production --expect-id ID` |
 | Extraction-resistance check | `scripts/verify_p5_extraction_resistance.py --profile PROFILE [--production] [--canonical-bytecode DBC3 --diversified-bytecode DBP3] [--scan DIR] [--export-surface VERDICT]` |
-| Multi-seed verification | `scripts/verify_p5_multi_seed.py --seeds 16 [--dart DART --platform-dill DILL]` (verifies 16 distinct production-valid profiles, pairwise Hamming distance, same-seed byte identity, unique `DBP3` hashes, and cross-profile/canonical `--patch-base` refusal) |
-| Transport & SPKI check | `scripts/verify_p5_transport_security.py --dart DART --packages PKG` (exercises independent `dart:io` HTTPS + tampered-envelope checks plus live `first_party_tls.py` SPKI pin & zero-downtime rotation checks) |
+| Multi-seed verification | `scripts/verify_p5_multi_seed.py --seeds 16 [--dart DART --platform DILL]` (verifies 16 distinct production-valid profiles, pairwise Hamming distance, same-seed byte identity, unique `DBP3` hashes, and cross-profile/canonical `--patch-base` refusal) |
+| Transport & SPKI check | `scripts/verify_p5_transport_security.py --dart DART --packages PKG` (exercises independent `dart:io` HTTPS + tampered-envelope checks plus offline SPKI policy and rotation checks) |
 | Interleaved benchmark | `scripts/benchmark_p5_diversification.py` (interleaved A/B/B/A cold-start/CPU/RSS benchmark with host-idle check against 5% CPU/startup and 10% RSS budgets) |
 
 ### 11.12 Operator SPKI pinning (P5 transport hardening)
@@ -1562,12 +1565,14 @@ are unchanged: every P6 path runs only for `hardened` and
 | Engine unit tests, hardened build | the engine compiled with `shorebird_security_profile = "hardened"` and a release-root pin runs its integrity and profile controls | `shorebird_unittests` of a hardened `macos_release_arm64` (local) and the CI leg in §12.6 |
 | Windows host (ARM64 VM) | the Authenticode adapter on a real `WinVerifyTrust` | `windows_adapter_verifies_authenticode_on_the_open_file` and the integrity suite on the Parallels "CWindows 11" VM |
 | Real install, desktop | the gate on a built, installed app: tamper, replace, reinstall, startup cost | `scripts/hardened_lifecycle.py desktop` on macOS arm64 (§12.7) |
-| Device (Android, iOS) | the same on devices | operator action (§12.9); the runbook is `scripts/hardened_lifecycle.py android` / `ios` |
+| Android ARM64 emulator | signed APK repair and app-private data survival | §12.7 (API 34, SQLite) |
+| Physical device (Android, iOS) | the same on devices | operator action (§12.9); the runbook is `scripts/hardened_lifecycle.py android` / `ios` |
 
-All P6 evidence uses DEVELOPMENT-ONLY trust material: the committed release
-root, delegations and build-manifest key, and a throwaway patch key. That is
-enough to show the gate's behaviour. It says nothing about production key
-custody, which stays an operator action.
+The November host fixtures used DEVELOPMENT-ONLY trust material. The
+[December 30 universal macOS check](validation/hardening-p6-macos-universal-20261230.json)
+inspected existing ARM64 and x64 engine slices and found 292 exports in
+each. It did not launch an app. The Android emulator run in §12.7 used
+the previous signed P4 producer. Production key custody remains unverified.
 
 ### 12.2 Android engine measurement
 
@@ -1692,9 +1697,11 @@ lineage profile, it prints or writes:
 Cross-phase receipt aggregation is enforced by
 `scripts/verify_p6_acceptance_gate.py`, which validates P4 matrix, P5
 runtime/benchmark/transport/extraction/multi-seed receipts, P6 export-surface
-verdicts, and P6 lifecycle receipts (`--in-place-repair` + `--data-sentinel-file` ->
-`data_preserved`), separating host/emulator/VM/dev-key tiers from physical-device
-production certification and marking unexercised targets as `unadvertised`.
+verdicts and P6 lifecycle receipts. For in-place repair, use
+`--data-sentinel-file` on desktop and an app-private sentinel on mobile.
+The gate separates host, emulator, VM and development-key results from
+physical-device production certification and marks unexercised targets
+as `unadvertised`.
 
 The toolchain ID is computed the way `artifact_catalog.py` computes it (§3;
 contract 3 plus the profile ID for diversified builds), so the engine, the
@@ -1744,6 +1751,18 @@ four steps:
 
 It reads the gate's log lines, records the startup-cost samples and writes
 JSON evidence. It exits 0 only if every expectation holds.
+
+By default the mobile runners uninstall before the baseline and each
+variant change. Supply `--in-place-repair` before `android` or `ios` to
+skip all uninstalls, including the first. Android uses `adb install -r`.
+
+The [December 30 Android repair](validation/hardening-p6-android-repair-20261230.json)
+ran at `df3e731` with SQLite on an API 34 ARM64 emulator. The updater
+refused an unsigned artifact statement and retained the original paid
+selection. Both tampered variants rendered base with the expected refusal
+codes. Reinstalling the original signed APK restored `paid-first` offline.
+The app-private sentinel matched on all four launches. Provider callbacks
+were unobserved.
 
 Result on macOS arm64 (2026-11-09, local hardened `macos_release_arm64`
 engine with the DEVELOPMENT-ONLY root, a `flutter create` app, release

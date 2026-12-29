@@ -22,6 +22,32 @@ IOS-5 is physical iOS ARM64 runtime evidence at exactly these component pins. MA
 remains macOS ARM64 evidence for its recorded UNICODE-CI component pins, and IOS-4
 remains evidence for its older component pins.
 
+## P5 and P6 on 2026-12-30
+
+The [P5 host and unit gate](validation/hardening-p5-20261230.json) passed
+at workspace `a00f5cc`. Fresh macOS ARM64 [control](validation/hardening-p5-control-host-20261230.json)
+and [diversified](validation/hardening-p5-diversified-host-20261230.json)
+builds each passed six encrypted runtime modes, including PRODUCT
+full-replacement FFI. The [16-seed compiler checks](validation/hardening-p5-multiseed-20261230.json)
+and [transport checks](validation/hardening-p5-transport-20261230.json)
+passed. Dart exercised HTTPS on loopback and the SPKI policy checks ran
+offline. The updater suite passed 579 tests with one ignored.
+
+Across 100 pairs in the [macOS ARM64 benchmark](validation/hardening-p5-benchmark-20261230.json),
+the diversified build increased p95 in-process cold start by 4.72%, workload
+CPU time by 2.89% and peak RSS by 0.004% relative to the control. The host
+was under load, so the [P6 gate](validation/hardening-p6-acceptance-20261230.json)
+recorded `passed_noisy_host`. Idle-host performance remains unverified and
+no target qualified for production.
+
+| P6 target | Evidence and scope |
+| --- | --- |
+| [Universal macOS engine](validation/hardening-p6-macos-universal-20261230.json) | Static inspection of existing binaries passed with 292 exports per slice on ARM64 and x64. Neither slice ran in this check. |
+| [Android ARM64, API 34 emulator, SQLite](validation/hardening-p6-android-repair-20261230.json) | Workspace `df3e731` used the earlier signed P4 producer. The app rejected an unsigned artifact statement and retained the paid grant. Config and engine changes each forced bundled base. Reinstalling the original signed APK in place restored `paid-first` offline. The app-private data sentinel matched across all four launches. |
+
+Provider callbacks were unobserved on Android. These checks add no physical
+device, production custody or independent extraction and hook-resistance evidence.
+
 ## Cross-platform P4 on 2026-12-29
 
 The [four-pair matrix](validation/hardening-p4-cross-platform-live-20261229.json)
