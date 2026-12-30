@@ -1,7 +1,7 @@
 # Repository Inventory
 
 The current CLI fork includes Shorebird CLI 1.6.162 from
-[upstream main](https://github.com/shorebirdtech/shorebird/commit/70eea6f9e608924cfb4e1f035786ce94b3b625bc).
+[upstream main](https://github.com/shorebirdtech/shorebird/commit/3689722f37a859b412233331b1cca8b108ad2385).
 CI checks that this commit is an ancestor of the pinned CLI fork. The CLI
 pins Flutter with macOS SDK selection for Android host tools. The
 [P4 handoff](HARDENING_P4_EXTERNAL_PROGRESS.md) records the earlier revisions
@@ -52,7 +52,7 @@ and watchdog rollback. Production signing and release are separate steps.
 | `dart-sdk` | `https://github.com/tony-cloud/dart-sdk.git` | `tonycloud/dev` | `e5239acff8f2e3ec3cc2cc90aa072ae44cff5b32` |
 | `depot_tools` | `https://chromium.googlesource.com/chromium/tools/depot_tools.git` | `main` | `e154c8eda5e63cbe85a765ae9d06e2b7af05139e` |
 | `flutter` | `https://github.com/tony-cloud/flutter.git` | `tonycloud/dev` | `9e2ac86bf9cfca097472b3dc1e01c874896dc16b` |
-| `shorebird` | `https://github.com/tony-cloud/shorebird.git` | `main` | `2c5b757d04ab00e6d63b2664931e5f167bb15f69` |
+| `shorebird` | `https://github.com/tony-cloud/shorebird.git` | `main` | `ab69ca90ebbefc8b67a7a9170e110596bf7bc410` |
 | `shorebird-server` | `https://github.com/tony-cloud/shorebird-server.git` | `main` | `e0c89a04aa1770c963d11cc1f4502ef5153842fc` |
 | `updater` | `https://github.com/tony-cloud/shorebird-updater.git` | `main` | `fd56a276086e729c2e882438af83e2e67c72ee85` |
 
