@@ -24,6 +24,10 @@ remains evidence for its older component pins.
 
 ## Flutter 3.50.4 P5 and P6 on 2026-12-30
 
+The [platform validation notes](validation/flutter-3.50.4-platforms-20261230.md)
+record Windows P4 runtime results, native CLI checks and the remaining
+macOS ARM64 CI gaps at the revisions tested.
+
 The [P5 host and unit checks](validation/hardening-p5-host-3504-20261230.json)
 used Flutter `9e2ac86`, engine `abce815`, Dart 3.14.4 `e5239ac`, CLI
 `2c5b757` and updater `fd56a27`. The macOS ARM64
@@ -47,6 +51,14 @@ workload CPU time by 2.18% and peak RSS by 0.08%. All three met their budgets
 (5% for startup and CPU, 10% for RSS). The [P6 report](validation/hardening-p6-acceptance-3504-20261230.json)
 at `a72c58f` recorded `passed_noisy_host`. With `--require-idle-benchmark`,
 the same check exited 1 solely because the host was busy.
+
+On the [100-pair idle rerun](validation/hardening-p5-benchmark-idle-3504-20261230.json),
+the diversified build increased p95 in-process cold start by 0.39%, workload
+CPU time by 3.47% and peak RSS by 0.08%. The [strict P6 check](validation/hardening-p6-acceptance-idle-3504-20261230.json)
+at `7a61653` recorded `passed_idle` with `--require-idle-benchmark`.
+Both variants matched their PRODUCT binary hashes and earlier harness hashes.
+The rerun regenerated the snapshots and SBR files. The host reports retain
+CLI `2c5b757`. CLI `ab69ca9` changed only the end-to-end scripts and workflow.
 
 [Static inspection](validation/hardening-p6-macos-arm64-3504-20261230.json)
 verified the legacy macOS ARM64 framework signature and counted 314 exports.
