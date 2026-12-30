@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import contextlib
+import copy
 import io
 import json
 from pathlib import Path
@@ -526,9 +527,49 @@ class AcceptanceGateTest(unittest.TestCase):
         for visits in (1, False, None):
             self.assertFalse(gate.evaluate_acceptance(p5_transport={**report, 'http_downgrade_visits': visits})['valid'])
 
+    def test_p5_lineage_scope_and_validation(self):
+        receipt = _read('p5-20261221')
+        inputs = receipt['inputs']
+        profiles = inputs.pop('private_lineage_profiles')
+        for key, note in (
+            ('private_lineage_profiles', 'Historical host and unit tests only.'),
+            ('development_lineage_profiles',
+             'Development profiles, host-only tests. No production key custody verified.'),
+        ):
+            candidate = dict(receipt, inputs={**inputs, key: profiles})
+            with self.subTest(key=key):
+                report = gate.evaluate_acceptance(p5_receipt=candidate)
+                self.assertTrue(report['valid'], report['errors'])
+                self.assertEqual(report['p5_gate_status'], 'passed_host_and_unit_gate')
+                host = report['targets']['macos-arm64:hardened-diversified']
+                self.assertEqual(host['tier'], 'host-or-unit-only')
+                self.assertEqual(host['notes'], [note])
+                self.assertEqual(report['production_ready_targets'], [])
+
+            for path, value in (
+                (f'inputs.{key}', ...), (f'inputs.{key}', None), (f'inputs.{key}', []),
+                (f'inputs.{key}.primary_profile_id', ...),
+                (f'inputs.{key}.foreign_alternate_profile_id', ...),
+                (f'inputs.{key}.primary_profile_id', 'invalid'),
+                (f'inputs.{key}.foreign_alternate_profile_id', 'invalid'),
+                (f'inputs.{key}.foreign_alternate_profile_id', profiles['primary_profile_id']),
+                ('runtime_matrix.diversified_DiversifiedReleaseARM64.profile_id',
+                 profiles['foreign_alternate_profile_id']),
+                ('unit_and_contract_suites.1.failed', 1),
+            ):
+                with self.subTest(key=key, path=path, value=value):
+                    bad = copy.deepcopy(candidate)
+                    _change(bad, path, value)
+                    self.assertFalse(gate.evaluate_acceptance(p5_receipt=bad)['valid'])
+
+        for alternate in (profiles, None):
+            with self.subTest(alternate=alternate):
+                duplicate = _read('p5-20261221')
+                duplicate['inputs']['development_lineage_profiles'] = alternate
+                self.assertFalse(gate.evaluate_acceptance(p5_receipt=duplicate)['valid'])
+
     def test_rejects_partial_or_failed_p5_evidence(self):
         for name, path, key, value in (
-            ('p5_receipt', 'p5-20261221', 'unit_and_contract_suites.1.failed', 1),
             ('p5_receipt', 'p5-20261221', 'runtime_matrix.diversified_DiversifiedReleaseARM64.profile_id', 'wrong'),
             ('p5_extraction', 'p5-extraction-20261223', 'secrets_leaked', False),
             ('p5_extraction', 'p5-extraction-20261223', 'secret_findings', ['seed']),

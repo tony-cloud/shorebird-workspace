@@ -1449,6 +1449,13 @@ for 16 seeds. The [transport probe](validation/hardening-p5-transport-20261230.j
 covered loopback Dart HTTPS and offline SPKI policy. Separately, the updater
 suite passed 579 tests with one ignored.
 
+P5 host receipts record the public `DEVELOPMENT-ONLY` profile and a disposable
+alternate under `inputs.development_lineage_profiles`. Historical receipts use
+`inputs.private_lineage_profiles`. The gate requires exactly one of these
+fields, two distinct profile IDs and a diversified runtime matching the primary
+ID. Both forms count as host and unit evidence only. Neither verifies
+production key custody.
+
 - **P5b.** Native layout subprofile and its measurement (§11.8); extraction
   and TLS-hook tool assessment on control versus diversified builds (plan §9
   "Extraction resistance"); physical-device performance against the ≤5% CPU /

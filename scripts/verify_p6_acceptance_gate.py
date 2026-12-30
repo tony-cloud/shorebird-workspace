@@ -116,7 +116,12 @@ def _p5(receipt):
     _schema(receipt, 'hardening-p5-validation')
     require(receipt['status'] == 'passed_host_and_unit_gate'
             and receipt['benchmark']['host'] == 'macos-arm64', 'unexpected P5 status or host')
-    profiles = receipt['inputs']['private_lineage_profiles']
+    inputs = receipt['inputs']
+    require(isinstance(inputs, dict), 'invalid P5 inputs')
+    lineage = inputs.keys() & {'private_lineage_profiles', 'development_lineage_profiles'}
+    require(len(lineage) == 1, 'expected exactly one P5 lineage profile set')
+    profiles = inputs[lineage.pop()]
+    require(isinstance(profiles, dict), 'invalid P5 lineage profiles')
     primary, foreign = profiles['primary_profile_id'], profiles['foreign_alternate_profile_id']
     require(_id(primary) and _id(foreign) and primary != foreign, 'invalid P5 lineage')
     suites = receipt['unit_and_contract_suites']
@@ -569,7 +574,10 @@ def evaluate_acceptance(
     if statuses['p5_gate_status'] == 'passed_host_and_unit_gate':
         host = targets['macos-arm64:hardened-diversified']
         host['tier'] = 'host-or-unit-only'
-        host['notes'].append('Historical host and unit tests only.')
+        if 'development_lineage_profiles' in p5_receipt['inputs']:
+            host['notes'].append('Development profiles, host-only tests. No production key custody verified.')
+        else:
+            host['notes'].append('Historical host and unit tests only.')
 
     def unique_specs(specs, label, length):
         indexed = {}
