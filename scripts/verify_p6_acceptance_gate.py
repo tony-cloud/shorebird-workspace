@@ -270,13 +270,14 @@ def _surface(target, receipt, *, release=None):
     _accepted(receipt)
     device, profile = target.split(':')
     platform, arch = device.split('-')
-    release_profile = release['security_profile'] if release is not None else 'hardened'
+    # The caller checks unlabelled diversified inputs after matching lifecycles.
+    default_profile = release['security_profile'] if release is not None else profile
     binaries = receipt['binaries']
     require(isinstance(binaries, list) and binaries and _integer(receipt['runtime_binary_count'], len(binaries)),
             'missing runtime binaries or inconsistent count')
     require(receipt.get('platform', platform) == platform and receipt.get('abi', TARGET_ABIS[device]) == TARGET_ABIS[device]
             and receipt.get('target', target) == target and receipt.get('arch', arch) == arch
-            and receipt.get('security_profile', release_profile) == profile,
+            and receipt.get('security_profile', default_profile) == profile,
             'surface target differs from requested target')
     historical = not any('exports_by_category' in binary for binary in binaries)
     arches = {binary['arch'] for binary in binaries}
@@ -309,7 +310,7 @@ def _surface(target, receipt, *, release=None):
         return 'historical_counts_only'
     verdict = surface_gate.evaluate_inventory({'errors': [], 'records': records}, require_v3_provider_exports=True)
     require(verdict['accepted'] is True, 'ABI export checks failed')
-    return 'passed'
+    return 'passed' if release is not None else 'profile_unverified'
 
 
 def _release(target, receipt):
@@ -482,7 +483,9 @@ def _lifecycle(target, receipt, require_repair, supplied_surface):
     _release(target, receipt)
     _launches(receipt, require_repair)
     embedded = receipt.get('surface_verdict')
+    engine_verdict = embedded
     release = receipt['release']
+    status = 'missing'
     if 'surface' in receipt:
         inventory = receipt['surface']
         require(inventory['errors'] == [] and _integer(inventory['record_count'], len(inventory['records'])),
@@ -496,12 +499,13 @@ def _lifecycle(target, receipt, require_repair, supplied_surface):
             require(measured == embedded, 'packaged engine and surface evidence differ')
         elif supplied_surface is not None:
             require(measured == supplied_surface, 'conflicting surface verdicts')
-    status = 'missing'
+            engine_verdict = measured
+            status = 'passed'
     if 'surface_verdict' in receipt:
         status = _surface(target, embedded, release=release)
         require(supplied_surface is None or supplied_surface == embedded, 'conflicting surface verdicts')
     if 'engine_sha256' in receipt:
-        require(embedded and {b['sha256'] for b in embedded['binaries']} == {receipt['engine_sha256']},
+        require(engine_verdict and {b['sha256'] for b in engine_verdict['binaries']} == {receipt['engine_sha256']},
                 'engine digest differs from surface verdict')
     if ((receipt['platform'] in lifecycle.MOBILE_SOURCES and receipt.get('data_preserved') is True)
             or 'installed_grant' in receipt or 'unsigned_statement_probe' in receipt
@@ -587,9 +591,12 @@ def evaluate_acceptance(
         return indexed
 
     supplied = unique_specs(surfaces, 'surface', 2)
+    pending_lineage = set()
     for key, surface in supplied.values():
         status = check(f'{key} export surface failed', surface, lambda r: _surface(key, r))
         targets[key].update(export_surface_status=status, export_surface_passed=status == 'passed')
+        if status != 'invalid' and key.endswith(':hardened-diversified') and 'security_profile' not in surface:
+            pending_lineage.add(key)
     for key, receipt, physical, production in unique_specs(lifecycles, 'lifecycle', 4).values():
         if physical is not False or production is not False:
             errors.append(f'{key}: unsigned evidence cannot establish physical-device or production-key status')
@@ -599,7 +606,9 @@ def evaluate_acceptance(
         embedded_status = check(f'{key} lifecycle', receipt, lambda r: _lifecycle(key, r, require_in_place_repair, surface))
         if embedded_status == 'invalid':
             continue
-        if surface is None:
+        if embedded_status in ('passed', 'historical_counts_only'):
+            pending_lineage.discard(key)
+        if surface is None or (entry['export_surface_status'] == 'profile_unverified' and embedded_status == 'passed'):
             entry.update(export_surface_status=embedded_status, export_surface_passed=embedded_status == 'passed')
         entry.update(lifecycle_passed=True, toolchain_id=receipt['release']['toolchain_id'],
                      in_place_repair_data_preserved=receipt.get('data_preserved'))
@@ -611,6 +620,10 @@ def evaluate_acceptance(
                 entry['notes'].append('Execution environment was not recorded.')
         if receipt.get('in_place_repair') and 'data_preserved' not in receipt:
             entry['notes'].append('In-place install recorded without app-data preservation evidence.')
+
+    for key in sorted(pending_lineage):
+        errors.append(f'{key} export surface failed: missing diversified profile or matching lifecycle evidence')
+        targets[key].update(export_surface_status='invalid', export_surface_passed=False)
 
     return {
         'schema': 'open-shorebird.p6-acceptance-report',

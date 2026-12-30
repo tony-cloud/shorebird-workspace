@@ -274,6 +274,66 @@ class AcceptanceGateTest(unittest.TestCase):
         different['binaries'][0]['sha256'] = '0' * 64
         self.assertFalse(gate.evaluate_acceptance(lifecycles=[row], surfaces=[(ANDROID, different)])['valid'])
 
+    def test_standalone_surface_cannot_prove_its_profile(self):
+        surface = _repair()['surface_verdict']
+        for verdict in (surface, dict(surface, security_profile='hardened')):
+            report = gate.evaluate_acceptance(surfaces=[(ANDROID, verdict)])
+            self.assertTrue(report['valid'], report['errors'])
+            self.assertEqual(report['targets'][ANDROID]['export_surface_status'], 'profile_unverified')
+            self.assertFalse(report['targets'][ANDROID]['export_surface_passed'])
+        for profile in (None, 'legacy', 'hardened-diversified'):
+            with self.subTest(profile=profile):
+                report = gate.evaluate_acceptance(surfaces=[(ANDROID, dict(surface, security_profile=profile))])
+                self.assertFalse(report['valid'])
+                self.assertEqual(report['targets'][ANDROID]['export_surface_status'], 'invalid')
+
+    def test_profile_credit_requires_a_matching_successful_lifecycle(self):
+        target = 'macos-arm64:hardened'
+        receipt = _read('p6-macos-lifecycle-20261109')['result']
+        surface = _universal_surface()
+        surface.update(binaries=surface['binaries'][:1], runtime_binary_count=1)
+        for verdict in (surface, dict(surface, security_profile='hardened')):
+            for linked in (False, True):
+                evidence = dict(receipt, surface_verdict=verdict) if linked else receipt
+                report = gate.evaluate_acceptance(
+                    surfaces=[(target, verdict)], lifecycles=[(target, evidence, False, False)])
+                self.assertTrue(report['valid'], report['errors'])
+                self.assertTrue(report['targets'][target]['lifecycle_passed'])
+                self.assertEqual(report['targets'][target]['export_surface_passed'], linked)
+                self.assertEqual(report['targets'][target]['export_surface_status'],
+                                 'passed' if linked else 'profile_unverified')
+        unrelated = gate.evaluate_acceptance(
+            surfaces=[(target, surface)], lifecycles=[(ANDROID, _repair(), False, False)])
+        self.assertTrue(unrelated['valid'], unrelated['errors'])
+        self.assertFalse(unrelated['targets'][target]['export_surface_passed'])
+        for key, value in (('engine_sha256', '0' * 64), ('cleanup', 'failed')):
+            repair = _repair()
+            repair[key] = value
+            report = gate.evaluate_acceptance(
+                surfaces=[(ANDROID, repair['surface_verdict'])], lifecycles=[(ANDROID, repair, False, False)])
+            self.assertFalse(report['valid'])
+            self.assertFalse(report['targets'][ANDROID]['export_surface_passed'])
+            self.assertEqual(report['targets'][ANDROID]['export_surface_status'], 'profile_unverified')
+
+    def test_recomputed_repair_surface_requires_exact_pair_and_engine_digest(self):
+        receipt = _repair()
+        verdict = receipt.pop('surface_verdict')
+        row = (ANDROID, receipt, False, False)
+        paired = gate.evaluate_acceptance(lifecycles=[row], surfaces=[(ANDROID, verdict)],
+                                          require_in_place_repair=True)
+        self.assertTrue(paired['valid'], paired['errors'])
+        self.assertTrue(paired['targets'][ANDROID]['export_surface_passed'])
+        self.assertTrue(paired['targets'][ANDROID]['in_place_repair_data_preserved'])
+        for surfaces in ([], [(ANDROID, dict(verdict, security_profile='hardened'))]):
+            rejected = gate.evaluate_acceptance(lifecycles=[row], surfaces=surfaces)
+            self.assertFalse(rejected['valid'])
+            self.assertFalse(rejected['targets'][ANDROID]['export_surface_passed'])
+        receipt['engine_sha256'] = '0' * 64
+        mismatch = gate.evaluate_acceptance(lifecycles=[row], surfaces=[(ANDROID, verdict)])
+        self.assertFalse(mismatch['valid'])
+        self.assertFalse(mismatch['targets'][ANDROID]['export_surface_passed'])
+        self.assertIn('engine digest differs', mismatch['errors'][0])
+
     def test_embedded_surface_uses_validated_diversified_lineage(self):
         target = 'macos-arm64:hardened-diversified'
         receipt = _read('p6-macos-lifecycle-20261109')['result']
@@ -286,15 +346,55 @@ class AcceptanceGateTest(unittest.TestCase):
         self.assertTrue(result['valid'], result['errors'])
         self.assertEqual(result['targets'][target]['export_surface_status'], 'historical_counts_only')
         self.assertFalse(gate.evaluate_acceptance(surfaces=[(target, surface)])['valid'])
+        paired = gate.evaluate_acceptance(lifecycles=[row], surfaces=[(target, surface)])
+        self.assertTrue(paired['valid'], paired['errors'])
+        self.assertEqual(paired['targets'][target]['export_surface_status'], 'historical_counts_only')
+        self.assertFalse(paired['targets'][target]['export_surface_passed'])
         surface['security_profile'] = 'hardened'
         self.assertFalse(gate.evaluate_acceptance(lifecycles=[row])['valid'])
 
-    def test_universal_surface_credits_only_the_requested_slice(self):
+    def test_unlabelled_diversified_surface_requires_matching_lifecycle_evidence(self):
+        target = 'macos-arm64:hardened-diversified'
+        receipt = _read('p6-macos-lifecycle-20261109')['result']
+        receipt['release'].update(security_profile='hardened-diversified', manifest_contract_version=3,
+                                  diversification_profile_id='sha256:' + 'a' * 64)
+        surface = _universal_surface()
+        surface.update(binaries=surface['binaries'][:1], runtime_binary_count=1)
+        linked = dict(receipt, surface_verdict=surface)
+        row = (target, linked, False, False)
+        paired = gate.evaluate_acceptance(lifecycles=[row], surfaces=[(target, surface)])
+        self.assertTrue(paired['valid'], paired['errors'])
+        self.assertTrue(paired['targets'][target]['export_surface_passed'])
+        binary = surface['binaries'][0]
+        inventory = dict(errors=[], record_count=1, records=[dict(binary, role='runtime')])
+        measured = dict(receipt, surface=inventory, engine_sha256=binary['sha256'])
+        measured_row = (target, measured, False, False)
+        result = gate.evaluate_acceptance(lifecycles=[measured_row], surfaces=[(target, surface)])
+        self.assertTrue(result['valid'], result['errors'])
+        self.assertEqual(result['targets'][target]['export_surface_status'], 'passed')
+        self.assertTrue(result['targets'][target]['export_surface_passed'])
+        different = dict(surface, binaries=[dict(binary, sha256='0' * 64)])
+        mismatch = gate.evaluate_acceptance(lifecycles=[measured_row], surfaces=[(target, different)])
+        self.assertFalse(mismatch['valid'])
+        self.assertFalse(mismatch['targets'][target]['export_surface_passed'])
+        self.assertIn('conflicting surface verdicts', mismatch['errors'][0])
+        conflict = dict(linked, surface_verdict=dict(surface, security_profile='hardened-diversified'))
+        invalid = dict(linked, release=dict(receipt['release'], diversification_profile_id=None))
+        for key, evidence in ((target, receipt), (target, conflict), (target, invalid), (ANDROID, _repair())):
+            rejected = gate.evaluate_acceptance(
+                lifecycles=[(key, evidence, False, False)], surfaces=[(target, surface)])
+            self.assertFalse(rejected['valid'])
+            self.assertEqual(rejected['targets'][target]['export_surface_status'], 'invalid')
+            self.assertFalse(rejected['targets'][target]['export_surface_passed'])
+
+    def test_standalone_universal_surface_leaves_the_requested_profile_unverified(self):
         arm, intel = 'macos-arm64:hardened', 'macos-x64:hardened'
         for requested, other in ((arm, intel), (intel, arm)):
             report = gate.evaluate_acceptance(surfaces=[(requested, _universal_surface())])
             self.assertTrue(report['valid'], report['errors'])
-            self.assertTrue(report['targets'][requested]['export_surface_passed'])
+            self.assertEqual(report['targets'][requested]['export_surface_status'], 'profile_unverified')
+            self.assertFalse(report['targets'][requested]['export_surface_passed'])
+            self.assertEqual(report['targets'][other]['export_surface_status'], 'missing')
             self.assertFalse(report['targets'][other]['export_surface_passed'])
             self.assertIn(requested, report['unadvertised_targets'])
             self.assertEqual(report['production_ready_targets'], [])
@@ -303,6 +403,13 @@ class AcceptanceGateTest(unittest.TestCase):
         thin['runtime_binary_count'] = 1
         self.assertTrue(gate.evaluate_acceptance(surfaces=[(arm, thin)])['valid'])
         self.assertFalse(gate.evaluate_acceptance(surfaces=[(intel, thin)])['valid'])
+        diversified = 'macos-arm64:hardened-diversified'
+        self.assertFalse(gate.evaluate_acceptance(surfaces=[(diversified, thin)])['valid'])
+        thin['security_profile'] = 'hardened-diversified'
+        report = gate.evaluate_acceptance(surfaces=[(diversified, thin)])
+        self.assertTrue(report['valid'], report['errors'])
+        self.assertEqual(report['targets'][diversified]['export_surface_status'], 'profile_unverified')
+        self.assertFalse(report['targets'][diversified]['export_surface_passed'])
 
     def test_universal_surface_rejects_wrong_file_duplicate_or_failed_other_slice(self):
         arm = 'macos-arm64:hardened'
@@ -343,6 +450,15 @@ class AcceptanceGateTest(unittest.TestCase):
             self.assertTrue(report['valid'], report['errors'])
             self.assertTrue(report['targets'][target]['export_surface_passed'])
             self.assertFalse(report['targets'][f'macos-{other}:hardened']['export_surface_passed'])
+            del receipt['surface_verdict']
+            paired = gate.evaluate_acceptance(lifecycles=[row], surfaces=[(target, surface)])
+            self.assertTrue(paired['valid'], paired['errors'])
+            self.assertTrue(paired['targets'][target]['export_surface_passed'])
+            self.assertFalse(paired['targets'][f'macos-{other}:hardened']['export_surface_passed'])
+            conflict = dict(surface, security_profile='hardened')
+            rejected = gate.evaluate_acceptance(lifecycles=[row], surfaces=[(target, conflict)])
+            self.assertFalse(rejected['valid'])
+            self.assertFalse(rejected['targets'][target]['export_surface_passed'])
             modules.pop(1 if arch == 'arm64' else 0)
             self.assertFalse(gate.evaluate_acceptance(lifecycles=[row])['valid'])
 

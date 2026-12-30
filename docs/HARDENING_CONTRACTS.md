@@ -1703,6 +1703,16 @@ The gate separates host, emulator, VM and development-key results from
 physical-device production certification and marks unexercised targets
 as `unadvertised`.
 
+A standalone `--surface TARGET=PATH` verdict that passes the ABI checks
+gets `export_surface_status: profile_unverified` and
+`export_surface_passed: false`. A profile label alone cannot establish
+which engine produced the exports. The gate credits the requested target
+when a validated lifecycle for that target embeds the same verdict or
+reproduces it from its packaged engine inventory. Explicit profile
+mismatches fail validation. Standalone diversified verdicts require a
+matching profile label. Older counts-only verdicts remain
+`historical_counts_only`.
+
 The toolchain ID is computed the way `artifact_catalog.py` computes it (§3;
 contract 3 plus the profile ID for diversified builds), so the engine, the
 CLI and the catalog cannot disagree. Any DEVELOPMENT-ONLY input makes it a
