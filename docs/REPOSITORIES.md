@@ -19,6 +19,10 @@ e5239acff8f2e3ec3cc2cc90aa072ae44cff5b32
 fd56a276086e729c2e882438af83e2e67c72ee85
 ```
 
+Flutter commit `9e2ac86bf9cfca097472b3dc1e01c874896dc16b` changes only the
+Windows engine unit test resolver, so the engine ID still uses the Flutter
+source commit listed above.
+
 Producers use the [official Flutter 3.50.4 engine](https://github.com/flutter/flutter/blob/fd84ba6db81a704a5cc59ea539c3ecc244c930b3/bin/internal/engine.version)
 `9cd60c2018612c4602571f959abc20236181c996` for unchanged artifacts. This
 Flutter release includes Dart 3.14.4. The `3.50.4` tag stays on the upstream
@@ -47,8 +51,8 @@ and watchdog rollback. Production signing and release are separate steps.
 | --- | --- | --- | --- |
 | `dart-sdk` | `https://github.com/tony-cloud/dart-sdk.git` | `tonycloud/dev` | `e5239acff8f2e3ec3cc2cc90aa072ae44cff5b32` |
 | `depot_tools` | `https://chromium.googlesource.com/chromium/tools/depot_tools.git` | `main` | `e154c8eda5e63cbe85a765ae9d06e2b7af05139e` |
-| `flutter` | `https://github.com/tony-cloud/flutter.git` | `tonycloud/dev` | `03292d88d5461136af25f92f740e36010023e7cf` |
-| `shorebird` | `https://github.com/tony-cloud/shorebird.git` | `main` | `5b8d9ff38f7638bfda249cdea9acc224e518d4bb` |
+| `flutter` | `https://github.com/tony-cloud/flutter.git` | `tonycloud/dev` | `9e2ac86bf9cfca097472b3dc1e01c874896dc16b` |
+| `shorebird` | `https://github.com/tony-cloud/shorebird.git` | `main` | `2c5b757d04ab00e6d63b2664931e5f167bb15f69` |
 | `shorebird-server` | `https://github.com/tony-cloud/shorebird-server.git` | `main` | `e0c89a04aa1770c963d11cc1f4502ef5153842fc` |
 | `updater` | `https://github.com/tony-cloud/shorebird-updater.git` | `main` | `fd56a276086e729c2e882438af83e2e67c72ee85` |
 
