@@ -2086,18 +2086,36 @@ assert!(
     windows_sidecar['run'].to_s.strip == sidecar_command,
   'Source checks and both native Windows CLI jobs must test iOS linker sidecar line endings'
 )
+native_cli = cli_steps.find { |step| step['name'] == 'Verify native desktop CLI machine types' }
 windows_aot = cli_steps.find { |step| step['name'] == 'Test native Windows AOT patch tools' }
 mirror_build_index = cli_steps.index { |step| step['name'] == 'Build mirror patch artifact' }
 assert!(
   windows_aot && windows_aot['if'] == windows_condition && !windows_aot['continue-on-error'] &&
-    mirror_build_index && cli_compile_index < cli_steps.index(windows_aot) && cli_steps.index(windows_aot) < mirror_build_index,
-  'Both native Windows CLI jobs must test the compiled AOT patch tools before building the mirror artifact'
+    native_cli && mirror_build_index && cli_compile_index < cli_steps.index(native_cli) &&
+    cli_steps.index(native_cli) < cli_steps.index(windows_aot) && cli_steps.index(windows_aot) < mirror_build_index,
+  'Both native Windows CLI jobs must compile, verify and test the AOT patch tools in order before building the mirror artifact'
+)
+aot_compile = 'dart compile exe packages/open_aot_patch_tools/bin/open_aot_patch_tools.dart -o ../artifacts/cli/bin/open_aot_patch_tools${{ matrix.extension }}'
+native_check = native_cli.fetch('run').gsub(/[ \t]*\\\r?\n[ \t]*/, ' ').strip
+assert!(
+  !cli_steps.fetch(cli_compile_index)['if'] && !cli_steps.fetch(cli_compile_index)['continue-on-error'] &&
+    cli_package.gsub(/[ \t]*\\\r?\n[ \t]*/, ' ').lines.map(&:strip).include?(aot_compile) &&
+    native_cli['if'] == "${{ matrix.artifact_os == 'linux' || matrix.artifact_os == 'windows' }}" && !native_cli['continue-on-error'] &&
+    native_check.start_with?("python scripts/verify_native_desktop_arch.py --require-native-host --platform '${{ matrix.artifact_os }}' --arch '${{ matrix.artifact_arch }}' ") &&
+    native_check.include?(" --binary 'artifacts/cli/bin/open_aot_patch_tools${{ matrix.extension }}'"),
+  'CLI jobs must compile the AOT patch tool and verify its native machine type'
+)
+assert!(
+  windows_aot.dig('env', 'SHOREBIRD_TEST_AOT_TOOLS_EXECUTABLE') == '${{ github.workspace }}/artifacts/cli/bin/open_aot_patch_tools.exe',
+  'Windows AOT tests must use the verified executable by absolute workspace path'
 )
 windows_aot_commands = windows_aot.fetch('run').gsub(/[ \t]*\\\r?\n[ \t]*/, ' ').lines.map(&:strip)
 assert!(
-  windows_aot_commands.include?('set -euo pipefail') &&
-    windows_aot_commands.include?('(cd shorebird/packages/open_aot_patch_tools && dart test --reporter expanded)') &&
-    windows_aot_commands.include?("python scripts/test_windows_aot_roundtrip.py --arch '${{ matrix.artifact_arch }}' --tool artifacts/cli/bin/open_aot_patch_tools.exe"),
+  windows_aot_commands == [
+    'set -euo pipefail',
+    '(cd shorebird/packages/open_aot_patch_tools && dart test --reporter expanded)',
+    "python scripts/test_windows_aot_roundtrip.py --arch '${{ matrix.artifact_arch }}' --tool artifacts/cli/bin/open_aot_patch_tools.exe",
+  ],
   'Windows CLI jobs must run the patch tool tests and round-trip a native AOT patch with the matching executable'
 )
 assert!(

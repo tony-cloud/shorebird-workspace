@@ -676,6 +676,8 @@ jobs:
 
       - name: Test native Windows AOT patch tools
         if: ${{ matrix.artifact_os == 'windows' }}
+        env:
+          SHOREBIRD_TEST_AOT_TOOLS_EXECUTABLE: ${{ github.workspace }}/artifacts/cli/bin/open_aot_patch_tools.exe
         run: |
           set -euo pipefail
           (cd shorebird/packages/open_aot_patch_tools && dart test --reporter expanded)

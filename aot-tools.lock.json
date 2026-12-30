@@ -55,7 +55,7 @@
     },
     "packages/open_aot_patch_tools/test/patch_artifact_test.dart": {
       "base_sha256": "3ed1abb39799071ed209990dbce4d87c46a4fa576fde314cadf9996534b444c6",
-      "workspace_sha256": "ae598654989eabf02207f3b3c03f4da49e733f7518ed20701fdf6dea47236d18"
+      "workspace_sha256": "33f14c51188b6aa5c8d03a38ac569bf7b1e48e10936bc8d77fd717cce3a022ea"
     },
     "packages/open_aot_patch_tools/test/security_hardening_test.dart": {
       "base_sha256": null,

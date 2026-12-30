@@ -23,7 +23,17 @@ def edit_job(source, name, before, after):
 class Arm64WorkflowContractTest(unittest.TestCase):
     def test_native_contract_and_negative_controls(self):
         source = WORKFLOW.read_text()
+        native_check = source.index('      - name: Verify native desktop CLI machine types')
+        aot_test = source.index('      - name: Test native Windows AOT patch tools', native_check)
+        mirror_build = source.index('      - name: Build mirror patch artifact', aot_test)
+        test_before_check = (source[:native_check] + source[aot_test:mirror_build] +
+                             source[native_check:aot_test] + source[mirror_build:])
         controls = [
+            ('aot-compile', edit_job(source, 'cli-artifacts', '-o ../artifacts/cli/bin/open_aot_patch_tools${{ matrix.extension }}', '-o other.exe'), 'verify its native machine type'),
+            ('aot-machine', edit_job(source, 'cli-artifacts', "--binary 'artifacts/cli/bin/open_aot_patch_tools${{ matrix.extension }}'", "--binary 'other.exe'"), 'verify its native machine type'),
+            ('aot-order', test_before_check, 'compile, verify and test the AOT patch tools in order'),
+            ('aot-path', edit_job(source, 'cli-artifacts', 'SHOREBIRD_TEST_AOT_TOOLS_EXECUTABLE: ${{ github.workspace }}/', 'SHOREBIRD_TEST_AOT_TOOLS_EXECUTABLE: '), 'verified executable by absolute workspace path'),
+            ('aot-roundtrip', edit_job(source, 'cli-artifacts', 'python scripts/test_windows_aot_roundtrip.py', 'echo skipped'), 'round-trip a native AOT patch'),
             ('cli-runner', edit_job(source, 'cli-artifacts', 'os: ubuntu-24.04-arm', 'os: ubuntu-latest'), 'missing CLI target linux/arm64'),
             ('icon-tree-shaker', edit_job(source, 'cli-artifacts', 'test/general.shard/build_system/targets/icon_tree_shaker_test.dart', ''), 'must run test/general.shard/build_system/targets/icon_tree_shaker_test.dart'),
             ('recorded-uses', edit_job(source, 'custom-dart-sdk-linux-arm64', 'pkg/frontend_server/test/recorded_uses_test.dart', ''), 'must test frontend server recorded uses'),
