@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Network-free smoke test of a built Dart SDK's pub, JIT, and default AOT tools.
+"""Offline test of a built Dart SDK's pub, frontend server, JIT, and AOT tools.
 
 Example: python3 scripts/verify_dart_sdk_tooling.py --dart /sdk/bin/dart
 On Windows pass /sdk/bin/dart.exe; generated executables use the native suffix.
@@ -10,6 +10,7 @@ import argparse
 import contextlib
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
@@ -126,6 +127,26 @@ void main(List<String> args) {
 """
 
 
+def verify_kernel_revision(revision_path, kernel):
+    try:
+        revision = revision_path.read_bytes()
+        with kernel.open('rb') as stream:
+            header = stream.read(18)
+    except OSError as error:
+        raise RuntimeError(f'frontend-server: {error}') from None
+    if not re.fullmatch(rb'[0-9a-f]{40}(?:\r?\n)?', revision):
+        raise RuntimeError(f'frontend-server: invalid SDK revision in {revision_path}')
+    # Kernel components start with magic, a 32-bit format version and the SDK hash.
+    if len(header) != 18 or header[:4] != bytes.fromhex('90abcdef'):
+        raise RuntimeError(f'frontend-server: invalid kernel header in {kernel}')
+    actual = header[8:18]
+    if not re.fullmatch(rb'[0-9a-f]{10}', actual):
+        raise RuntimeError(f'frontend-server: invalid kernel SDK hash {actual!r}')
+    if actual != revision[:10]:
+        raise RuntimeError(f'frontend-server: kernel SDK hash {actual.decode()} '
+                           f'does not match SDK revision {revision[:10].decode()}')
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--dart', required=True, type=Path,
@@ -181,6 +202,21 @@ def main():
 
         stage('version', [dart, '--version'])
         stage('offline-pub-get', [dart, 'pub', 'get', '--offline'])
+        # Check the hash before dart run can obscure a stale frontend snapshot.
+        sdk = dart.parent.parent
+        runtime = dart.with_name('dartaotruntime' + dart.suffix)
+        snapshot = dart.parent / 'snapshots/frontend_server_aot.dart.snapshot'
+        kernel = work / 'frontend.dill'
+        stage('compile-frontend-server', [
+            runtime, snapshot, '--sdk-root', sdk,
+            '--platform', 'lib/_internal/vm_platform.dill',
+            '--target=vm', '--link-platform',
+            '--packages', '.dart_tool/package_config.json',
+            '--output-dill', kernel, 'bin/main.dart',
+        ])
+        verify_kernel_revision(sdk / 'revision', kernel)
+        stage('run-frontend-kernel', [dart, kernel, work / 'kernel-files'],
+              require_fixture=True)
         stage('run-script', [dart, 'run', source, work / 'script-files'],
               require_fixture=True)
         executable = work / ('tooling-fixture.exe' if os.name == 'nt' else 'tooling-fixture')

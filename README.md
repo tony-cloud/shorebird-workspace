@@ -41,6 +41,16 @@ By default the bootstrap scripts run `gclient sync`, which can download a large
 toolchain/dependency set. Set `SKIP_GCLIENT_SYNC=1` when the checkout is already
 synced or when you only want source-level tests.
 
+## First Flutter launch
+
+This source checkout targets Flutter 3.50.4 and patched Dart 3.14.4. Its
+`flutter/bin/internal/shorebird_dart_sdk.pins` records the revisions but
+has no archive URL or digest. On an empty cache, supply a matching host ZIP
+and a trusted SHA-256 before running Flutter. See the
+[local bootstrap example](docs/CI.md#bootstrapping-a-source-checkout) for
+the archive and signed development catalog paths. For a hardened release,
+use the [authenticated distribution](docs/HARDENING_CONTRACTS.md#83-dart-sdk-bootstrap-and-installed-bytes).
+
 ## GitHub CI
 
 The root workflow `.github/workflows/open-shorebird-ci.yml` is the upload-ready
@@ -66,14 +76,11 @@ keep `full_sdk_build=true` by default; set it to `false` only when you want a
 source/CLI/server-only run. The unsupported web recipe is manual-only and
 requires `run_unsupported_web_build=true`.
 
-After the complete native matrix succeeds on the default branch, CI publishes
-updater-compatible `dart-sdk-*.zip` assets to a new immutable GitHub Release
-tag (`dart-sdk-<engine>-r<run>-<attempt>`), never marked latest, and verifies
-each download against its tested digest. The job emits a
-`shorebird_dart_sdk.pins` artifact. Committed to
-`flutter/bin/internal/`, it pins those URLs and digests, and Flutter's SDK
-bootstrap verifies the archive against it before unpacking. See
-`docs/HARDENING_CONTRACTS.md` §8 for the origin precedence model.
+CI packages host SDK ZIPs with checksums and signs the development mirror's
+v1 catalog with a public test key. This workflow does not publish a Dart SDK
+release or production bootstrap pins. Hardened distributions require
+[separately attested outputs](docs/HARDENING_ARTIFACT_PRODUCER.md).
+
 Use `scripts/validate_release_manifest.py` to audit a downloaded manifest
 against the downloaded workflow artifacts before publishing or mirroring them.
 The wrapper `scripts/verify_downloaded_release_artifacts.sh` runs that manifest
@@ -121,14 +128,15 @@ to merge those subtrees, reject conflicting artifact bytes, validate
 and write missing checksum sidecars. If your open engine revision differs from
 the upstream Flutter engine revision used for unchanged artifacts, set the
 workflow `base_flutter_engine_revision` input when generating mirror metadata.
-Vended Flutter commands receive `FLUTTER_STORAGE_BASE_URL` from
-`SHOREBIRD_FLUTTER_STORAGE_BASE_URL`, falling back to
-`http://localhost:8080/download.flutter.io` for local self-hosted artifacts.
-The Flutter fork itself uses that same open mirror as its default engine and
-Android Maven artifact host when `FLUTTER_STORAGE_BASE_URL` is unset, including
-its engine artifact refreshes. Direct Dart SDK refreshes use the latest
-workspace GitHub Release asset by default; set
-`SHOREBIRD_DART_SDK_RELEASE_BASE_URL` to select another release or mirror.
+
+Flutter uses split mode by default. Official-compatible downloads use
+`FLUTTER_STORAGE_BASE_URL` (default `https://storage.googleapis.com`).
+Custom artifacts use a separate store and signed catalog. Setting
+`SHOREBIRD_FLUTTER_STORAGE_BASE_URL` or pointing `FLUTTER_STORAGE_BASE_URL`
+at `http://localhost:8080/download.flutter.io` selects the legacy all-in-one
+proxy and conflicts with explicit split mode. In split mode, the Dart SDK
+bootstrap requires its own archive pin before Dart can run. See
+[artifact hosts and bootstrap](docs/CI.md#open-artifact-hosts).
 
 The iOS candidate route uses encrypted Dart bytecode interpreted inside a
 precompiled runtime with `DART_DYNAMIC_MODULES=false`. Current host tests prove

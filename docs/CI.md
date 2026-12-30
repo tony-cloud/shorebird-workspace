@@ -213,7 +213,7 @@ service:
 ```sh
 export SHOREBIRD_HOSTED_URL=https://updates.example.com
 export SHOREBIRD_ARTIFACT_BASE_URL=https://artifacts.example.com/open
-export SHOREBIRD_FLUTTER_STORAGE_BASE_URL=https://artifacts.example.com/flutter
+export FLUTTER_STORAGE_BASE_URL=https://storage.googleapis.com
 export SHOREBIRD_FLUTTER_GIT_URL=https://github.com/example/open-flutter.git
 ```
 
@@ -237,23 +237,84 @@ artifact downloads to `http://localhost:8080/artifacts`. Use that local mirror
 root for development, or set `SHOREBIRD_ARTIFACT_BASE_URL` to the public mirror
 where the CI-produced `patch-*.zip` artifacts are hosted.
 
-If the mirror is a bucket-style host, `SHOREBIRD_STORAGE_BASE_URL` and
-`SHOREBIRD_STORAGE_BUCKET` can be used instead of
-`SHOREBIRD_ARTIFACT_BASE_URL`. `SHOREBIRD_FLUTTER_STORAGE_BASE_URL` controls the
-`FLUTTER_STORAGE_BASE_URL` passed to vended Flutter commands; when unset it
-defaults to `http://localhost:8080/download.flutter.io`.
-Direct Flutter Dart SDK refresh scripts download the matching archive from the
-workspace's latest GitHub Release when `FLUTTER_STORAGE_BASE_URL` is unset. Set
-`SHOREBIRD_DART_SDK_RELEASE_BASE_URL` to select a different release or mirror.
-`SHOREBIRD_FLUTTER_GIT_URL` controls where the CLI clones vended Flutter
-revisions during cache installation. When unset, the open CLI defaults to this
-workspace's open Flutter fork instead of `github.com/shorebirdtech/flutter.git`.
-The Flutter fork also defaults its own engine downloads, doctor network check,
-Android Gradle Maven host, Android host-app integration fixtures, docs artifact
-scripts, and Shorebird integration tests to
-`http://localhost:8080/download.flutter.io` when `FLUTTER_STORAGE_BASE_URL` is
-unset, so direct Flutter use does not fall back to Shorebird's closed artifact
-host.
+Direct Flutter and CLI-managed Flutter default to split mode.
+`FLUTTER_STORAGE_BASE_URL` serves official-compatible artifacts (default
+`https://storage.googleapis.com`). `SHOREBIRD_ARTIFACT_BASE_URL` selects the
+custom store. `SHOREBIRD_FLUTTER_GIT_URL` changes the CLI's Flutter fork
+(default `https://github.com/tony-cloud/flutter.git`). The compatibility
+settings `SHOREBIRD_DOWNLOAD_URL`, `SHOREBIRD_FLUTTER_STORAGE_BASE_URL` and
+`FLUTTER_STORAGE_BASE_URL=http://localhost:8080/download.flutter.io` select
+a legacy all-in-one proxy and conflict with explicit split mode.
+
+### Bootstrapping a source checkout
+
+For Flutter 3.50.4 and patched Dart 3.14.4, the checked-in v1 lock at
+`flutter/bin/internal/shorebird_dart_sdk.pins` contains only revision pins.
+On a cold start the shell bootstrap needs both an archive location and
+a digest. It checks these locations in order:
+
+1. `SHOREBIRD_DART_SDK_RELEASE_BASE_URL/<zip>` in a flat directory.
+2. An explicitly configured
+   `$SHOREBIRD_ARTIFACT_BASE_URL/shorebird/flutter_infra_release/flutter/<engine>/<zip>`.
+3. The immutable `base_url` in a published v1 lock matching
+   `flutter/bin/internal/engine.version` and the Dart revision in `flutter/DEPS`.
+
+A matching published lock supplies the host archive's SHA-256 and size.
+For a local development build, use an independently trusted checksum from
+the matching build. The explicit SHA-256 takes precedence over v1 lock
+digests. Mutable GitHub `releases/latest` URLs are rejected.
+
+Run this Bash example from the workspace root on macOS or Linux. Adjust
+the host, SDK directory, trusted checksum file and extracted mirror root.
+Use the host ZIP containing `dart-sdk/`, not the outer workflow archive.
+
+```bash
+(
+  set -eu
+  host=darwin-arm64
+  sdk_dir=/absolute/path/to/sdk-zips
+  mirror=/absolute/path/to/extracted-mirror
+  zip="dart-sdk-$host.zip"
+  checksum="/absolute/path/to/trusted-checksums/$zip.sha256"
+  engine=$(cat flutter/bin/internal/engine.version)
+  catalog="$mirror/shorebird/$engine/artifact-catalog.v1.json"
+  test -s "$catalog" && test -s "$catalog.sig" || exit 1
+  expected=$(awk 'NR == 1 {print $1}' "$checksum")
+  [[ "$expected" =~ ^[0-9a-f]{64}$ ]] || exit 1
+  if command -v sha256sum >/dev/null; then
+    actual=$(sha256sum "$sdk_dir/$zip")
+  else
+    actual=$(shasum -a 256 "$sdk_dir/$zip")
+  fi
+  [[ "${actual%% *}" == "$expected" ]] || { echo "SDK checksum mismatch" >&2; exit 1; }
+  export SHOREBIRD_ORIGIN_MODE=split
+  export SHOREBIRD_DART_SDK_SHA256="$expected"
+  base=$(python3 -c 'import pathlib, sys; print(pathlib.Path(sys.argv[1]).resolve().as_uri())' "$sdk_dir")
+  export SHOREBIRD_DART_SDK_RELEASE_BASE_URL="$base"
+  export SHOREBIRD_ARTIFACT_CATALOG="$catalog"
+  flutter/bin/dart --version
+  flutter/bin/flutter --version
+)
+```
+
+The bootstrap checks the ZIP again before extraction. Flutter verifies
+the development catalog and adjacent `.sig` when resolving custom routes.
+Without an explicit catalog, Flutter requests the pair under
+`<custom-store>/shorebird/<engine>/`. A local catalog does not serve the
+payloads. Point `SHOREBIRD_ARTIFACT_BASE_URL` at a running mirror for
+custom downloads. With an empty package cache, Flutter tools need Git
+access to `https://github.com/tony-cloud/shorebird.git` for the pinned
+`shorebird_build_trace` dependency. Pub and official-compatible downloads
+may also need network access. Version output alone does not verify those routes.
+
+The mirror's development signing key is public. For a hardened release,
+use the [authenticated installer and distribution pins](HARDENING_CONTRACTS.md#83-dart-sdk-bootstrap-and-installed-bytes).
+The v2 lock binds the SDK archive and member index to a toolchain and a
+release-authorized v4 catalog under
+`<custom-store>/shorebird/toolchains/<toolchain-hex>/`. An environment
+digest can only assert the pinned value in that installation.
+
+### Patch tools and runtime smokes
 
 The open CI currently does not publish `aot-tools.dill`. That file is a
 different Shorebird linker artifact used by the legacy native-AOT iOS linker
@@ -607,8 +668,9 @@ creating its input and release-manifest views, and removes each temporary
 engine extraction after collecting its mirror files. This avoids duplicating
 the expanded platform distribution on the assembly runner.
 
-All four packaged SDKs run `scripts/verify_dart_sdk_tooling.py` before packaging.
-It exercises offline package resolution, ordinary Dart execution, and default
-TFA native executable compilation/execution. The separate no-TFA body-patch
-regression remains required: passing one compiler mode does not establish the
-other mode's correctness.
+All six SDK builds run `scripts/verify_dart_sdk_tooling.py` before packaging.
+The script resolves packages offline and runs a Dart fixture. It uses the
+SDK's AOT frontend server to compile the fixture, checks the kernel magic and
+the first ten characters of the SDK revision in the header, then runs the
+kernel with the same SDK. It also builds and runs a native executable with
+default TFA. The separate no-TFA body-patch regression remains required.
