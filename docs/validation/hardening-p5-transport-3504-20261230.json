@@ -1,0 +1,48 @@
+{
+  "dart_https_checks": [
+    "dart_https_valid_ca_and_host",
+    "dart_https_downgrade_redirect_blocked",
+    "dart_https_unchanged_envelope_authenticated",
+    "authenticated_tls_cannot_admit_tampered_artifact",
+    "dart_https_wrong_host_rejected",
+    "dart_https_untrusted_ca_rejected"
+  ],
+  "http_downgrade_visits": 0,
+  "inventory": {
+    "apps": {
+      "testapps/p4_live": {
+        "coverage": "Not tested by this probe",
+        "plugin_owned_network_transports": null
+      }
+    },
+    "core_components": [
+      {
+        "component": "shorebird-updater (Rust)",
+        "coverage": "Not tested by this probe",
+        "public_deps_isolated": null,
+        "stack": "ureq + rustls"
+      },
+      {
+        "component": "dart-sdk / Flutter dart:io HttpClient",
+        "coverage": "See dart_https_checks for the supplied Dart executable on loopback",
+        "public_deps_isolated": null,
+        "stack": "dart:io HttpClient"
+      },
+      {
+        "component": "shorebird-server interpreter key resolver (Go)",
+        "coverage": "Not tested by this probe",
+        "public_deps_isolated": null,
+        "stack": "Go crypto/tls + crypto/x509"
+      }
+    ]
+  },
+  "schema": "open-shorebird.p5-transport-evidence",
+  "scope": "Dart loopback HTTPS with automatic redirects disabled, envelope authentication and offline SPKI pin policy only. Artifact admission, upstream publication, plugin transports and public dependency isolation were not tested.",
+  "spki_pin_checks": [
+    "spki_pin_valid_current_and_backup",
+    "spki_pin_zero_downtime_rotation_overlap",
+    "spki_pin_broken_rotation_rejected",
+    "spki_pin_missing_active_cert_rejected"
+  ],
+  "version": 2
+}

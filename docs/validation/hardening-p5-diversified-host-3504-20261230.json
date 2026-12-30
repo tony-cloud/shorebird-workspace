@@ -1,0 +1,111 @@
+{
+  "profile": "PRODUCT full replacement",
+  "host_abi": "68b572fda709dde72af1d446959ef3c4868aaaede42dd3afb138140fb426c01b",
+  "group_callbacks": "not_exercised",
+  "bytecode_profile_id": "sha256:832856d0bed27833434e3f26b65d03cedc313f9850c2577ca7565c4dc644f46d",
+  "released_native_sha256": "2863961f84f8e78c698ab4b7701d19a5b5323df6a482af6be99c19afe9138721",
+  "base_sha256": "7ed2a66a2505094e687c2e04fe35fa6f8cd7413668b2fea4e4cc7adf15c6aa31",
+  "update_sha256": "85d6a7ea06f4b1c15e8e76b4534bde60e67d73b496c8191edafbb1b5516ae63d",
+  "native_baselines": [
+    "source",
+    "from-dill"
+  ],
+  "direct_loader_rejection_cases": [
+    "missing-full",
+    "ffi-only",
+    "mirrors-flag",
+    "structural-flag",
+    "unknown-flag",
+    "plain-external",
+    "old-native-flags",
+    "old-native-name",
+    "missing-ffi-annotation",
+    "nonarray-metadata",
+    "fullFfiBadOption",
+    "fullFfiBadSignature",
+    "fullFfiBadIdentity",
+    "invalid-ffi-owner",
+    "ffi-cache-out-of-range",
+    "ffi-cache-wrong-kind",
+    "wide-ffi-cache-out-of-range",
+    "resolve-cache-out-of-range",
+    "resolve-missing-annotation-push",
+    "resolve-wrong-annotation",
+    "external-pool",
+    "external-opcode",
+    "external-wide-opcode",
+    "unknown-opcode",
+    "truncated-ffi",
+    "truncated-wide-ffi",
+    "truncated-resolve",
+    "truncated-wide-resolve",
+    "canonical-in-diversified",
+    "wrong-profile-digest",
+    "closure-missing-pragma",
+    "reserved-assets-carrier"
+  ],
+  "encrypted_additional_positive_cases": [
+    "cleared-ffi-flag"
+  ],
+  "status": "host_execution_passed",
+  "physical_ios": "not_exercised",
+  "cli_archive_differ": "not_exercised",
+  "server_signature_verification": "not_exercised_by_this_host_harness",
+  "source_revisions": {
+    "dart-sdk": "e5239acff8f2e3ec3cc2cc90aa072ae44cff5b32",
+    "flutter": "9e2ac86bf9cfca097472b3dc1e01c874896dc16b",
+    "shorebird": "2c5b757d04ab00e6d63b2664931e5f167bb15f69",
+    "updater": "fd56a276086e729c2e882438af83e2e67c72ee85",
+    "workspace": "fff45a770bbda1cfcb925be91ec4e55e2f089397"
+  },
+  "build_artifact_sha256": {
+    "args.gn": "c88b809935759b3062c46038eec60ea69b159c45c9a7d5c9a9a481570057f51c",
+    "dart": "7502d0c877da051f5bae5f3e0e472b86acdc119f741ecb99f371003ce52436a3",
+    "dartvm": "fb16d796cefa6ff7aa9b17e19cb1472f08811b6671743cd26cb0adc0e479f027",
+    "gen_snapshot": "5f51b1b511ee41009a64ba6c03f29259654db854c75f01ef56a392007837db57",
+    "gen_snapshot_product": "783e974bcc0fa63bd1a24b0308acecffb13f45e1dd89e21542b05eb494b01021",
+    "vm_platform.dill": "9a861a4ff4b0ad24bf25d6a11c4b319075ceae2dd1a0faa88afe86259aef44dc",
+    "vm_platform_product.dill": "7ca84e83a164d85ac0776240023622c50273b51a901f3a7d424f0a5cc7894c1e",
+    "libdart_engine_aot_shared.dylib": "df728d21147c5fc066c4b86dabb138f72f27771982befdf4f8ef59f0a16bf128",
+    "libdart_engine_aot_shared_product.dylib": "f573b8402ff8dcd8d6cb7534b249b0091141cf90099615e4344b9bd713ac2bb8",
+    "product_full_ffi_test": "90d1f68517b2aef3930055525d536f3119c131607123b9eac3070a0896bb6318"
+  },
+  "runtime_checks": {
+    "body": {
+      "harness": "verify_encrypted_aot_runtime.py",
+      "exit": 0,
+      "verified": true
+    },
+    "structural": {
+      "harness": "verify_encrypted_aot_runtime.py",
+      "exit": 0,
+      "verified": true
+    },
+    "structural-product": {
+      "harness": "verify_encrypted_aot_runtime.py",
+      "exit": 0,
+      "verified": true
+    },
+    "full": {
+      "harness": "verify_encrypted_aot_runtime.py",
+      "exit": 0,
+      "verified": true
+    },
+    "full-product": {
+      "harness": "verify_encrypted_aot_runtime.py",
+      "exit": 0,
+      "verified": true
+    },
+    "ffi": {
+      "harness": "verify_encrypted_aot_runtime.py",
+      "exit": 0,
+      "verified": true
+    },
+    "foreign": {
+      "harness": "test_aot_bytecode_patch.py",
+      "exit": 0,
+      "verified": true
+    }
+  },
+  "fresh_base_recoveries": 64
+}

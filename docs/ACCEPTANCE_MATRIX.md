@@ -22,6 +22,38 @@ IOS-5 is physical iOS ARM64 runtime evidence at exactly these component pins. MA
 remains macOS ARM64 evidence for its recorded UNICODE-CI component pins, and IOS-4
 remains evidence for its older component pins.
 
+## Flutter 3.50.4 P5 and P6 on 2026-12-30
+
+The [P5 host and unit checks](validation/hardening-p5-host-3504-20261230.json)
+used Flutter `9e2ac86`, engine `abce815`, Dart 3.14.4 `e5239ac`, CLI
+`2c5b757` and updater `fd56a27`. The macOS ARM64
+[control](validation/hardening-p5-control-host-3504-20261230.json) ran at
+workspace `31ad141` and the [diversified build](validation/hardening-p5-diversified-host-3504-20261230.json)
+at `fff45a7`. Only P6 changed between them. All 12 encrypted host cases
+passed with development profiles, six per build including PRODUCT
+full-replacement FFI. The control recorded 31 direct loader rejections and
+62 fresh base recoveries. The diversified build recorded 32 and 64 respectively.
+
+The [16-seed compiler checks](validation/hardening-p5-multiseed-3504-20261230.json)
+passed. The [format probe](validation/hardening-p5-extraction-3504-20261230.json)
+found 213 of 1,533 body bytes changed and 174 of 176 public opcodes remapped.
+The [transport checks](validation/hardening-p5-transport-3504-20261230.json)
+passed six loopback HTTPS and four offline SPKI checks. The updater suite
+passed 579 tests with one ignored.
+
+Across [100 pairs under load](validation/hardening-p5-benchmark-3504-20261230.json),
+diversification reduced p95 in-process cold start by 1.39% and increased p95
+workload CPU time by 2.18% and peak RSS by 0.08%. All three met their budgets
+(5% for startup and CPU, 10% for RSS). The [P6 report](validation/hardening-p6-acceptance-3504-20261230.json)
+at `a72c58f` recorded `passed_noisy_host`. With `--require-idle-benchmark`,
+the same check exited 1 solely because the host was busy.
+
+[Static inspection](validation/hardening-p6-macos-arm64-3504-20261230.json)
+verified the legacy macOS ARM64 framework signature and counted 314 exports.
+P6 classified diversified macOS ARM64 as `host-or-unit-only`. No hardened
+app lifecycle ran. These results add no P4 matrix, physical device, independent
+extraction or hook-resistance evidence. No target qualified for production.
+
 ## P5 and P6 on 2026-12-30
 
 The [P5 host and unit gate](validation/hardening-p5-20261230.json) passed

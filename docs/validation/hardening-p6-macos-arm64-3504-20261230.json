@@ -1,0 +1,104 @@
+{
+  "abi": "darwin-arm64",
+  "accepted": true,
+  "arch": "arm64",
+  "binaries": [
+    {
+      "arch": "arm64",
+      "basename": "FlutterMacOS",
+      "debug_info": false,
+      "export_count": 314,
+      "export_counts": {
+        "boringssl": 0,
+        "cxx_mangled": 12,
+        "dart_api": 0,
+        "flutter_embedder": 145,
+        "jni": 0,
+        "objc": 2,
+        "other": 117,
+        "rust_internal": 2,
+        "shorebird": 36,
+        "unwind": 0
+      },
+      "exports_by_category": {
+        "shorebird": [
+          "_shorebird_abort_boot_source",
+          "_shorebird_acquire_boot_source_memory",
+          "_shorebird_begin_boot_source",
+          "_shorebird_begin_installation_enrollment_v3",
+          "_shorebird_boot_selection_context_json",
+          "_shorebird_check_for_downloadable_update",
+          "_shorebird_compiled_security_profile",
+          "_shorebird_complete_installation_enrollment_v3",
+          "_shorebird_current_boot_patch_number",
+          "_shorebird_free_status_string",
+          "_shorebird_free_string",
+          "_shorebird_free_update_result",
+          "_shorebird_init",
+          "_shorebird_init_selection_v2",
+          "_shorebird_init_selection_v3",
+          "_shorebird_init_with_options",
+          "_shorebird_installation_id",
+          "_shorebird_integrity_status",
+          "_shorebird_next_boot_patch_number",
+          "_shorebird_next_boot_patch_path",
+          "_shorebird_prepare_boot_source",
+          "_shorebird_release_boot_source",
+          "_shorebird_release_boot_source_memory",
+          "_shorebird_report_launch_deferred",
+          "_shorebird_report_launch_failure",
+          "_shorebird_report_launch_start",
+          "_shorebird_report_launch_success",
+          "_shorebird_selection_status_json",
+          "_shorebird_set_device_id_override",
+          "_shorebird_set_installation_key_provider_v3",
+          "_shorebird_set_patch_decryption_key_provider",
+          "_shorebird_set_patch_decryption_key_provider_v2",
+          "_shorebird_should_auto_update",
+          "_shorebird_start_update_thread",
+          "_shorebird_update_with_result",
+          "_shorebird_validate_next_boot_patch"
+        ]
+      },
+      "failures": [],
+      "os": "macos",
+      "passed": true,
+      "sha256": "b751374d64a67f60cd3419f5b6a4a1b09c18f3660cdbb2834af900bdbd282402",
+      "size": 18275088
+    }
+  ],
+  "date": "2026-12-30",
+  "engine_revision": "abce8153932c84e0322803c3dfd16611150945b2",
+  "failures": [],
+  "platform": "macos",
+  "provenance": {
+    "archive_members": 26,
+    "changed_members": [
+      "FlutterMacOS.framework/Versions/A/FlutterMacOS"
+    ],
+    "gn_sha256": "e10b23edc316f4ec3552239fa69ea2a46921586c894835328f3c47a4acd79558",
+    "reproduced_strip_N_sha256": "b751374d64a67f60cd3419f5b6a4a1b09c18f3660cdbb2834af900bdbd282402",
+    "shipped_sha256": "b751374d64a67f60cd3419f5b6a4a1b09c18f3660cdbb2834af900bdbd282402",
+    "strict_signature_verify": true
+  },
+  "runtime_binary_count": 1,
+  "schema": "open-shorebird.export-surface-verdict",
+  "scope": "Static export inventory and signature verification of the Flutter 3.50.4 legacy macOS ARM64 framework only. This evidence does not cover hardened builds, x64, application launch, updates or production signing.",
+  "security_profile": "legacy",
+  "original_build_record": "flutter-3.50.4-macos-arm64-20261230.md",
+  "original_build_revisions": {
+    "dart-sdk": "e5239acff8f2e3ec3cc2cc90aa072ae44cff5b32",
+    "flutter": "03292d88d5461136af25f92f740e36010023e7cf",
+    "shorebird": "6cecb8c0a0309a9277e5b0776050346d7da6df7c",
+    "workspace": "b490af65b0e9304ec331f589a82a544a32994b8a"
+  },
+  "original_build_evidence": "The bundled and local engines shared UUID 4C4C44EE-5555-3144-A1F2-0B78C5092F84. The original build record omitted the framework digest, so the UUID match alone cannot establish byte identity. The digests above come from the later inspection.",
+  "inspection_workspace_revisions": {
+    "dart-sdk": "e5239acff8f2e3ec3cc2cc90aa072ae44cff5b32",
+    "flutter": "9e2ac86bf9cfca097472b3dc1e01c874896dc16b",
+    "shorebird": "2c5b757d04ab00e6d63b2664931e5f167bb15f69",
+    "updater": "fd56a276086e729c2e882438af83e2e67c72ee85",
+    "workspace": "31ad14190b8b85be2f9a6e34bb452ee72f8f7d0d"
+  },
+  "version": 1
+}

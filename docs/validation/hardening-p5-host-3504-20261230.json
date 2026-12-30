@@ -1,0 +1,168 @@
+{
+  "schema": "open-shorebird.hardening-p5-validation",
+  "version": 1,
+  "date": "2026-12-30",
+  "record": "Flutter 3.50.4 P5 host and unit evidence",
+  "status": "passed_host_and_unit_gate",
+  "inputs": {
+    "source_revisions": {
+      "dart-sdk": "e5239acff8f2e3ec3cc2cc90aa072ae44cff5b32",
+      "flutter": "9e2ac86bf9cfca097472b3dc1e01c874896dc16b",
+      "shorebird": "2c5b757d04ab00e6d63b2664931e5f167bb15f69",
+      "updater": "fd56a276086e729c2e882438af83e2e67c72ee85",
+      "workspace": "31ad14190b8b85be2f9a6e34bb452ee72f8f7d0d"
+    },
+    "flutter_version": "3.50.4",
+    "engine_revision": "abce8153932c84e0322803c3dfd16611150945b2",
+    "development_lineage_profiles": {
+      "primary_profile_id": "sha256:832856d0bed27833434e3f26b65d03cedc313f9850c2577ca7565c4dc644f46d",
+      "foreign_alternate_profile_id": "sha256:654341b1e28b3819dfa7f8a2e76dbc26ff73f827a95baf201c4c057c4ac2d580"
+    },
+    "runtime_workspace_revisions": {
+      "canonical": "31ad14190b8b85be2f9a6e34bb452ee72f8f7d0d",
+      "diversified": "fff45a770bbda1cfcb925be91ec4e55e2f089397"
+    },
+    "build_scope": "Both macOS ARM64 Dart 3.14.4 builds included PRODUCT targets. The two workspace revisions share the relevant sources and submodule pins. Flutter and Shorebird revisions identify workspace pins.",
+    "build_tools": {
+      "sdk": "MacOSX14.0",
+      "gn": "2578",
+      "ninja": "1.13.2",
+      "steps_per_build": 4372
+    }
+  },
+  "unit_and_contract_suites": [
+    {
+      "name": "diversification_profile_derivation_and_rules",
+      "passed": 14,
+      "failed": 0,
+      "source": "test_diversification_profile.py"
+    },
+    {
+      "name": "test_verify_p5_multi_seed",
+      "passed": 3,
+      "failed": 0,
+      "source": "test_verify_p5_multi_seed.py"
+    },
+    {
+      "name": "dart2bytecode_profile_tests",
+      "passed": 19,
+      "failed": 0
+    },
+    {
+      "name": "dart2bytecode_native_assets",
+      "passed": 5,
+      "failed": 0
+    },
+    {
+      "name": "updater_full_suite_including_spki_pins",
+      "passed": 579,
+      "failed": 0,
+      "ignored": 1,
+      "ignored_test": "linked_aot_host_e2e",
+      "spki_checks_included": 6,
+      "command": "rustup run 1.100.1 cargo test -p updater --locked --offline -- --test-threads=1"
+    },
+    {
+      "name": "first_party_tls_and_spki_policy_python",
+      "passed": 4,
+      "failed": 0,
+      "source": "test_first_party_tls.py"
+    },
+    {
+      "name": "test_verify_p5_transport_security",
+      "passed": 4,
+      "failed": 0,
+      "source": "test_verify_p5_transport_security.py"
+    },
+    {
+      "name": "test_verify_p5_extraction_resistance",
+      "passed": 3,
+      "failed": 0,
+      "source": "test_verify_p5_extraction_resistance.py"
+    },
+    {
+      "name": "dart_io_https_and_transport_inventory",
+      "passed": 6,
+      "failed": 0,
+      "checks": [
+        "dart_https_valid_ca_and_host",
+        "dart_https_downgrade_redirect_blocked",
+        "dart_https_unchanged_envelope_authenticated",
+        "authenticated_tls_cannot_admit_tampered_artifact",
+        "dart_https_wrong_host_rejected",
+        "dart_https_untrusted_ca_rejected"
+      ],
+      "report": "hardening-p5-transport-3504-20261230.json",
+      "scope": "Live Dart HTTPS on loopback"
+    },
+    {
+      "name": "offline_spki_policy",
+      "passed": 4,
+      "failed": 0,
+      "checks": [
+        "spki_pin_valid_current_and_backup",
+        "spki_pin_zero_downtime_rotation_overlap",
+        "spki_pin_broken_rotation_rejected",
+        "spki_pin_missing_active_cert_rejected"
+      ],
+      "report": "hardening-p5-transport-3504-20261230.json"
+    }
+  ],
+  "multiseed_report": "hardening-p5-multiseed-3504-20261230.json",
+  "extraction_report": "hardening-p5-extraction-3504-20261230.json",
+  "extraction_scope": "The format probe regenerated SAMPLE_DART_WORKLOAD with verify_p5_multi_seed.compile_bytecode. The deterministic test profile matches seed 1 of the multi-seed run. The production_profile flag classifies the profile under the format rules and does not establish private custody. This probe measures component differences and opcode remapping only.",
+  "runtime_harness": "scripts/verify_encrypted_aot_runtime.py",
+  "runtime_matrix": {
+    "canonical_ReleaseARM64": {
+      "report": "hardening-p5-control-host-3504-20261230.json",
+      "body_encrypted": "passed",
+      "structural_encrypted": "passed",
+      "structural_product_encrypted": "passed",
+      "full_replacement_encrypted": "passed",
+      "full_replacement_product_encrypted": "passed",
+      "full_replacement_ffi_product_encrypted": "passed",
+      "direct_loader_rejection_count": 31,
+      "fresh_base_recovery": "passed",
+      "fresh_base_recoveries": 62,
+      "wrong_architecture_refused_before_key_lookup": true
+    },
+    "diversified_DiversifiedReleaseARM64": {
+      "report": "hardening-p5-diversified-host-3504-20261230.json",
+      "body_encrypted": "passed",
+      "structural_encrypted": "passed",
+      "structural_product_encrypted": "passed",
+      "full_replacement_encrypted": "passed",
+      "full_replacement_product_encrypted": "passed",
+      "full_replacement_ffi_product_encrypted": {
+        "status": "passed",
+        "profile_mismatch_refused_before_key_callback": true,
+        "host_abi": "68b572fda709dde72af1d446959ef3c4868aaaede42dd3afb138140fb426c01b",
+        "released_native_sha256": "2863961f84f8e78c698ab4b7701d19a5b5323df6a482af6be99c19afe9138721",
+        "base_sha256": "7ed2a66a2505094e687c2e04fe35fa6f8cd7413668b2fea4e4cc7adf15c6aa31",
+        "update_sha256": "85d6a7ea06f4b1c15e8e76b4534bde60e67d73b496c8191edafbb1b5516ae63d"
+      },
+      "direct_loader_rejection_count": 32,
+      "fresh_base_recovery": "passed",
+      "fresh_base_recoveries": 64,
+      "wrong_architecture_refused_before_key_lookup": true,
+      "profile_id": "sha256:832856d0bed27833434e3f26b65d03cedc313f9850c2577ca7565c4dc644f46d",
+      "foreign_and_canonical_refusal": {
+        "status": "passed",
+        "refused_inputs": [
+          "alternate profile",
+          "canonical"
+        ]
+      }
+    }
+  },
+  "benchmark": {
+    "host": "macos-arm64",
+    "scope": "Timing and performance budgets are evaluated separately."
+  },
+  "scope_limits": [
+    "The runtime checks used development profiles. They do not establish production key custody. Group-bound callbacks and shared-data transitions were excluded.",
+    "The transport probe covers Dart loopback HTTPS and offline SPKI policy. It does not test plugin transports or establish public dependency isolation.",
+    "The macOS ARM64 Flutter framework export report covers a legacy binary only. It does not establish a hardened Flutter lifecycle.",
+    "Independent extraction and hook resistance, physical devices and production readiness remain unverified by this record."
+  ]
+}
