@@ -17,7 +17,7 @@ import artifact_catalog as ac
 from artifact_producer import OFFICIAL_COMPANIONS, build_selection, component_targets, configuration, measure_output, producer_record
 from artifact_producer import publish_ready, stage_distribution
 from artifact_routes import (ANALYZER_ROUTE, BOOTSTRAP_PACKAGES, BOOTSTRAP_SOURCES, CATALOG_V4, ENGINE_PREFIX,
-                             HOSTS, MAVEN_EXTENSIONS, MAVEN_MODULES, materialize_route, maven_route,
+                             HOSTS, IOS_RELEASE_ROUTE, MAVEN_EXTENSIONS, MAVEN_MODULES, materialize_route, maven_route,
                              sdk_route, toolchain_base)
 import hardened_toolchain as ht
 from package_android_maven import _POM_NS
@@ -244,14 +244,13 @@ def _fixture_build_args(route: str, target: str, description: dict, selection: d
              'dart_sdk_verification_hash': DART[:10],
              'is_debug': False, 'is_release': True, 'is_product': False, 'target_cpu': arch, 'dart_target_arch': arch,
              'target_os': {'darwin': 'mac', 'windows': 'win'}.get(os_name, os_name),
-             'flutter_runtime_mode': 'release', 'dart_runtime_mode': 'release',
-             'shorebird_use_interpreter': os_name == 'ios' or profile == 'hardened-diversified',
-             'shorebird_enable_aot_patching': True}
+             'flutter_runtime_mode': 'release', 'dart_runtime_mode': 'release'}
     if config == 'host-kernel' or route.endswith('/flutter_patched_sdk.zip'):
         flags.update(flutter_runtime_mode='debug', dart_runtime_mode='develop')
-    if os_name == 'ios':
-        flags.update(dart_mixed_mode=True, shorebird_mixed_mode=True, shorebird_mixed_dev_patch=False,
-                     shorebird_enable_aot_patching=False)
+    if route == IOS_RELEASE_ROUTE:
+        flags.update(dart_mixed_mode=True, shorebird_mixed_mode=True, shorebird_mixed_dev_patch=False)
+    else:
+        flags.update(shorebird_use_interpreter=profile == 'hardened-diversified', shorebird_enable_aot_patching=True)
     return ''.join(f'{name} = {ht._gn_value(value)}\n' for name, value in flags.items())
 
 

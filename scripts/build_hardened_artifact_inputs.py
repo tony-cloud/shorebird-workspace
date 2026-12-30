@@ -182,9 +182,10 @@ class Build:
                          ios: bool = False) -> Path:
         use_interpreter = ios or self.description['security_profile'] == 'hardened-diversified'
         flags = {'dart_dynamic_modules': False, 'dart_enable_aot_patching': True,
-                 'dart_enable_shorebird_interpreter': interpreter or use_interpreter,
-                 'shorebird_enable_aot_patching': not ios, 'shorebird_use_interpreter': use_interpreter,
-                 'flutter_prebuilt_dart_sdk': False, **self.description['gn']}
+                 'dart_enable_shorebird_interpreter': interpreter or use_interpreter}
+        if not ios:
+            flags.update(shorebird_enable_aot_patching=True, shorebird_use_interpreter=use_interpreter)
+        flags.update(flutter_prebuilt_dart_sdk=False, **self.description['gn'])
         if ios:
             flags.update(dart_mixed_mode=True, shorebird_mixed_mode=True, shorebird_mixed_dev_patch=False)
         run([sys.executable, 'flutter/tools/gn', '--target-dir=' + label, '--runtime-mode=' + mode,

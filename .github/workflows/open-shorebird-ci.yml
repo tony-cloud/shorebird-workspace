@@ -3141,7 +3141,7 @@ jobs:
             --mac-cpu=arm64 \
             --target-dir=host_release_arm64 \
             --no-prebuilt-dart-sdk \
-            --gn-args='dart_dynamic_modules=false dart_enable_aot_patching=true dart_enable_shorebird_interpreter=true shorebird_use_interpreter=true flutter_prebuilt_dart_sdk=false'
+            --gn-args='dart_dynamic_modules=false dart_enable_aot_patching=true dart_enable_shorebird_interpreter=true flutter_prebuilt_dart_sdk=false'
 
       - name: Build host snapshotter
         working-directory: flutter/engine/src
@@ -3155,7 +3155,7 @@ jobs:
             --runtime-mode=release \
             --target-dir=ios_release \
             --no-prebuilt-dart-sdk \
-            --gn-args='dart_dynamic_modules=false dart_enable_aot_patching=true dart_enable_shorebird_interpreter=true shorebird_use_interpreter=true shorebird_enable_aot_patching=false flutter_prebuilt_dart_sdk=false dart_mixed_mode=true shorebird_mixed_mode=true shorebird_mixed_dev_patch=false'
+            --gn-args='dart_dynamic_modules=false dart_enable_aot_patching=true dart_enable_shorebird_interpreter=true flutter_prebuilt_dart_sdk=false dart_mixed_mode=true shorebird_mixed_mode=true shorebird_mixed_dev_patch=false'
 
       - name: Build iOS engine
         working-directory: flutter/engine/src
@@ -3278,8 +3278,8 @@ jobs:
             "dart_dynamic_modules": false,
             "dart_enable_aot_patching": true,
             "dart_enable_shorebird_interpreter": true,
-            "shorebird_enable_aot_patching": false,
-            "shorebird_use_interpreter": true,
+            "interpreter_evidence": "generated-ninja",
+            "runtime_verified": false,
             "dart_mixed_mode": true,
             "shorebird_mixed_mode": true,
             "shorebird_mixed_dev_patch": false,

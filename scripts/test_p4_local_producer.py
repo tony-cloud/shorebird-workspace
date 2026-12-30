@@ -465,6 +465,11 @@ class AppleBuildInputsTest(unittest.TestCase):
             self.assertEqual(command.count(sdk_arg), 1)
             self.assertEqual(command.count('--ios-device-linker=' + linker['path']), int('--ios' in command))
             self.assertEqual(command.count('--no-lto'), int('--ios' in command))
+            for flag in ('shorebird_enable_aot_patching=true', 'shorebird_use_interpreter=false'):
+                if '--ios' in command:
+                    self.assertNotIn(flag.split('=')[0] + '=', command[-1])
+                else:
+                    self.assertIn(flag, command[-1])
             fields = (f'mac_sdk_path = "{self.sdk}"', f'mac_platform_path = "{platform_link}"',
                       f'mac_host_toolchain_path = "{toolchain_link}"', f'swift_toolchain_path = "{toolchain_link}"')
             if '--android' in command or '--ios' in command:
@@ -473,7 +478,8 @@ class AppleBuildInputsTest(unittest.TestCase):
                 if target == 'ios':
                     output.mkdir(parents=True)
                     fields += (*self.write_ios_rules(output, linker), 'enable_lto = false')
-                    for flag in ('dart_mixed_mode=true', 'shorebird_mixed_mode=true', 'shorebird_mixed_dev_patch=false'):
+                    for flag in ('dart_enable_shorebird_interpreter=true', 'dart_enable_aot_patching=true',
+                                 'dart_mixed_mode=true', 'shorebird_mixed_mode=true', 'shorebird_mixed_dev_patch=false'):
                         self.assertIn(flag, command[-1])
                 self.write_gn(output, f'target_os = "{target}"', *fields)
             else:

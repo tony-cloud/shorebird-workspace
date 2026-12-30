@@ -468,10 +468,9 @@ The bootstrap scripts run:
    `dart-sdk/out/ReleaseARM64AotPatch`, and
    `dart-sdk/out/ReleaseX64AotPatch`.
 9. iOS interpreter route verification when local `ios_release` and
-   `host_release_arm64` engine args exist. This checks that
-   `DART_DYNAMIC_MODULES` is off, the no-DDM interpreter route is on for both
-   the device engine and host snapshotter, and the native AOT patch path is off
-   for iOS.
+   `host_release_arm64` engine args exist. The check requires the device
+   output's generated Ninja files and validates the host compiler flags.
+   It reports build capabilities only. App execution needs a device test.
 
 ## Current Coverage Status
 
@@ -740,6 +739,17 @@ snapshot text as executable memory. The iOS interpreter route keeps
 runtime mode instead of loading native AOT code directly. Real App Store or
 TestFlight acceptance still has to be proven through Apple's review flow.
 
+Point `IOS_ENGINE_DIR` at the complete arm64 device release output and
+`HOST_ENGINE_DIR` at the matching host snapshotter output. The gate requires
+Python 3. It checks that both builds use a source-built Dart SDK with
+interpreter and AOT patch support and dynamic modules disabled. For the
+device it also checks mixed mode, rejects the development patch hook and
+reads the generated Ninja compile and link inputs for the Dart runtime,
+Shorebird and `libFlutter.dylib`. The archived GN arguments alone are
+insufficient. Older outputs may contain `shorebird_use_interpreter` and
+`shorebird_enable_aot_patching`. The gate ignores those unused assignments.
+Run a device test separately to confirm that an app actually applies a patch.
+
 Use this gate before producing an App Store/TestFlight archive:
 
 ```sh
@@ -804,14 +814,12 @@ interpreter runtime mode (`runtime_mode=dart-bytecode-interpreter`) with
 `DART_DYNAMIC_MODULES` disabled.
 
 On June 24, 2026, the local `ios_release` engine also built successfully with
-the no-DDM interpreter configuration:
+the following no-DDM Dart flags:
 
 ```gn
 dart_dynamic_modules = false
 dart_enable_aot_patching = true
 dart_enable_shorebird_interpreter = true
-shorebird_use_interpreter = true
-shorebird_enable_aot_patching = false
 ```
 
 The matching host `gen_snapshot` build must also enable the no-DDM interpreter
@@ -819,8 +827,8 @@ path when it is used to produce iOS AOT snapshots:
 
 ```sh
 flutter/tools/gn --runtime-mode=release --mac-cpu=arm64 \
-  --target-dir=host_release_arm64 --shorebird-interpreter \
-  --gn-args='dart_dynamic_modules=false dart_enable_aot_patching=true dart_enable_shorebird_interpreter=true shorebird_use_interpreter=true'
+  --target-dir=host_release_arm64 --no-prebuilt-dart-sdk \
+  --gn-args='dart_dynamic_modules=false dart_enable_aot_patching=true dart_enable_shorebird_interpreter=true flutter_prebuilt_dart_sdk=false'
 ninja -C out/host_release_arm64 gen_snapshot
 ```
 

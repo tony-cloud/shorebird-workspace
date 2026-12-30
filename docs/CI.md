@@ -44,10 +44,10 @@ binaries:
    defaults and parses them with `pwsh` when it is available.
    `scripts/verify_write_sha256.sh` smoke-tests the portable checksum helper
    used by every artifact job.
-   `scripts/verify_ios_interpreter_route_validator.sh` smoke-tests the iOS
-   App Store route gate with synthetic GN args and encrypted patch artifacts,
-   covering a valid interpreter artifact and rejecting dynamic-module,
-   non-iOS, malformed JSON, and Mach-O native patch inputs.
+   `scripts/verify_ios_interpreter_route_validator.sh` runs the generated
+   Ninja graph tests and exercises the iOS gate with synthetic device and
+   host outputs. It rejects missing framework link evidence, unsafe host
+   flags, bundled patches, and invalid encrypted interpreter artifacts.
 2. All artifact and runtime-smoke jobs declare `needs: source-checks`, so no
    uploaded CLI, server, SDK, or engine artifact is produced before the
    source-level open-replacement contract passes.
@@ -495,44 +495,37 @@ and gates. This was added after the arm64 build repeatedly lost runner
 communication mid-build with no retrievable logs; the cause (disk vs. memory vs.
 runner infrastructure) is unconfirmed until a diagnostics artifact is captured.
 
-`ios-engine` builds:
+The `ios-engine` job builds the arm64 host snapshotter and iOS device engine
+in release mode with a source-built Dart SDK. Both builds set
+`dart_dynamic_modules=false`, `dart_enable_aot_patching=true` and
+`dart_enable_shorebird_interpreter=true`. The device build also sets
+`dart_mixed_mode=true`, `shorebird_mixed_mode=true` and
+`shorebird_mixed_dev_patch=false`.
 
-- `host_release_arm64` with `--shorebird-interpreter`,
-  `dart_dynamic_modules=false`, `dart_enable_aot_patching=true`, and
-  `dart_enable_shorebird_interpreter=true`
-- `ios_release` with `--shorebird-interpreter` and the linked-AOT mixed-mode
-  arguments `dart_mixed_mode=true shorebird_mixed_mode=true
-  shorebird_mixed_dev_patch=false` (`flutter/engine/src/flutter/tools/gn` leaves
-  all three off by default, so CI passes them explicitly; the development patch
-  hook never ships)
+Before packaging, `scripts/verify_ios_interpreter_route.sh` checks the host
+compiler arguments and runs `scripts/ios_interpreter_route.py` on the complete
+`ios_release` output directory. The helper checks the target GN arguments,
+the generated Ninja compile definitions and source inputs for Shorebird and
+the Dart AOT runtime, and the interpreter and mixed-mode objects on the
+`libFlutter.dylib` link command. A copy of `args.gn` alone cannot establish
+these capabilities.
 
-`macos-engine` builds `macos_release_arm64` with `dart_dynamic_modules=false`,
-  `dart_enable_aot_patching=true`, `shorebird_enable_aot_patching=true`, and
-  `shorebird_use_interpreter=false`
+The `Verify iOS mixed-mode engine` step checks the mixed-mode arguments and
+inspects `Flutter.framework/Flutter` for `DART_MIXED_UNLINK_BELOW` and
+`mixed-mode patch rejected`. It rejects the `mixed_dev_patch` hook. CI also
+checks that the archived device framework exports the patch decryption key
+provider registration function.
 
-It runs `scripts/verify_ios_interpreter_route.sh` before uploading the
-`ios-interpreter-engine` artifact, so the archived build proves
-`DART_DYNAMIC_MODULES` is off and the iOS route uses the bytecode interpreter
-instead of native AOT patch loading. The archive includes `Flutter.framework`,
-`Flutter.xcframework`, a mirror-ready `ios-release/artifacts.zip` containing
-the xcframework plus `gen_snapshot_arm64`, `analyze_snapshot_arm64`, and the
-code-sign configuration files Flutter expects, the
-`host_release_arm64/gen_snapshot` binary built with `--shorebird-interpreter`,
-the iOS and host `args.gn` files, and a `manifest.json` that records
-`dart_dynamic_modules=false`,
-`dart_enable_aot_patching=true`, `dart_enable_shorebird_interpreter=true`,
-`shorebird_enable_aot_patching=false`, `shorebird_use_interpreter=true`, and
-the Flutter engine revision; the workflow also uploads a `.sha256` sidecar for
-the engine archive.
+The `ios-interpreter-engine` archive contains `Flutter.framework`,
+`Flutter.xcframework`, the host `gen_snapshot`, both GN argument files and
+`manifest.json`. Its mirror-ready `ios-release/artifacts.zip` contains the
+xcframework, `gen_snapshot_arm64`, `analyze_snapshot_arm64` and Flutter's
+code-signing configuration files. The manifest records the engine revision,
+Dart and mixed-mode flags, `shorebird_interpreter: true` and
+`interpreter_evidence: "generated-ninja"`. These checks establish build
+capabilities. The job does not launch an app or apply a patch, so it records
+`runtime_verified: false`.
 
-`ios-engine` also runs `Verify iOS mixed-mode engine` between the build and the
-packaging step. It checks the three mixed-mode GN values in `ios_release/args.gn`
-and then inspects the built `Flutter.framework/Flutter` with `strings`: the
-mixed-mode runtime (`DART_MIXED_UNLINK_BELOW`) and loader (`mixed-mode patch
-rejected`) strings must be present, and `mixed_dev_patch` must be absent. The
-manifest also records `dart_mixed_mode`, `shorebird_mixed_mode` and
-`shorebird_mixed_dev_patch`. This is a build/static check of the engine; it does
-not run a patch.
 Before checksum upload, CI extracts the iOS engine archive and verifies
 `Flutter.framework`, `Flutter.xcframework`, `ios-release/artifacts.zip`, the
 mirror copy under `mirror/shorebird/flutter_infra_release/flutter/<engine>`,
@@ -541,7 +534,10 @@ When an app or IPA is supplied to the gate, strict mode also rejects bundled
 patch payloads, executable-memory entitlements, and raw `aot_patch_key_hex`
 material in `shorebird.yaml`.
 
-The separate macOS job uploads a `macos-engine-arm64` artifact containing
+The separate `macos-engine` job builds `macos_release_arm64` with
+`dart_dynamic_modules=false`, `dart_enable_aot_patching=true`,
+`shorebird_enable_aot_patching=true` and `shorebird_use_interpreter=false`.
+It uploads a `macos-engine-arm64` artifact containing
 `FlutterMacOS.framework.zip`, `flutter_patched_sdk_product.zip`, the macOS
 `args.gn`, a mirror-ready copy of the macOS framework override, a manifest with
 the Flutter engine revision, and a `.sha256` sidecar. The shared

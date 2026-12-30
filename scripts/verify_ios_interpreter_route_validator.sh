@@ -8,19 +8,37 @@ trap 'rm -rf "$TMP_DIR"' EXIT
 IOS_ENGINE_DIR="$TMP_DIR/ios_release"
 HOST_ENGINE_DIR="$TMP_DIR/host_release_arm64"
 mkdir -p "$IOS_ENGINE_DIR" "$HOST_ENGINE_DIR"
+unset IOS_APP_BUNDLE IOS_IPA APP_STORE_STRICT
+
+python3 -B "$ROOT/scripts/test_ios_interpreter_route.py"
+python3 -B - "$ROOT/scripts" "$IOS_ENGINE_DIR" <<'PY'
+from pathlib import Path
+import sys
+
+sys.path.insert(0, sys.argv[1])
+from test_ios_interpreter_route import write_graph
+
+write_graph(Path(sys.argv[2]))
+PY
 
 cat > "$IOS_ENGINE_DIR/args.gn" <<'EOF'
 target_os = "android"
 target_os = "ios"
+target_cpu = "arm64"
+dart_target_arch = "arm64"
+flutter_runtime_mode = "release"
+dart_runtime_mode = "release"
+is_debug = false
+use_ios_simulator = false
+ios_use_simulator = false
 dart_dynamic_modules = false
 dart_enable_aot_patching = false
 dart_enable_aot_patching = true
 dart_enable_shorebird_interpreter = false
 dart_enable_shorebird_interpreter = true
-shorebird_use_interpreter = false
-shorebird_use_interpreter = true
-shorebird_enable_aot_patching = true
-shorebird_enable_aot_patching = false
+dart_mixed_mode = true
+shorebird_mixed_mode = true
+shorebird_mixed_dev_patch = false
 flutter_prebuilt_dart_sdk = false
 EOF
 
@@ -126,16 +144,28 @@ for key in dart_enable_aot_patching dart_enable_shorebird_interpreter dart_dynam
 done
 cp "$host_baseline" "$HOST_ENGINE_DIR/args.gn"
 
-# The target iOS engine continues to require its interpreter-only route.
-printf '\nshorebird_use_interpreter = false\n' >> "$IOS_ENGINE_DIR/args.gn"
+# Existing output directories can still contain these unused assignments.
+printf '\nshorebird_use_interpreter = true\nshorebird_enable_aot_patching = false\n' >> "$IOS_ENGINE_DIR/args.gn"
+IOS_ENGINE_DIR="$IOS_ENGINE_DIR" HOST_ENGINE_DIR="$HOST_ENGINE_DIR" \
+  "$ROOT/scripts/verify_ios_interpreter_route.sh" >/dev/null
+framework_graph="$IOS_ENGINE_DIR/obj/flutter/shell/platform/darwin/ios/create_flutter_framework_dylib.ninja"
+mv "$framework_graph" "$TMP_DIR/framework.ninja"
 if IOS_ENGINE_DIR="$IOS_ENGINE_DIR" \
     HOST_ENGINE_DIR="$HOST_ENGINE_DIR" \
-    IOS_PATCH_ARTIFACT="$valid_artifact" \
     "$ROOT/scripts/verify_ios_interpreter_route.sh" >/dev/null 2>&1; then
-  echo "iOS route validator unexpectedly accepted a native iOS runtime route" >&2
+  echo "iOS route validator unexpectedly accepted missing framework Ninja evidence" >&2
   exit 70
 fi
-printf '\nshorebird_use_interpreter = true\n' >> "$IOS_ENGINE_DIR/args.gn"
+mv "$TMP_DIR/framework.ninja" "$framework_graph"
+
+mkdir -p "$TMP_DIR/Runner.app"
+touch "$TMP_DIR/Runner.app/dlc.vmcode"
+if IOS_ENGINE_DIR="$IOS_ENGINE_DIR" HOST_ENGINE_DIR="$HOST_ENGINE_DIR" \
+    IOS_APP_BUNDLE="$TMP_DIR/Runner.app" \
+    "$ROOT/scripts/verify_ios_interpreter_route.sh" >/dev/null 2>&1; then
+  echo "iOS route validator unexpectedly accepted a bundled patch" >&2
+  exit 70
+fi
 
 bad_runtime="$TMP_DIR/bad-runtime.vmcode"
 write_artifact "$bad_runtime" "dart-dynamic-modules"

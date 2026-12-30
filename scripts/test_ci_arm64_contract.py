@@ -29,6 +29,13 @@ class Arm64WorkflowContractTest(unittest.TestCase):
         test_before_check = (source[:native_check] + source[aot_test:mirror_build] +
                              source[native_check:aot_test] + source[mirror_build:])
         controls = [
+            ('ios-gate', edit_job(source, 'ios-engine', './scripts/verify_ios_interpreter_route.sh', './scripts/verify_ios_interpreter_route.sh || true'), 'must require interpreter verification'),
+            ('ios-obsolete-gn', edit_job(source, 'ios-engine', 'dart_mixed_mode=true', 'shorebird_use_interpreter=true dart_mixed_mode=true'), 'must omit obsolete Shorebird route flags'),
+            ('ios-obsolete-manifest', edit_job(source, 'ios-engine', '"shorebird_interpreter": true', '"shorebird_interpreter": true, "shorebird_enable_aot_patching": false'), 'must omit obsolete Shorebird route flags'),
+            ('ios-host-sdk', edit_job(source, 'ios-engine', "flutter_prebuilt_dart_sdk=false'", "flutter_prebuilt_dart_sdk=true'"), 'Configure host snapshotter must use a source-built release SDK'),
+            ('ios-evidence', edit_job(source, 'ios-engine', '"generated-ninja"', '"args.gn"'), 'manifest must record interpreter_evidence=generated-ninja'),
+            ('ios-runtime', edit_job(source, 'ios-engine', '"runtime_verified": false', '"runtime_verified": true'), 'manifest must record runtime_verified=false'),
+            ('ios-symbol', edit_job(source, 'ios-engine', 'nm -gU "$engine_library"', 'nm "$engine_library"'), 'must require a defined external Mach-O export'),
             ('aot-compile', edit_job(source, 'cli-artifacts', '-o ../artifacts/cli/bin/open_aot_patch_tools${{ matrix.extension }}', '-o other.exe'), 'verify its native machine type'),
             ('aot-machine', edit_job(source, 'cli-artifacts', "--binary 'artifacts/cli/bin/open_aot_patch_tools${{ matrix.extension }}'", "--binary 'other.exe'"), 'verify its native machine type'),
             ('aot-order', test_before_check, 'compile, verify and test the AOT patch tools in order'),

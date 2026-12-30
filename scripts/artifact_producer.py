@@ -32,6 +32,7 @@ from artifact_routes import (ANALYZER_ROUTE, APPLE_INTERPRETER_ROUTE, BOOTSTRAP_
 import dart_sdk_lock as sdk
 import hardened_toolchain as ht
 from inventory_release_binaries import MACHO_CPUS, FormatError, detect_format, macho_slices, parse_macho
+from ios_interpreter_route import verify_ios_route
 from package_android_maven import check_jar, check_pom
 import release_trust as rt
 from validate_hardening_contracts import canonical_json, toolchain_id
@@ -151,10 +152,9 @@ def _expected_build_args(description: dict, route: str, platform: str, selection
         expected.update({key: ht._gn_value(description['gn'][key]) for key in _PUBLIC_POLICY_FIELDS
                          if key in description['gn']})
         expected.update(flutter_runtime_mode='"release"', dart_runtime_mode='"release"')
-        if platform == 'ios-arm64':
+        if route == IOS_RELEASE_ROUTE:
             expected.update(use_ios_simulator='false', ios_use_simulator='false', use_simulator='false',
-                            shorebird_use_interpreter='true', dart_mixed_mode='true', shorebird_mixed_mode='true',
-                            shorebird_mixed_dev_patch='false', shorebird_enable_aot_patching='false')
+                            dart_mixed_mode='true', shorebird_mixed_mode='true', shorebird_mixed_dev_patch='false')
         elif description['security_profile'] == 'hardened-diversified':
             expected['shorebird_use_interpreter'] = 'true'
         else:
@@ -191,10 +191,15 @@ def check_build_args(description: dict, route: str, platform: str, args: bytes, 
 
 def _validate_gn_evidence(evidence: object, description: dict, route: str, platform: str,
                           selection: dict) -> None:
+    expected = _expected_build_args(description, route, platform, selection)
+    accepted = [expected]
+    if route == IOS_RELEASE_ROUTE:
+        # Earlier authenticated v3 records included both of these fields.
+        accepted.append(dict(expected, shorebird_use_interpreter='true', shorebird_enable_aot_patching='false'))
     if (not isinstance(evidence, dict) or set(evidence) != {'raw_sha256', 'fields', 'diversification_profile_id'}
             or not _digest_string(evidence['raw_sha256'])
             or evidence['diversification_profile_id'] != selection['diversification_profile_id']
-            or evidence['fields'] != _expected_build_args(description, route, platform, selection)):
+            or evidence['fields'] not in accepted):
         raise ProducerError(f'{route}: authenticated GN evidence disagrees with the selected {platform} build')
 
 
@@ -297,6 +302,9 @@ def measure_output(selection: dict, description: dict, payload: Path,
     targets = component_targets(path, platform)
     components = dict(component_gn or {})
     attested = component_evidence or {}
+    verify_ios = path == IOS_RELEASE_ROUTE and not fixture
+    if verify_ios and attested:
+        raise ProducerError(f'{path}: iOS requires the actual args.gn and Ninja graph for measurement')
     if gn_path is not None:
         if components or len(targets) != 1:
             raise ProducerError(f'{path}: supply an actual args.gn for each component {sorted(targets)}')
@@ -304,8 +312,15 @@ def measure_output(selection: dict, description: dict, payload: Path,
     if components.keys() & attested.keys() or components.keys() | attested.keys() != targets:
         raise ProducerError(f'{path}: supply an actual args.gn for each component {sorted(targets)}')
     for target, args_path in sorted(components.items()):
-        entry['component_args'][target] = check_build_args(description, path, target, args_path.read_bytes(),
-                                                          selection=selection)
+        if verify_ios and (args_path.name != 'args.gn' or args_path.is_symlink() or not args_path.is_file()):
+            raise ProducerError(f'{path}: expected the actual args.gn in the iOS build directory')
+        evidence = check_build_args(description, path, target, args_path.read_bytes(), selection=selection)
+        if verify_ios:
+            try:
+                verify_ios_route(args_path.parent)
+            except (OSError, ValueError) as error:
+                raise ProducerError(f'{path}: invalid iOS interpreter route: {error}') from error
+        entry['component_args'][target] = evidence
     for target, evidence in attested.items():
         _validate_gn_evidence(evidence, description, path, target, selection)
         entry['component_args'][target] = evidence
@@ -313,6 +328,17 @@ def measure_output(selection: dict, description: dict, payload: Path,
         entry['component_binaries'][target] = ac._sha256_file(binary)[0]
     _validate_component_binaries(entry, fixture=fixture)
     output = _read_object(payload, relative_path(entry, selection))
+    if verify_ios:
+        # Both iOS producers archive the device framework directly from the GN output.
+        engine = _read_object(components[platform].parent, _IOS_ENGINE)
+        try:
+            member = am.measure_zip(output).get(_IOS_ENGINE)
+        except am.MemberError as error:
+            raise ProducerError(f'{path}: invalid iOS archive: {error}') from error
+        if not member or member.kind != 'F' or not member.size or not member.executable:
+            raise ProducerError(f'{path}: expected an executable regular file for {_IOS_ENGINE}')
+        if ac._sha256_file(engine) != (member.sha256, member.size):
+            raise ProducerError(f'{path}: archived {_IOS_ENGINE} differs from the verified iOS build output')
     entry['sha256'], entry['size'] = ac._sha256_file(output)
     if ANALYZER_ROUTE.fullmatch(path) and host == 'any' and not fixture:
         _verify_analyzer(output, host, require_program=True)

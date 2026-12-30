@@ -7,6 +7,7 @@ import base64
 import argparse
 import copy
 import hashlib
+import io
 from pathlib import Path
 import stat
 import struct
@@ -22,13 +23,15 @@ import artifact_catalog as ac
 import artifact_members as members
 import artifact_producer as producer
 import build_hardened_artifact_inputs as native
-from artifact_routes import BOOTSTRAP_PACKAGES, BOOTSTRAP_SOURCES, CATALOG_V4, ENGINE_PREFIX, maven_route, sdk_route
+from artifact_routes import (BOOTSTRAP_PACKAGES, BOOTSTRAP_SOURCES, CATALOG_V4, ENGINE_PREFIX, IOS_RELEASE_ROUTE,
+                             maven_route, sdk_route)
 import dart_sdk_lock as sdk
 import generate_p2_fixtures as fixtures
 from package_android_maven import check_pom, package
 import package_macos_framework as macos
 import release_trust as release
 from test_inventory_release_binaries import build_macho
+from test_ios_interpreter_route import write_graph
 from validate_hardening_contracts import canonical_json, validate_artifact_catalog
 
 
@@ -206,6 +209,119 @@ class CatalogV4Fixtures(unittest.TestCase):
             producer._verify_analyzer(tampered, 'any', require_program=False)
 
 
+class IosProducerTest(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory(prefix='p2-ios-producer-')
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name)
+        self.args = self.root / 'ios_release' / 'args.gn'
+        self.args.parent.mkdir()
+        self.selection = {'fork': {'flutter': {'revision': 'b' * 40}}, 'dart_sdk_revision': fixtures.DART,
+                          'engine_revision': fixtures.ENGINE, 'toolchain_id': 'sha256:' + 'c' * 64,
+                          'diversification_profile_id': 'sha256:' + 'd' * 64}
+        profile = 'hardened-diversified'
+        self.description = {'security_profile': profile, 'gn': {'shorebird_security_profile': profile,
+                                                               'dart_bytecode_profile': 'private-profile'}}
+        source = fixtures._fixture_build_args(IOS_RELEASE_ROUTE, 'ios-arm64', self.description, self.selection)
+        self.raw = (source + '# retain original bytes in digest\n').encode()
+        self.args.write_bytes(self.raw)
+        self.archive = self.root / producer.relative_path({'path': IOS_RELEASE_ROUTE}, self.selection)
+        self.files = fixtures._archive_entries(IOS_RELEASE_ROUTE, 'any', profile)
+        self.files[producer._IOS_ENGINE] = (stat.S_IFREG | 0o755, b'measured iOS engine')
+        fixtures._zip(self.archive, self.files)
+        self.engine = self.args.parent / producer._IOS_ENGINE
+        self.engine.parent.mkdir(parents=True)
+        self.engine.write_bytes(self.files[producer._IOS_ENGINE][1])
+
+    def measure(self, args, **options):
+        return producer.measure_output(self.selection, self.description, self.root, IOS_RELEASE_ROUTE,
+                                       'any', 'ios-arm64', args, **options)['component_args']['ios-arm64']
+
+    def test_ios_measurement_binds_actual_args_and_graph(self):
+        write_graph(self.args.parent)
+        evidence = self.measure(self.args)
+        self.assertEqual(evidence['raw_sha256'], hashlib.sha256(self.raw).hexdigest())
+        self.assertEqual(evidence['diversification_profile_id'], self.selection['diversification_profile_id'])
+        self.assertNotIn(b'private-profile', canonical_json(evidence))
+        for name in ('shorebird_use_interpreter', 'shorebird_enable_aot_patching'):
+            self.assertNotIn(name.encode(), self.raw)
+            self.assertNotIn(name, evidence['fields'])
+        for name in ('dart_enable_aot_patching', 'dart_enable_shorebird_interpreter', 'dart_mixed_mode',
+                     'shorebird_mixed_mode'):
+            self.assertEqual(evidence['fields'][name], 'true')
+        for before, after, field in ((b'private-profile', b'wrong', 'dart_bytecode_profile'),
+                                     (b'b' * 40, b'e' * 40, 'engine_version')):
+            self.args.write_bytes(self.raw.replace(before, after))
+            with self.subTest(field=field), self.assertRaisesRegex(producer.ProducerError, field):
+                self.measure(self.args)
+
+    def test_ios_requires_graph_and_cannot_reuse_component_evidence(self):
+        evidence = self.measure(self.args, fixture=True)
+        with self.assertRaisesRegex(producer.ProducerError, 'invalid iOS interpreter route'):
+            self.measure(self.args)
+        with self.assertRaisesRegex(producer.ProducerError, 'invalid iOS interpreter route'):
+            self.measure(None, component_gn={'ios-arm64': self.args})
+        with self.assertRaisesRegex(producer.ProducerError, 'actual args.gn'):
+            self.measure(None, component_evidence={'ios-arm64': evidence})
+        write_graph(self.args.parent)
+        alternate = self.args.with_name('alternate.gn')
+        self.args.rename(alternate)
+        with self.assertRaisesRegex(producer.ProducerError, 'actual args.gn'):
+            self.measure(alternate)
+
+    def test_ios_measurement_requires_the_built_and_archived_device_engine(self):
+        write_graph(self.args.parent)
+        self.engine.unlink()
+        with self.assertRaisesRegex(producer.ProducerError, 'missing producer object'):
+            self.measure(self.args)
+        self.engine.write_bytes(self.files.pop(producer._IOS_ENGINE)[1])
+        fixtures._zip(self.archive, self.files)
+        with self.assertRaisesRegex(producer.ProducerError, 'expected an executable regular file'):
+            self.measure(self.args)
+
+    def test_record_cli_rejects_an_engine_from_another_ios_build(self):
+        write_graph(self.args.parent)
+        record = self.root / 'producer.json'
+        command = ['--profile', self.description['security_profile'], '--upstream-engine-revision', fixtures.UPSTREAM,
+                   'record', '--payload-dir', str(self.root), '--artifact', IOS_RELEASE_ROUTE, 'any', 'ios-arm64',
+                   str(self.args), '--output', str(record)]
+        with (patch.object(producer, '_production_selection', return_value=(self.selection, self.description)),
+              patch.object(sys, 'stderr', new_callable=io.StringIO) as errors,
+              patch.object(sys, 'stdout', new_callable=io.StringIO)):
+            replaced = {producer._IOS_ENGINE: (stat.S_IFREG | 0o755, b'replaced iOS engine')}
+            fixtures._zip(self.archive, self.files | replaced)
+            self.assertEqual(producer.main(command), 1)
+            self.assertIn('differs from the verified iOS build output', errors.getvalue())
+            self.assertFalse(record.exists())
+            fixtures._zip(self.archive, self.files)
+            self.assertEqual(producer.main(command), 0)
+        measured = ac.strict_loads(record.read_bytes())
+        self.assertEqual(measured['contract_version'], 3)
+        self.assertEqual(measured['artifacts'][0]['sha256'], ac._sha256_file(self.archive)[0])
+
+    def test_authenticated_ios_evidence_accepts_only_current_or_canonical_legacy_fields(self):
+        evidence = self.measure(self.args, fixture=True)
+        current = evidence['fields']
+        legacy = dict(current, shorebird_use_interpreter='true', shorebird_enable_aot_patching='false')
+
+        def validate(fields):
+            producer._validate_gn_evidence(dict(evidence, fields=fields), self.description,
+                                           IOS_RELEASE_ROUTE, 'ios-arm64', self.selection)
+
+        validate(current)
+        validate(legacy)
+        for changes in ({'shorebird_use_interpreter': 'true'}, {'shorebird_enable_aot_patching': 'false'},
+                        {'shorebird_use_interpreter': 'false', 'shorebird_enable_aot_patching': 'false'},
+                        {'shorebird_use_interpreter': 'true', 'shorebird_enable_aot_patching': 'true'},
+                        {'shorebird_use_interpreter': True, 'shorebird_enable_aot_patching': False},
+                        {'unknown': 'false'}, {'dart_enable_aot_patching': 'false'}):
+            with self.subTest(changes=changes), self.assertRaisesRegex(producer.ProducerError, 'GN evidence'):
+                validate(current | changes)
+        for fields in (current, legacy):
+            with self.assertRaisesRegex(producer.ProducerError, 'GN evidence'):
+                validate({k: v for k, v in fields.items() if k != 'dart_mixed_mode'})
+
+
 class ProvenanceTest(unittest.TestCase):
     def setUp(self):
         directory = tempfile.TemporaryDirectory(prefix='p2-producer-tests-')
@@ -290,6 +406,9 @@ class ProvenanceTest(unittest.TestCase):
             (ENGINE_PREFIX + 'windows-arm64/font-subset.zip', 'windows-arm64', 'dart_version', '"' + 'c' * 40 + '"'),
             (ENGINE_PREFIX + 'flutter_patched_sdk_product.zip', 'linux-x64', 'dart_runtime_mode', '"develop"'),
             (ENGINE_PREFIX + 'linux-x64-release/artifacts.zip', 'linux-x64', 'target_cpu', '"arm64"'),
+            (ENGINE_PREFIX + 'linux-x64-release/artifacts.zip', 'linux-x64', 'shorebird_use_interpreter', 'true'),
+            (ENGINE_PREFIX + 'android-arm64-release/artifacts.zip', 'android-arm64', 'shorebird_enable_aot_patching',
+             'false'),
             (ENGINE_PREFIX + 'ios-release/artifacts.zip', 'ios-arm64', 'ios_use_simulator', 'true'),
         )
         for route, target, field, wrong in cases:

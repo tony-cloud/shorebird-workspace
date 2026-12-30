@@ -61,19 +61,6 @@ require_gn_value() {
   fi
 }
 
-verify_ios_engine_args() {
-  local args_file="$IOS_ENGINE_DIR/args.gn"
-  [[ -f "$args_file" ]] || fail "missing iOS engine args: $args_file"
-
-  require_gn_value "$args_file" target_os '"ios"'
-  require_gn_value "$args_file" dart_dynamic_modules false
-  require_gn_value "$args_file" dart_enable_aot_patching true
-  require_gn_value "$args_file" dart_enable_shorebird_interpreter true
-  require_gn_value "$args_file" shorebird_use_interpreter true
-  require_gn_value "$args_file" shorebird_enable_aot_patching false
-  require_gn_value "$args_file" flutter_prebuilt_dart_sdk false
-}
-
 verify_host_engine_args() {
   local args_file="$HOST_ENGINE_DIR/args.gn"
   [[ -f "$args_file" ]] || fail "missing host engine args: $args_file"
@@ -212,15 +199,7 @@ verify_patch_artifact() {
       ;;
   esac
 
-  local python_bin
-  python_bin=python3
-  if ! command -v "$python_bin" >/dev/null 2>&1; then
-    python_bin=python
-  fi
-  command -v "$python_bin" >/dev/null 2>&1 ||
-    fail "python3 or python is required to inspect IOS_PATCH_ARTIFACT"
-
-  "$python_bin" - "$IOS_PATCH_ARTIFACT" <<'PY'
+  python3 - "$IOS_PATCH_ARTIFACT" <<'PY'
 import base64
 import binascii
 import json
@@ -315,17 +294,19 @@ PY
   CHECKED_PATCH_ARTIFACT="$IOS_PATCH_ARTIFACT"
 }
 
-verify_ios_engine_args
+python3 "$ROOT/scripts/ios_interpreter_route.py" "$IOS_ENGINE_DIR"
 verify_host_engine_args
 verify_app_bundle
 verify_patch_artifact
 
 cat <<EOF
-iOS interpreter route verified:
+iOS interpreter build checks passed:
   iOS engine args:  $IOS_ENGINE_DIR/args.gn
+  target evidence:  generated Ninja build graph
   host engine args: $HOST_ENGINE_DIR/args.gn
   dynamic modules:  disabled
-  iOS patch mode:   Dart bytecode interpreter
+  capabilities:     Dart bytecode interpreter and mixed mode
+  app runtime:      unverified
 EOF
 
 if [[ -n "$CHECKED_IPA" ]]; then

@@ -324,6 +324,8 @@ required_files = %w[
   scripts/verify_dart_sdk_args.sh
   scripts/verify_engine_args.sh
   scripts/verify_hosted_full_sdk_build.sh
+  scripts/ios_interpreter_route.py
+  scripts/test_ios_interpreter_route.py
   scripts/verify_ios_interpreter_route.sh
   scripts/verify_ios_interpreter_route_validator.sh
   scripts/verify_downloaded_release_artifacts.sh
@@ -3073,33 +3075,65 @@ assert!(
     "#{job_name} must run snapshot region size VM tests")
 end
 
+ios_engine_steps = jobs.fetch('ios-engine').fetch('steps')
+ios_run = run_text_by_job.fetch('ios-engine')
+obsolete_ios_args = /\bshorebird_(?:use_interpreter|enable_aot_patching)\b/
+assert!(!ios_run.match?(obsolete_ios_args) && !verify_ios_interpreter_route.match?(obsolete_ios_args),
+        'iOS checks and manifests must omit obsolete Shorebird route flags')
+ios_dart_args = 'dart_dynamic_modules=false dart_enable_aot_patching=true dart_enable_shorebird_interpreter=true flutter_prebuilt_dart_sdk=false'
+ios_mixed_args = 'dart_mixed_mode=true shorebird_mixed_mode=true shorebird_mixed_dev_patch=false'
+{
+  'Configure host snapshotter' => ['--mac-cpu=arm64', '--target-dir=host_release_arm64', "--gn-args='#{ios_dart_args}'"],
+  'Configure iOS engine' => ['--ios', '--target-dir=ios_release', "--gn-args='#{ios_dart_args} #{ios_mixed_args}'"],
+}.each do |name, flags|
+  configure = ios_engine_steps.find { |step| step['name'] == name }
+  assert!(configure && (flags + %w[--runtime-mode=release --no-prebuilt-dart-sdk]).all? { |flag| configure.fetch('run').include?(flag) },
+          "#{name} must use a source-built release SDK and required Dart flags")
+end
 assert!(
-  run_text_by_job.fetch('ios-engine').include?('rustup target add aarch64-apple-ios aarch64-apple-darwin') &&
-    run_text_by_job.fetch('ios-engine').include?('--no-prebuilt-dart-sdk') &&
-    run_text_by_job.fetch('ios-engine').include?("--gn-args='dart_dynamic_modules=false dart_enable_aot_patching=true dart_enable_shorebird_interpreter=true shorebird_use_interpreter=true shorebird_enable_aot_patching=false flutter_prebuilt_dart_sdk=false dart_mixed_mode=true shorebird_mixed_mode=true shorebird_mixed_dev_patch=false'") &&
-    run_text_by_job.fetch('ios-engine').include?('create_macos_gen_snapshots') &&
-    run_text_by_job.fetch('ios-engine').include?('create_macos_analyze_snapshots') &&
-    run_text_by_job.fetch('ios-engine').include?('verify_ios_interpreter_route.sh') &&
-    run_text_by_job.fetch('ios-engine').include?('require_executable flutter/engine/src/out/host_release_arm64/gen_snapshot') &&
-    run_text_by_job.fetch('ios-engine').include?('require_directory flutter/engine/src/out/ios_release/Flutter.xcframework') &&
-    run_text_by_job.fetch('ios-engine').include?('require_executable flutter/engine/src/out/ios_release/analyze_snapshot_arm64') &&
-    run_text_by_job.fetch('ios-engine').include?('missing required path: $path') &&
-    run_text_by_job.fetch('ios-engine').include?('host_release_arm64/gen_snapshot') &&
-    run_text_by_job.fetch('ios-engine').include?('ios-release/artifacts.zip') &&
-    run_text_by_job.fetch('ios-engine').include?('mirror/shorebird/flutter_infra_release/flutter/${engine_revision}/ios-release/artifacts.zip') &&
-    run_text_by_job.fetch('ios-engine').include?('"dart_enable_aot_patching": true') &&
-    run_text_by_job.fetch('ios-engine').include?('"dart_enable_shorebird_interpreter": true') &&
-    run_text_by_job.fetch('ios-engine').include?('"shorebird_enable_aot_patching": false') &&
-    run_text_by_job.fetch('ios-engine').include?('"shorebird_use_interpreter": true') &&
-    run_text_by_job.fetch('ios-engine').include?('"dart_mixed_mode": true') &&
-    run_text_by_job.fetch('ios-engine').include?('"shorebird_mixed_dev_patch": false'),
-  'Apple engine job must build, verify, package, and describe the iOS interpreter host snapshotter'
+  ios_run.include?('rustup target add aarch64-apple-ios aarch64-apple-darwin') &&
+    ios_run.include?('ninja -C out/host_release_arm64 gen_snapshot') &&
+    ios_run.include?('create_macos_gen_snapshots') &&
+    ios_run.include?('create_macos_analyze_snapshots') &&
+    ios_run.include?('require_executable flutter/engine/src/out/host_release_arm64/gen_snapshot') &&
+    ios_run.include?('require_directory flutter/engine/src/out/ios_release/Flutter.xcframework') &&
+    ios_run.include?('require_executable flutter/engine/src/out/ios_release/analyze_snapshot_arm64') &&
+    ios_run.include?('missing required path: $path') &&
+    ios_run.include?('mirror/shorebird/flutter_infra_release/flutter/${engine_revision}/ios-release/artifacts.zip'),
+  'Apple engine job must build, verify and package the iOS interpreter host snapshotter'
 )
+ios_package_run = ios_engine_steps.find { |step| step['name'] == 'Package iOS engine artifacts' }
+ios_manifest_body = ios_package_run && ios_package_run.fetch('run')[%r{cat > artifacts/ios-engine/manifest\.json <<EOF\n(.*?)\nEOF}m, 1]
+assert!(ios_manifest_body, 'iOS engine must package its capability manifest')
+begin
+  ios_manifest = JSON.parse(ios_manifest_body)
+rescue JSON::ParserError => error
+  fail!("invalid iOS engine manifest JSON template: #{error.message}")
+end
+{
+  'runtime_mode' => 'release', 'target_os' => 'ios', 'target_arch' => 'arm64',
+  'shorebird_interpreter' => true, 'interpreter_evidence' => 'generated-ninja', 'runtime_verified' => false,
+  'dart_dynamic_modules' => false, 'dart_enable_aot_patching' => true, 'dart_enable_shorebird_interpreter' => true,
+  'dart_mixed_mode' => true, 'shorebird_mixed_mode' => true, 'shorebird_mixed_dev_patch' => false,
+}.each do |key, expected|
+  assert!(ios_manifest[key] == expected, "iOS engine manifest must record #{key}=#{expected}")
+end
+ios_required_checks = [
+  'python3 "$ROOT/scripts/ios_interpreter_route.py" "$IOS_ENGINE_DIR"',
+  'verify_host_engine_args', 'verify_app_bundle', 'verify_patch_artifact',
+]
+assert!(verify_ios_interpreter_route.lines.map(&:chomp).each_cons(ios_required_checks.length).include?(ios_required_checks),
+        'iOS route gate must require generated Ninja evidence, host SDK, bundle and patch checks')
+[
+  'target_os \'"mac"\'', 'dart_dynamic_modules false', 'dart_enable_aot_patching true',
+  'dart_enable_shorebird_interpreter true', 'flutter_prebuilt_dart_sdk false',
+].each do |requirement|
+  assert!(verify_ios_interpreter_route.include?('require_gn_value "$args_file" ' + requirement),
+          "iOS host compiler check must require #{requirement}")
+end
 assert!(
   verify_ios_interpreter_route.include?('json.load(file)') &&
     verify_ios_interpreter_route.include?('metadata = artifact.get("metadata")') &&
-    verify_ios_interpreter_route.scan('require_gn_value "$args_file" dart_enable_aot_patching true').length >= 2 &&
-    verify_ios_interpreter_route.scan('require_gn_value "$args_file" flutter_prebuilt_dart_sdk false').length >= 2 &&
     verify_ios_interpreter_route.include?('sub("[[:space:]]*$", "", value)') &&
     verify_ios_interpreter_route.include?('require(metadata, "runtime_mode", "dart-bytecode-interpreter", "metadata")') &&
     verify_ios_interpreter_route.include?('require(metadata, "target_os", "ios", "metadata")') &&
@@ -3115,7 +3149,10 @@ assert!(
   verify_ios_interpreter_route_validator.include?('write_artifact "$valid_artifact" "dart-bytecode-interpreter"') &&
     verify_ios_interpreter_route_validator.scan('dart_enable_aot_patching = true').length >= 2 &&
     verify_ios_interpreter_route_validator.include?('dart_enable_aot_patching = false') &&
-    verify_ios_interpreter_route_validator.include?('shorebird_use_interpreter = false') &&
+    verify_ios_interpreter_route_validator.include?('python3 -B "$ROOT/scripts/test_ios_interpreter_route.py"') &&
+    verify_ios_interpreter_route_validator.include?('unexpectedly accepted missing framework Ninja evidence') &&
+    verify_ios_interpreter_route_validator.include?('unexpectedly accepted host $key') &&
+    verify_ios_interpreter_route_validator.include?('unexpectedly accepted a bundled patch') &&
     verify_ios_interpreter_route_validator.scan('flutter_prebuilt_dart_sdk = false').length >= 2 &&
     verify_ios_interpreter_route_validator.include?('write_artifact "$bad_runtime" "dart-dynamic-modules"') &&
     verify_ios_interpreter_route_validator.include?('write_artifact "$bad_target" "dart-bytecode-interpreter" "android"') &&
@@ -3915,10 +3952,14 @@ assert!(jobs.fetch('custom-dart-sdk-macos')['timeout-minutes'].to_i >= 240, 'mac
 assert!(run_text_by_job.fetch('source-checks').include?('python3 -m py_compile dart-sdk/tools/test_aot_mixed_mode.py') &&
   run_text_by_job.fetch('source-checks').include?('dart tools/ios_linker/test/dd_select_packages_test.dart'),
   'source checks must compile the mixed-mode harness and run the ios_linker unit test')
-ios_engine_steps = jobs.fetch('ios-engine').fetch('steps')
+ios_route_check = ios_engine_steps.index { |step| step['name'] == 'Verify iOS interpreter route' }
 ios_mixed_check = ios_engine_steps.index { |step| step['name'] == 'Verify iOS mixed-mode engine' }
 ios_build = ios_engine_steps.index { |step| step['name'] == 'Build iOS engine' }
 ios_package = ios_engine_steps.index { |step| step['name'] == 'Package iOS engine artifacts' }
+assert!(ios_build && ios_route_check && ios_package && ios_build < ios_route_check && ios_route_check < ios_package &&
+  ios_engine_steps.fetch(ios_route_check).fetch('run', '').strip == './scripts/verify_ios_interpreter_route.sh' &&
+  !ios_engine_steps.fetch(ios_route_check).key?('if') && !ios_engine_steps.fetch(ios_route_check)['continue-on-error'],
+  'iOS engine must require interpreter verification after building and before packaging')
 assert!(ios_mixed_check && ios_build < ios_mixed_check && ios_mixed_check < ios_package, 'iOS engine must verify mixed mode after building and before packaging')
 ios_mixed_run = ios_engine_steps.fetch(ios_mixed_check).fetch('run')
 assert!(ios_mixed_run.include?('dart_mixed_mode=true shorebird_mixed_mode=true shorebird_mixed_dev_patch=false') &&
