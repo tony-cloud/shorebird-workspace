@@ -750,6 +750,10 @@ insufficient. Older outputs may contain `shorebird_use_interpreter` and
 `shorebird_enable_aot_patching`. The gate ignores those unused assignments.
 Run a device test separately to confirm that an app actually applies a patch.
 
+The [Flutter 3.50.4 local iOS arm64 build record](validation/flutter-3.50.4-ios-arm64-20261230.md)
+documents the framework, snapshot tools and route checks. It covers the legacy
+build only.
+
 Use this gate before producing an App Store/TestFlight archive:
 
 ```sh
