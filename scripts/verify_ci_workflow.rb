@@ -259,6 +259,7 @@ required_files = %w[
   shorebird/packages/shorebird_cli/lib/src/archive_analysis/release_supplement_validator.dart
   shorebird/packages/shorebird_cli/test/src/archive_analysis/release_supplement_validator_test.dart
   dart-sdk/pkg/frontend_server/test/shorebird_native_assets_descriptor_test.dart
+  dart-sdk/pkg/frontend_server/test/recorded_uses_test.dart
   dart-sdk/pkg/vm/lib/native_assets/shorebird_descriptor.dart
   dart-sdk/runtime/vm/zone.h
   dart-sdk/runtime/vm/zone.cc
@@ -266,6 +267,7 @@ required_files = %w[
   dart-sdk/runtime/vm/virtual_memory_test.cc
   flutter/packages/flutter_tools/lib/src/shorebird/shorebird_native_assets.dart
   flutter/packages/flutter_tools/test/general.shard/shorebird/shorebird_native_assets_test.dart
+  flutter/packages/flutter_tools/test/general.shard/build_system/targets/icon_tree_shaker_test.dart
   testapps/license_flavor_patch_test/tool/android_native_app.py
   testapps/license_flavor_patch_test/tool/android_native_cache_e2e.py
   testapps/license_flavor_patch_test/tool/owned_host_processes.py
@@ -2295,6 +2297,7 @@ assert!(!mapping_test.key?('if') && !mapping_test['continue-on-error'] && mappin
   test/general.shard/shorebird/shorebird_build_key_test.dart
   test/general.shard/build_system/targets/assets_test.dart
   test/general.shard/build_system/targets/common_test.dart
+  test/general.shard/build_system/targets/icon_tree_shaker_test.dart
   test/general.shard/build_system/targets/macos_test.dart
   test/general.shard/compile_batch_test.dart
   test/commands.shard/hermetic/build_macos_test.dart
@@ -2580,6 +2583,8 @@ sdk_outputs.each do |job_name, output|
   test_index = steps.index { |step| step['run'].to_s.include?('pkg/frontend_server/test/shorebird_native_assets_descriptor_test.dart') }
   package_index = steps.index { |step| step['name'] == 'Package Dart SDK artifact' }
   assert!([test_index, package_index].all? && test_index < package_index && !steps.fetch(test_index).key?('if') && !steps.fetch(test_index)['continue-on-error'], "#{job_name} must require native mapping compiler provenance tests before SDK packaging")
+  assert!(steps.fetch(test_index).fetch('run').split.include?('pkg/frontend_server/test/recorded_uses_test.dart'),
+          "#{job_name} must test frontend server recorded uses before SDK packaging")
   %w[dart2bytecode frontend_server vm].each do |compiler|
     path = "pkg/#{compiler}/test/shorebird_ios_full_replacement_target_test.dart"
     assert!(steps.fetch(test_index).fetch('run').split.include?(path), "#{job_name} must test #{compiler} Apple target admission and iOS-only marker semantics")
@@ -3227,7 +3232,7 @@ windows_gate_names.reject { |name| name.start_with?('Upload ') || name == 'Clean
   assert!(step['if'].nil? && !step['continue-on-error'], "Required Windows lifecycle gate cannot skip or tolerate failure: #{name}")
 end
 windows_lifecycle_build = windows_steps.find { |step| step['name'] == 'Build Windows engine' }.fetch('run')
-%w[flutter/build/dart:dart_sdk flutter/flutter_frontend_server:frontend_server flutter/tools/const_finder:const_finder flutter/sky/packages/sky_engine:sky_engine flutter/shell/platform/windows:windows flutter/build/archives:flutter_patched_sdk flutter/impeller/compiler:impellerc].each do |target|
+%w[flutter/build/dart:dart_sdk flutter/flutter_frontend_server:frontend_server flutter/sky/packages/sky_engine:sky_engine flutter/shell/platform/windows:windows flutter/build/archives:flutter_patched_sdk flutter/impeller/compiler:impellerc].each do |target|
   assert!(windows_lifecycle_build.include?(target), "Windows lifecycle must build complete local tooling: #{target}")
 end
 windows_prepare = windows_steps.find { |step| step['name'] == 'Prepare Windows encrypted lifecycle tools' }.fetch('run')
@@ -3275,7 +3280,7 @@ end
 linux_keyring = linux_steps.find { |step| step['name'] == 'Verify Linux session keyring support' }.fetch('run')
 assert!(linux_keyring.include?('keyctl_join_session_keyring(None)') && linux_keyring.include?('keyctl_setperm(keyring, 0x3f000000)') && linux_keyring.include?('keyctl_revoke(keyring)'), 'Linux must preflight a private anonymous kernel keyring and revoke only its own keyring')
 linux_lifecycle_build = linux_steps.find { |step| step['name'] == 'Build Linux engine' }.fetch('run')
-%w[flutter/build/dart:dart_sdk flutter/flutter_frontend_server:frontend_server flutter/tools/const_finder:const_finder flutter/sky/packages/sky_engine:sky_engine flutter/build/archives:flutter_patched_sdk flutter/impeller/compiler:impellerc].each do |target|
+%w[flutter/build/dart:dart_sdk flutter/flutter_frontend_server:frontend_server flutter/sky/packages/sky_engine:sky_engine flutter/build/archives:flutter_patched_sdk flutter/impeller/compiler:impellerc].each do |target|
   assert!(linux_lifecycle_build.include?(target), "Linux lifecycle must build complete local tooling: #{target}")
 end
 linux_prepare = linux_steps.find { |step| step['name'] == 'Prepare Linux encrypted lifecycle tools' }.fetch('run')
@@ -3648,13 +3653,48 @@ assert!(run_text_by_job.fetch('windows-engine').include?('getattr(library, "shor
   assert!(run.include?('depot_tools\\bootstrap\\win_tools.bat') && run.include?("subprocess.check_call(['git.bat', '--version'])"), "#{name} must generate and exercise the real depot_tools git.bat wrapper")
   assert!(run.include?('python3_bin_reldir.txt') && run.include?('native python3.exe for GN') && run.include?('$pythonBin | Out-File -Append -Encoding utf8 $env:GITHUB_PATH'), "#{name} must expose the bootstrapped native Python executable to GN")
 end
-%w[linux-engine macos-engine windows-engine].each do |name|
-  run = run_text_by_job.fetch(name)
-  assert!(run.include?('flutter/tools/font_subset:font_subset') && run.include?('const_finder.dart.snapshot') && run.include?('Roboto-Regular.ttf') && run.include?('font subset did not produce a smaller non-empty font') && run.include?('test -n "$font_dart"'), "#{name} must build, package, and exercise the matching font subsetter and kernel const finder")
-end
-%w[linux-x64 darwin-arm64 darwin-x64 windows-x64].each do |host|
-  path = "flutter_infra_release/flutter/$engine/#{host}/font-subset.zip"
-  assert!(generated_artifact_overrides.include?(path), "#{host} font tools must use the matching custom SDK mirror")
+assert!(!workflow_text.match?(%r{flutter/tools/const_finder\b|const_finder\.dart\.snapshot|\bfont_dart\b}),
+        'Remove the obsolete const finder target and snapshot probes. Flutter now reads recorded_uses.json.')
+{
+  'linux-engine' => %w[linux-x64],
+  'linux-engine-arm64' => %w[linux-arm64],
+  'macos-engine' => %w[darwin-arm64 darwin-x64],
+  'windows-engine' => %w[windows-x64],
+  'windows-engine-arm64' => %w[windows-arm64],
+}.each do |name, hosts|
+  job = jobs.fetch(name)
+  steps = job.fetch('steps')
+  build = steps.find { |step| step['name'].to_s.match?(/^Build (Linux|macOS|Windows) engine$/) }
+  package = steps.find { |step| step['name'].to_s.match?(/^Package (Linux|macOS|Windows) engine artifacts$/) }
+  assert!([build, package].all? { |step| step && !step.key?('if') && !step['continue-on-error'] } &&
+          build.fetch('run').split.include?('flutter/tools/font_subset:font_subset'),
+          "#{name} must build and package the font subsetter")
+  artifact = "artifacts/#{name.delete_suffix('-arm64')}/font-subset.zip"
+  run = package.fetch('run')
+  hosts.each do |host|
+    path = "flutter_infra_release/flutter/$engine/#{host}/font-subset.zip"
+    assert!(generated_artifact_overrides.include?(path) &&
+            matrix_texts(run, job).any? { |text| text.include?(%Q(font_zip="$out/zip_archives/#{host}/font-subset.zip")) },
+            "#{host} must package the matching font subset archive for the custom SDK mirror")
+  end
+  python = name == 'windows-engine-arm64' ? '"$NATIVE_PYTHON"' : 'python3'
+  command = %Q(#{python} - #{artifact} "$font_smoke_dir" <<'PYFONT')
+  smoke = run[/^#{Regexp.escape(command)}\n(.*?)^PYFONT$/m, 1].to_s.lines.map(&:strip)
+  executable = name.start_with?('windows-') ? 'font-subset.exe' : 'font-subset'
+  assert!(run.include?('set -euo pipefail') && run.include?(%Q(cp "$font_zip" #{artifact})) &&
+          smoke.include?(%Q(executable = "#{executable}")) &&
+          smoke.include?('if archive.getinfo(executable).file_size == 0:') &&
+          smoke.include?('raise SystemExit(f"empty font tool: {executable}")') &&
+          smoke.include?('if not archive.read("LICENSE.font_subset.md").strip():') &&
+          smoke.include?('raise SystemExit("empty font subset license")') &&
+          smoke.include?('binary = Path(archive.extract(executable, work))'),
+          "#{name} must check the packaged font subsetter and its license")
+  assert!(smoke.include?('source_font = Path("flutter/engine/src/flutter/txt/third_party/fonts/Roboto-Regular.ttf").resolve()') &&
+          smoke.include?('subprocess.run([str(binary.resolve()), str(output_font), str(source_font)],') &&
+          smoke.include?('input="65 66\n", text=True, check=True)') &&
+          smoke.include?('if not 0 < output_font.stat().st_size < source_font.stat().st_size:') &&
+          smoke.include?('raise SystemExit("font subset did not produce a smaller non-empty font")'),
+          "#{name} must run the packaged font subsetter on Roboto and verify a smaller non-empty font")
 end
 windows_sdk_versions = %w[
   dart-sdk/build/vs_toolchain.py

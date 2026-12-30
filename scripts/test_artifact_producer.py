@@ -63,7 +63,7 @@ class CatalogV4Fixtures(unittest.TestCase):
                                  trust, **pins)[0]
 
     def test_same_engine_distinct_catalogs_maven_and_installed_sdk_bytes(self):
-        distinct = {name: set() for name in ('catalog', 'identity', 'sdk', 'patch', 'pom', 'jar')}
+        distinct = {name: set() for name in ('catalog', 'identity', 'sdk', 'patch', 'font', 'pom', 'jar')}
         for profile, expected in self.matrix.items():
             catalog = self.verify(profile)
             self.assertEqual(catalog['engine_revision'], fixtures.ENGINE)
@@ -85,13 +85,14 @@ class CatalogV4Fixtures(unittest.TestCase):
             common = self.root / expected['store_path']
             for name, route in (
                     ('sdk', sdk_route('linux-x64')), ('patch', 'tools/patch-linux-x64.zip'),
+                    ('font', ENGINE_PREFIX + 'darwin-arm64/font-subset.zip'),
                     ('pom', maven_route('flutter_embedding_release', 'pom', custom=True)),
                     ('jar', maven_route('flutter_embedding_release', 'jar', custom=True))):
                 entry = next(item for item in catalog['artifacts'] if item['path'] == route)
                 path = common / producer.relative_path(entry, catalog)
                 self.assertEqual(ac._sha256_file(path), (entry['sha256'], entry['size']))
                 distinct[name].add(entry['sha256'])
-                if name in ('sdk', 'patch'):
+                if name in ('sdk', 'patch', 'font'):
                     index = common / 'members' / (entry['members']['sha256'] + '.tsv')
                     self.assertEqual(ac._sha256_file(index), (entry['members']['sha256'], entry['members']['size']))
                     self.assertEqual(members.render(members.measure_zip(path)), index.read_bytes())
@@ -559,6 +560,45 @@ class MemberIndexTest(unittest.TestCase):
         directory = tempfile.TemporaryDirectory(prefix='p2-members-tests-')
         self.addCleanup(directory.cleanup)
         self.archive = Path(directory.name) / 'members.zip'
+
+    def test_font_tool_archives_index_current_and_legacy_members(self):
+        for host in ('linux-x64', 'darwin-arm64', 'windows-arm64'):
+            route = ENGINE_PREFIX + f'{host}/font-subset.zip'
+            entries = fixtures._archive_entries(route, host, 'hardened')
+            tool = 'font-subset.exe' if host.startswith('windows-') else 'font-subset'
+            expected = {tool, 'LICENSE.font_subset.md'}
+            if host.startswith('darwin-'):
+                expected.add('without_entitlements.txt')
+            self.assertEqual(set(entries), expected)
+            for legacy in (False, True):
+                with self.subTest(host=host, legacy=legacy):
+                    if legacy:
+                        entries['const_finder.dart.snapshot'] = fixtures._file(b'legacy kernel')
+                    fixtures._zip(self.archive, entries)
+                    indexed = producer._checked_members(self.archive, route, host)
+                    self.assertEqual(set(indexed), set(entries))
+                    for name, (_, contents) in entries.items():
+                        self.assertEqual(indexed[name].sha256, hashlib.sha256(contents).hexdigest())
+
+    def test_font_archives_require_the_host_tool_and_a_valid_snapshot_if_present(self):
+        route = ENGINE_PREFIX + 'linux-x64/font-subset.zip'
+        tool = fixtures._script('font tool')
+        regular = fixtures._file(b'bytes')
+        snapshot = 'const_finder.dart.snapshot'
+        for entries, error in (
+            ({snapshot: regular}, 'missing regular member font-subset'),
+            ({'font-subset': fixtures._file(b'')}, 'missing regular member font-subset'),
+            ({'font-subset': regular}, 'not executable'),
+            ({'font-subset': tool, snapshot: fixtures._file(b'')}, 'missing regular member const_finder'),
+            ({'font-subset': tool, snapshot: (stat.S_IFLNK | 0o777, b'font-subset')}, 'missing regular member const_finder'),
+            ({'font-subset': tool, snapshot + '/': (stat.S_IFDIR | 0o755, b'')}, 'missing regular member const_finder'),
+        ):
+            with self.subTest(entries=entries), self.assertRaisesRegex(producer.ProducerError, error):
+                fixtures._zip(self.archive, entries)
+                producer._checked_members(self.archive, route, 'linux-x64')
+        fixtures._zip(self.archive, {'font-subset': tool})
+        with self.assertRaisesRegex(producer.ProducerError, 'missing regular member font-subset.exe'):
+            producer._checked_members(self.archive, ENGINE_PREFIX + 'windows-x64/font-subset.zip', 'windows-x64')
 
     def test_confined_multihop_framework_links_have_exact_digest(self):
         fixtures._zip(self.archive, fixtures._framework(b'binary', macos=True))

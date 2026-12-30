@@ -569,6 +569,7 @@ jobs:
               test/general.shard/cache_test.dart \
               test/general.shard/build_system/targets/assets_test.dart \
               test/general.shard/build_system/targets/common_test.dart \
+              test/general.shard/build_system/targets/icon_tree_shaker_test.dart \
               test/general.shard/build_system/targets/macos_test.dart \
               test/general.shard/compile_batch_test.dart \
               test/commands.shard/hermetic/build_macos_test.dart
@@ -1257,6 +1258,7 @@ jobs:
           pkg/dart2bytecode/test/full_replacement_test.dart
           pkg/dart2bytecode/test/native_assets_profile_test.dart
           pkg/frontend_server/test/shorebird_native_assets_descriptor_test.dart
+          pkg/frontend_server/test/recorded_uses_test.dart
           pkg/dart2bytecode/test/shorebird_ios_full_replacement_target_test.dart
           pkg/frontend_server/test/shorebird_ios_full_replacement_target_test.dart
           pkg/vm/test/shorebird_ios_full_replacement_target_test.dart
@@ -1578,6 +1580,7 @@ jobs:
           xcodebuild/ReleaseARM64/dart-sdk/bin/dart --packages=.dart_tool/package_config.json
           third_party/pkg/test/pkgs/test/bin/test.dart
           pkg/frontend_server/test/shorebird_native_assets_descriptor_test.dart
+          pkg/frontend_server/test/recorded_uses_test.dart
           pkg/dart2bytecode/test/shorebird_ios_full_replacement_target_test.dart
           pkg/frontend_server/test/shorebird_ios_full_replacement_target_test.dart
           pkg/vm/test/shorebird_ios_full_replacement_target_test.dart
@@ -1844,6 +1847,7 @@ jobs:
           xcodebuild/ReleaseX64/dart-sdk/bin/dart --packages=.dart_tool/package_config.json
           third_party/pkg/test/pkgs/test/bin/test.dart
           pkg/frontend_server/test/shorebird_native_assets_descriptor_test.dart
+          pkg/frontend_server/test/recorded_uses_test.dart
           pkg/dart2bytecode/test/shorebird_ios_full_replacement_target_test.dart
           pkg/frontend_server/test/shorebird_ios_full_replacement_target_test.dart
           pkg/vm/test/shorebird_ios_full_replacement_target_test.dart
@@ -2126,6 +2130,7 @@ jobs:
           out/ReleaseX64/dart-sdk/bin/dart.exe --packages=.dart_tool/package_config.json
           third_party/pkg/test/pkgs/test/bin/test.dart
           pkg/frontend_server/test/shorebird_native_assets_descriptor_test.dart
+          pkg/frontend_server/test/recorded_uses_test.dart
           pkg/dart2bytecode/test/shorebird_ios_full_replacement_target_test.dart
           pkg/frontend_server/test/shorebird_ios_full_replacement_target_test.dart
           pkg/vm/test/shorebird_ios_full_replacement_target_test.dart
@@ -2341,7 +2346,6 @@ jobs:
             flutter/tools/font_subset:font_subset \
             flutter/build/dart:dart_sdk \
             flutter/flutter_frontend_server:frontend_server \
-            flutter/tools/const_finder:const_finder \
             flutter/sky/packages/sky_engine:sky_engine \
             flutter/impeller/compiler:impellerc \
             flutter/shell/common/shorebird:shorebird_unittests \
@@ -2533,23 +2537,20 @@ jobs:
           cp "$font_zip" "$mirror_root/linux-x64/font-subset.zip"
           test -f "$mirror_root/linux-x64/font-subset.zip"
           font_smoke_dir="$(mktemp -d)"
-          font_dart="$(find "$out" -maxdepth 3 -type f -name dartvm -print -quit)"
-          test -n "$font_dart"
-          python3 - artifacts/linux-engine/font-subset.zip "$font_smoke_dir" "$font_dart" <<'PYFONT'
+          python3 - artifacts/linux-engine/font-subset.zip "$font_smoke_dir" <<'PYFONT'
           from pathlib import Path
-          import os
           import subprocess
           import sys
           import zipfile
 
-          archive_path, work, dart = map(Path, sys.argv[1:])
-          executable = "font-subset.exe" if os.name == "nt" else "font-subset"
+          archive_path, work = map(Path, sys.argv[1:])
+          executable = "font-subset"
           with zipfile.ZipFile(archive_path) as archive:
-              for name in (executable, "const_finder.dart.snapshot"):
-                  if archive.getinfo(name).file_size == 0:
-                      raise SystemExit(f"empty font tool: {name}")
-              archive.extractall(work)
-          binary = work / executable
+              if archive.getinfo(executable).file_size == 0:
+                  raise SystemExit(f"empty font tool: {executable}")
+              if not archive.read("LICENSE.font_subset.md").strip():
+                  raise SystemExit("empty font subset license")
+              binary = Path(archive.extract(executable, work))
           binary.chmod(0o755)
           source_font = Path("flutter/engine/src/flutter/txt/third_party/fonts/Roboto-Regular.ttf").resolve()
           output_font = (work / "subset.ttf").resolve()
@@ -2557,9 +2558,6 @@ jobs:
                          input="65 66\n", text=True, check=True)
           if not 0 < output_font.stat().st_size < source_font.stat().st_size:
               raise SystemExit("font subset did not produce a smaller non-empty font")
-          subprocess.run([str(dart.resolve()), str((work / "const_finder.dart.snapshot").resolve()),
-                          "--kernel-file=unused.dill", "--class-library-uri=package:unused", "--class-name=Unused", "--help"],
-                         check=True, stdout=subprocess.DEVNULL)
           PYFONT
           cat > artifacts/linux-engine/manifest.json <<EOF
           {
@@ -3577,23 +3575,20 @@ jobs:
           cp "$font_zip" "$mirror_root/darwin-${{ matrix.arch }}/font-subset.zip"
           test -f "$mirror_root/darwin-${{ matrix.arch }}/font-subset.zip"
           font_smoke_dir="$(mktemp -d)"
-          font_dart="$(find "$out" -maxdepth 3 -type f -name dartvm -print -quit)"
-          test -n "$font_dart"
-          python3 - artifacts/macos-engine/font-subset.zip "$font_smoke_dir" "$font_dart" <<'PYFONT'
+          python3 - artifacts/macos-engine/font-subset.zip "$font_smoke_dir" <<'PYFONT'
           from pathlib import Path
-          import os
           import subprocess
           import sys
           import zipfile
 
-          archive_path, work, dart = map(Path, sys.argv[1:])
-          executable = "font-subset.exe" if os.name == "nt" else "font-subset"
+          archive_path, work = map(Path, sys.argv[1:])
+          executable = "font-subset"
           with zipfile.ZipFile(archive_path) as archive:
-              for name in (executable, "const_finder.dart.snapshot"):
-                  if archive.getinfo(name).file_size == 0:
-                      raise SystemExit(f"empty font tool: {name}")
-              archive.extractall(work)
-          binary = work / executable
+              if archive.getinfo(executable).file_size == 0:
+                  raise SystemExit(f"empty font tool: {executable}")
+              if not archive.read("LICENSE.font_subset.md").strip():
+                  raise SystemExit("empty font subset license")
+              binary = Path(archive.extract(executable, work))
           binary.chmod(0o755)
           source_font = Path("flutter/engine/src/flutter/txt/third_party/fonts/Roboto-Regular.ttf").resolve()
           output_font = (work / "subset.ttf").resolve()
@@ -3601,9 +3596,6 @@ jobs:
                          input="65 66\n", text=True, check=True)
           if not 0 < output_font.stat().st_size < source_font.stat().st_size:
               raise SystemExit("font subset did not produce a smaller non-empty font")
-          subprocess.run([str(dart.resolve()), str((work / "const_finder.dart.snapshot").resolve()),
-                          "--kernel-file=unused.dill", "--class-library-uri=package:unused", "--class-name=Unused", "--help"],
-                         check=True, stdout=subprocess.DEVNULL)
           PYFONT
           cat > artifacts/macos-engine/manifest.json <<EOF
           {
@@ -4239,7 +4231,7 @@ jobs:
           $results = Join-Path $env:GITHUB_WORKSPACE 'artifacts/windows-native-cache-tests'
           New-Item -ItemType Directory -Force $results | Out-Null
           Remove-Item -Force -ErrorAction SilentlyContinue "$results/*.log", "$results/*.xml", "$results/shorebird-list.txt"
-          ninja -C out/windows_release_x64 flutter/build/archives:windows_flutter flutter/tools/font_subset:font_subset flutter/shell/common/shorebird:shorebird_unittests flutter/shell/platform/embedder:embedder_unittests flutter/shell/platform/windows:flutter_windows_unittests flutter/build/dart:dart_sdk flutter/flutter_frontend_server:frontend_server flutter/tools/const_finder:const_finder flutter/sky/packages/sky_engine:sky_engine flutter/shell/platform/windows:windows flutter/build/archives:flutter_patched_sdk flutter/impeller/compiler:impellerc 2>&1 | Tee-Object -FilePath "$results/build.log"
+          ninja -C out/windows_release_x64 flutter/build/archives:windows_flutter flutter/tools/font_subset:font_subset flutter/shell/common/shorebird:shorebird_unittests flutter/shell/platform/embedder:embedder_unittests flutter/shell/platform/windows:flutter_windows_unittests flutter/build/dart:dart_sdk flutter/flutter_frontend_server:frontend_server flutter/sky/packages/sky_engine:sky_engine flutter/shell/platform/windows:windows flutter/build/archives:flutter_patched_sdk flutter/impeller/compiler:impellerc 2>&1 | Tee-Object -FilePath "$results/build.log"
           if ($LASTEXITCODE) { throw 'Windows engine and native cache test build failed' }
 
       - name: Verify Windows engine args
@@ -4436,23 +4428,20 @@ jobs:
           cp "$font_zip" "$font_mirror/font-subset.zip"
           test -f "$font_mirror/font-subset.zip"
           font_smoke_dir="$(mktemp -d)"
-          font_dart="$(find "$out" -maxdepth 3 -type f -name dartvm.exe -print -quit)"
-          test -n "$font_dart"
-          python3 - artifacts/windows-engine/font-subset.zip "$font_smoke_dir" "$font_dart" <<'PYFONT'
+          python3 - artifacts/windows-engine/font-subset.zip "$font_smoke_dir" <<'PYFONT'
           from pathlib import Path
-          import os
           import subprocess
           import sys
           import zipfile
 
-          archive_path, work, dart = map(Path, sys.argv[1:])
-          executable = "font-subset.exe" if os.name == "nt" else "font-subset"
+          archive_path, work = map(Path, sys.argv[1:])
+          executable = "font-subset.exe"
           with zipfile.ZipFile(archive_path) as archive:
-              for name in (executable, "const_finder.dart.snapshot"):
-                  if archive.getinfo(name).file_size == 0:
-                      raise SystemExit(f"empty font tool: {name}")
-              archive.extractall(work)
-          binary = work / executable
+              if archive.getinfo(executable).file_size == 0:
+                  raise SystemExit(f"empty font tool: {executable}")
+              if not archive.read("LICENSE.font_subset.md").strip():
+                  raise SystemExit("empty font subset license")
+              binary = Path(archive.extract(executable, work))
           binary.chmod(0o755)
           source_font = Path("flutter/engine/src/flutter/txt/third_party/fonts/Roboto-Regular.ttf").resolve()
           output_font = (work / "subset.ttf").resolve()
@@ -4460,9 +4449,6 @@ jobs:
                          input="65 66\n", text=True, check=True)
           if not 0 < output_font.stat().st_size < source_font.stat().st_size:
               raise SystemExit("font subset did not produce a smaller non-empty font")
-          subprocess.run([str(dart.resolve()), str((work / "const_finder.dart.snapshot").resolve()),
-                          "--kernel-file=unused.dill", "--class-library-uri=package:unused", "--class-name=Unused", "--help"],
-                         check=True, stdout=subprocess.DEVNULL)
           PYFONT
           cat > artifacts/windows-engine/manifest.json <<EOF
           {
@@ -4865,6 +4851,7 @@ jobs:
           pkg/dart2bytecode/test/full_replacement_test.dart
           pkg/dart2bytecode/test/native_assets_profile_test.dart
           pkg/frontend_server/test/shorebird_native_assets_descriptor_test.dart
+          pkg/frontend_server/test/recorded_uses_test.dart
           pkg/dart2bytecode/test/shorebird_ios_full_replacement_target_test.dart
           pkg/frontend_server/test/shorebird_ios_full_replacement_target_test.dart
           pkg/vm/test/shorebird_ios_full_replacement_target_test.dart
@@ -5155,6 +5142,7 @@ jobs:
           out/ReleaseARM64/dart-sdk/bin/dart.exe --packages=.dart_tool/package_config.json
           third_party/pkg/test/pkgs/test/bin/test.dart
           pkg/frontend_server/test/shorebird_native_assets_descriptor_test.dart
+          pkg/frontend_server/test/recorded_uses_test.dart
           pkg/dart2bytecode/test/shorebird_ios_full_replacement_target_test.dart
           pkg/frontend_server/test/shorebird_ios_full_replacement_target_test.dart
           pkg/vm/test/shorebird_ios_full_replacement_target_test.dart
@@ -5396,7 +5384,6 @@ jobs:
             flutter/tools/font_subset:font_subset \
             flutter/build/dart:dart_sdk \
             flutter/flutter_frontend_server:frontend_server \
-            flutter/tools/const_finder:const_finder \
             flutter/sky/packages/sky_engine:sky_engine \
             flutter/impeller/compiler:impellerc \
             flutter/shell/common/shorebird:shorebird_unittests \
@@ -5595,23 +5582,20 @@ jobs:
           cp "$font_zip" "$mirror_root/linux-arm64/font-subset.zip"
           test -f "$mirror_root/linux-arm64/font-subset.zip"
           font_smoke_dir="$(mktemp -d)"
-          font_dart="$(find "$out" -maxdepth 3 -type f -name dartvm -print -quit)"
-          test -n "$font_dart"
-          python3 - artifacts/linux-engine/font-subset.zip "$font_smoke_dir" "$font_dart" <<'PYFONT'
+          python3 - artifacts/linux-engine/font-subset.zip "$font_smoke_dir" <<'PYFONT'
           from pathlib import Path
-          import os
           import subprocess
           import sys
           import zipfile
 
-          archive_path, work, dart = map(Path, sys.argv[1:])
-          executable = "font-subset.exe" if os.name == "nt" else "font-subset"
+          archive_path, work = map(Path, sys.argv[1:])
+          executable = "font-subset"
           with zipfile.ZipFile(archive_path) as archive:
-              for name in (executable, "const_finder.dart.snapshot"):
-                  if archive.getinfo(name).file_size == 0:
-                      raise SystemExit(f"empty font tool: {name}")
-              archive.extractall(work)
-          binary = work / executable
+              if archive.getinfo(executable).file_size == 0:
+                  raise SystemExit(f"empty font tool: {executable}")
+              if not archive.read("LICENSE.font_subset.md").strip():
+                  raise SystemExit("empty font subset license")
+              binary = Path(archive.extract(executable, work))
           binary.chmod(0o755)
           source_font = Path("flutter/engine/src/flutter/txt/third_party/fonts/Roboto-Regular.ttf").resolve()
           output_font = (work / "subset.ttf").resolve()
@@ -5619,9 +5603,6 @@ jobs:
                          input="65 66\n", text=True, check=True)
           if not 0 < output_font.stat().st_size < source_font.stat().st_size:
               raise SystemExit("font subset did not produce a smaller non-empty font")
-          subprocess.run([str(dart.resolve()), str((work / "const_finder.dart.snapshot").resolve()),
-                          "--kernel-file=unused.dill", "--class-library-uri=package:unused", "--class-name=Unused", "--help"],
-                         check=True, stdout=subprocess.DEVNULL)
           PYFONT
           cat > artifacts/linux-engine/manifest.json <<EOF
           {
@@ -5850,7 +5831,7 @@ jobs:
           $results = Join-Path $env:GITHUB_WORKSPACE 'artifacts/windows-native-cache-tests'
           New-Item -ItemType Directory -Force $results | Out-Null
           Remove-Item -Force -ErrorAction SilentlyContinue "$results/*.log", "$results/*.xml", "$results/shorebird-list.txt"
-          ninja -C out/windows_release_arm64 flutter/build/archives:windows_flutter flutter/tools/font_subset:font_subset flutter/shell/common/shorebird:shorebird_unittests flutter/shell/platform/embedder:embedder_unittests flutter/shell/platform/windows:flutter_windows_unittests flutter/build/dart:dart_sdk flutter/flutter_frontend_server:frontend_server flutter/tools/const_finder:const_finder flutter/sky/packages/sky_engine:sky_engine flutter/shell/platform/windows:windows flutter/build/archives:flutter_patched_sdk flutter/impeller/compiler:impellerc 2>&1 | Tee-Object -FilePath "$results/build.log"
+          ninja -C out/windows_release_arm64 flutter/build/archives:windows_flutter flutter/tools/font_subset:font_subset flutter/shell/common/shorebird:shorebird_unittests flutter/shell/platform/embedder:embedder_unittests flutter/shell/platform/windows:flutter_windows_unittests flutter/build/dart:dart_sdk flutter/flutter_frontend_server:frontend_server flutter/sky/packages/sky_engine:sky_engine flutter/shell/platform/windows:windows flutter/build/archives:flutter_patched_sdk flutter/impeller/compiler:impellerc 2>&1 | Tee-Object -FilePath "$results/build.log"
           if ($LASTEXITCODE) { throw 'Windows engine and native cache test build failed' }
 
       - name: Verify Windows engine args
@@ -6059,23 +6040,20 @@ jobs:
           cp "$font_zip" "$font_mirror/font-subset.zip"
           test -f "$font_mirror/font-subset.zip"
           font_smoke_dir="$(mktemp -d)"
-          font_dart="$(find "$out" -maxdepth 3 -type f -name dartvm.exe -print -quit)"
-          test -n "$font_dart"
-          "$NATIVE_PYTHON" - artifacts/windows-engine/font-subset.zip "$font_smoke_dir" "$font_dart" <<'PYFONT'
+          "$NATIVE_PYTHON" - artifacts/windows-engine/font-subset.zip "$font_smoke_dir" <<'PYFONT'
           from pathlib import Path
-          import os
           import subprocess
           import sys
           import zipfile
 
-          archive_path, work, dart = map(Path, sys.argv[1:])
-          executable = "font-subset.exe" if os.name == "nt" else "font-subset"
+          archive_path, work = map(Path, sys.argv[1:])
+          executable = "font-subset.exe"
           with zipfile.ZipFile(archive_path) as archive:
-              for name in (executable, "const_finder.dart.snapshot"):
-                  if archive.getinfo(name).file_size == 0:
-                      raise SystemExit(f"empty font tool: {name}")
-              archive.extractall(work)
-          binary = work / executable
+              if archive.getinfo(executable).file_size == 0:
+                  raise SystemExit(f"empty font tool: {executable}")
+              if not archive.read("LICENSE.font_subset.md").strip():
+                  raise SystemExit("empty font subset license")
+              binary = Path(archive.extract(executable, work))
           binary.chmod(0o755)
           source_font = Path("flutter/engine/src/flutter/txt/third_party/fonts/Roboto-Regular.ttf").resolve()
           output_font = (work / "subset.ttf").resolve()
@@ -6083,9 +6061,6 @@ jobs:
                          input="65 66\n", text=True, check=True)
           if not 0 < output_font.stat().st_size < source_font.stat().st_size:
               raise SystemExit("font subset did not produce a smaller non-empty font")
-          subprocess.run([str(dart.resolve()), str((work / "const_finder.dart.snapshot").resolve()),
-                          "--kernel-file=unused.dill", "--class-library-uri=package:unused", "--class-name=Unused", "--help"],
-                         check=True, stdout=subprocess.DEVNULL)
           PYFONT
           cat > artifacts/windows-engine/manifest.json <<EOF
           {

@@ -148,8 +148,11 @@ def _archive_entries(route: str, host: str, profile: str) -> dict[str, tuple[int
     if name.startswith('patch-'):
         return {'patch' + suffix: _script(f'{label} patch', windows=windows)}
     if name == 'font-subset.zip':
-        return {'font-subset' + suffix: _script(f'{label} font-subset', windows=windows),
-                'const_finder.dart.snapshot': _file(marker)}
+        entries = {'font-subset' + suffix: _script(f'{label} font-subset', windows=windows),
+                   'LICENSE.font_subset.md': _file(marker)}
+        if host.startswith('darwin-'):
+            entries['without_entitlements.txt'] = _file(b'font-subset\n')
+        return entries
     if name.startswith('flutter_patched_sdk'):
         return {f'{name[:-4]}/platform_strong.dill': _file(marker)}
     if route.endswith('/ios-release/artifacts.zip'):

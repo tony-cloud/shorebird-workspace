@@ -25,6 +25,14 @@ class Arm64WorkflowContractTest(unittest.TestCase):
         source = WORKFLOW.read_text()
         controls = [
             ('cli-runner', edit_job(source, 'cli-artifacts', 'os: ubuntu-24.04-arm', 'os: ubuntu-latest'), 'missing CLI target linux/arm64'),
+            ('icon-tree-shaker', edit_job(source, 'cli-artifacts', 'test/general.shard/build_system/targets/icon_tree_shaker_test.dart', ''), 'must run test/general.shard/build_system/targets/icon_tree_shaker_test.dart'),
+            ('recorded-uses', edit_job(source, 'custom-dart-sdk-linux-arm64', 'pkg/frontend_server/test/recorded_uses_test.dart', ''), 'must test frontend server recorded uses'),
+            ('const-finder-target', edit_job(source, 'linux-engine-arm64', 'flutter/tools/font_subset:font_subset', 'flutter/tools/font_subset:font_subset flutter/tools/const_finder:const_finder'), 'obsolete const finder target'),
+            ('const-finder-probe', edit_job(source, 'macos-engine', 'archive.extract(executable, work)', 'archive.extract("const_finder.dart.snapshot", work)'), 'obsolete const finder target'),
+            ('font-license', edit_job(source, 'linux-engine', 'LICENSE.font_subset.md', 'LICENSE.md'), 'must check the packaged font subsetter and its license'),
+            ('font-exe', edit_job(source, 'windows-engine', 'executable = "font-subset.exe"', 'executable = "font-subset"'), 'must check the packaged font subsetter and its license'),
+            ('font-invocation', edit_job(source, 'windows-engine-arm64', 'str(binary.resolve()), str(output_font)', '"echo", str(output_font)'), 'must run the packaged font subsetter on Roboto'),
+            ('font-size', edit_job(source, 'linux-engine-arm64', '0 < output_font.stat().st_size < source_font.stat().st_size', 'output_font.exists()'), 'must run the packaged font subsetter on Roboto'),
             ('linux-gn', edit_job(source, 'linux-engine-arm64', '--linux-cpu=arm64', '--linux-cpu=x64'), 'explicit ARM64 engine and Rust targets'),
             ('windows-rust', edit_job(source, 'windows-engine-arm64', 'rustup target add aarch64-pc-windows-msvc', 'rustup target add x86_64-pc-windows-msvc'), 'explicit ARM64 engine and Rust targets'),
             # Mutate the migrated P4 desktop lifecycle step to verify both the

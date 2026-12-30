@@ -395,7 +395,12 @@ def _checked_members(archive: Path, route: str, host: str) -> dict[str, am.Membe
         executable.add('patch' + suffix)
     if route.endswith('/font-subset.zip'):
         executable.add('font-subset' + suffix)
-        files.add('const_finder.dart.snapshot')
+        # Older bundles ship the kernel reader. The signed index omits directories,
+        # so check the ZIP namespace too before treating the snapshot as absent.
+        snapshot = 'const_finder.dart.snapshot'
+        with zipfile.ZipFile(archive) as font_zip:
+            if any(name.partition('/')[0].casefold() == snapshot for name in font_zip.namelist()):
+                files.add(snapshot)
     if any(route == ENGINE_PREFIX + f'{name}/artifacts.zip' for name in HOSTS):
         files.add('frontend_server_aot.dart.snapshot')
         executable.add('gen_snapshot' + suffix)

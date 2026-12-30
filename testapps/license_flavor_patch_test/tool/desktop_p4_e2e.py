@@ -1145,7 +1145,6 @@ class DesktopP4Lifecycle:
             out / f'dart-sdk/bin/dart{exe}',
             out / f'dart-sdk/bin/dartaotruntime{exe}',
             out / 'dart-sdk/bin/snapshots/frontend_server_aot.dart.snapshot',
-            out / 'gen/const_finder.dart.snapshot',
             out / f'font-subset{exe}',
             out / 'icudtl.dat',
             out / 'zip_archives/flutter_patched_sdk_product.zip',
@@ -1495,7 +1494,6 @@ Write-Output ("SHA256=" + $digest)
             # in `<host>-release/` (the directory used by `--release` builds).
             host_members = {
                 'frontend_server_aot.dart.snapshot': out / 'dart-sdk/bin/snapshots/frontend_server_aot.dart.snapshot',
-                'const_finder.dart.snapshot': out / 'gen/const_finder.dart.snapshot',
                 'icudtl.dat': out / 'icudtl.dat',
                 f'impellerc{exe}': out / f'impellerc{exe}',
             }

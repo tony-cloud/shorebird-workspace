@@ -37,7 +37,7 @@ FULL_MUTATIONS = """
     ffi-cache-out-of-range ffi-cache-wrong-kind wide-ffi-cache-out-of-range resolve-cache-out-of-range
     resolve-missing-annotation-push resolve-wrong-annotation external-pool external-opcode
     external-wide-opcode unknown-opcode truncated-ffi truncated-wide-ffi truncated-resolve
-    truncated-wide-resolve closure-missing-pragma reserved-assets-carrier
+    truncated-wide-resolve closure-missing-pragma profiled-in-canonical reserved-assets-carrier
 """.split()
 CASE_IDS = {
     'callouts': {'body-baseline', 'structural-baseline', 'ordinary-assets', 'structural-execution',

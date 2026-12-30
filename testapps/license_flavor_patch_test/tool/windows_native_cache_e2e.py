@@ -735,7 +735,7 @@ def preflight(args):
     target = args.engine_src / 'out' / args.target_engine
     required = [host / 'dart-sdk/bin/dart.exe', host / 'dart-sdk/bin/dartaotruntime.exe',
                 host / 'dart-sdk/bin/snapshots/frontend_server_aot.dart.snapshot',
-                host / 'gen/const_finder.dart.snapshot', host / 'font-subset.exe',
+                host / 'font-subset.exe',
                 host / 'flutter_windows.dll', host / 'flutter_windows.dll.lib',
                 host / 'icudtl.dat', host / 'flutter_windows.h',
                 host / 'flutter_export.h', host / 'flutter_messenger.h',
@@ -1523,7 +1523,7 @@ def main(argv=None):
                           'target_arch': args.arch, 'runtime_arch': runtime_arch(args),
                           'requires': ['Windows ' + args.arch + ' native interactive desktop', 'VS desktop C++/CMake', 'Go', 'Git',
                                        'populated CLI/Flutter package configs and private-copyable pub/cache',
-                                       'prebuilt host create_sdk Dart SDK/frontend_server/gen_snapshot/const_finder/font-subset',
+                                       'prebuilt host create_sdk Dart SDK/frontend_server/gen_snapshot/font-subset',
                                        'Shorebird Windows DLL/import library/headers/cpp_client_wrapper and product platform dill',
                                        'public updater patch.exe'],
                           'lifecycle': ['actual CLI release free', 'real updater registration', 'actual CLI patch pro',

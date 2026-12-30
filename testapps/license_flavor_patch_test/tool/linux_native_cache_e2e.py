@@ -355,7 +355,7 @@ def preflight(args):
     host, target = (args.engine_src / 'out' / name for name in (args.host_engine, args.target_engine))
     required = [host / 'dart-sdk/bin/dart', host / 'dart-sdk/bin/dartaotruntime',
                 host / 'dart-sdk/bin/snapshots/frontend_server_aot.dart.snapshot',
-                host / 'gen/const_finder.dart.snapshot', host / 'font-subset',
+                host / 'font-subset',
                 host / 'libflutter_linux_gtk.so', host / 'flutter_linux/flutter_linux.h',
                 host / 'icudtl.dat', host / 'gen/dart-pkg/sky_engine/pubspec.yaml',
                 target / 'flutter_patched_sdk/platform_strong.dill',
@@ -869,7 +869,7 @@ def main(argv=None):
                           'target_arch': args.arch, 'runtime_arch': runtime_arch(args),
             'requires': ['Linux ' + args.arch + ' native X11/DBus session', 'GTK/libcurl/GLib/keyutils development libraries',
                          'anonymous kernel session keyrings permitted', 'Go, Git, CMake, Ninja, clang++, Xvfb/xauth',
-                         'prebuilt matching full Dart SDK/frontend/gen_snapshot/const_finder/font-subset',
+                         'prebuilt matching full Dart SDK/frontend/gen_snapshot/font-subset',
                          'Linux GTK library/public headers/ICU/sky_engine and release product platform dill',
                          'populated CLI/Flutter configs and copyable caches', 'public updater patch and provider probe'],
             'lifecycle': ['actual CLI free release + genuine updater registration', 'actual CLI pro patch',

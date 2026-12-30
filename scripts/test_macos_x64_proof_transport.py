@@ -118,8 +118,8 @@ class PreparedTransportTest(unittest.TestCase):
         self.assertEqual(root, self.root)
         self.assertEqual(set(manifest['suites']), set(transport.SUITES))
         self.assertFalse(root.exists())
-        self.assertEqual(sum(transport.CASE_COUNTS.values()), 82)
-        self.assertEqual(transport.CASE_COUNTS, {'callouts': 8, 'callbacks': 8, 'full': 66})
+        self.assertEqual(sum(transport.CASE_COUNTS.values()), 84)
+        self.assertEqual(transport.CASE_COUNTS, {'callouts': 8, 'callbacks': 8, 'full': 68})
         self.assertEqual(transport.HARNESSES['callbacks'], 'product_ffi_callback_test')
         self.assertEqual(transport.RUNTIME['callbacks'],
                          ['libcallback_fixture.dylib', 'baseline.snapshot', 'compiled_controls.snapshot'])
@@ -147,8 +147,10 @@ class PreparedTransportTest(unittest.TestCase):
     def test_same_count_case_substitution_rejected_in_each_suite(self):
         original = self.entries.copy()
         for suite, target in [('callouts', 'ordinary-assets'), ('callbacks', 'listener'),
-                              ('full', 'from-dill-reject-missing-full')]:
-            with self.subTest(suite=suite):
+                              ('full', 'from-dill-reject-missing-full'),
+                              ('full', 'source-reject-profiled-in-canonical'),
+                              ('full', 'from-dill-reject-profiled-in-canonical')]:
+            with self.subTest(suite=suite, target=target):
                 self.entries = original.copy()
                 self.edit_suite(suite, lambda data: next(
                     case for case in data['test_cases'] if case['id'] == target).update(id='async-runtime'))

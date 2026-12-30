@@ -94,10 +94,35 @@ The public certificate fingerprint is an uppercase 40-character SHA-1. This
 command creates an external SHA-256 sidecar and verifies its own result. Each
 suite keeps four exact original build copies under `original-inputs/`, explicitly
 `provenance-only-never-executed`, and binds them to the unsigned CI build
-manifest. The separate signed runtime inventory contains 7 callout, 7 callback,
-and 4 full-suite Mach-Os. Only each suite's private signed harness can execute a
-case. The archive includes the exact SDK-prepared input manifests and their
-complete immutable inventories; no arbitrary additional root files are accepted.
+manifest. For Dart 3.14.4 stable, the transport requires these signed Mach-O
+files relative to each suite directory.
+
+| Suite | Signed harness | Signed library and snapshots |
+| --- | --- | --- |
+| `callouts` (7) | `strict-signing/product_ffi_test` | `libfixture.dylib`, `body.snapshot`, `structural.snapshot`, `ordinary-assets.snapshot`, `full.snapshot`, `full-from-dill.snapshot` |
+| `callbacks` (4) | `strict-signing/product_ffi_callback_test` | `libcallback_fixture.dylib`, `baseline.snapshot`, `compiled_controls.snapshot` |
+| `full` (4) | `strict-signing/product_full_ffi_test` | `libreleased_full_ffi.dylib`, `native-source.snapshot`, `native-from-dill.snapshot` |
+
+The callback suite also requires `listener.dart` and `listener.bytecode` as
+immutable inputs outside the signed inventory. It rejects extra snapshots.
+Only each suite's private signed harness can execute a case. The archive includes
+the exact SDK-prepared input manifests and their complete immutable inventories.
+The transport rejects additional root files.
+
+## Canonical cases for Dart 3.14.4 stable
+
+The native runner must pass all 84 invocations defined in
+`scripts/macos_x64_proof_transport.py`.
+
+- The 8 callouts cover body and structural baselines, ordinary assets,
+  structural execution, and full base and update runs from source and from dill.
+- The 8 callbacks are `runtime`, `aggregates`, `missing-handle-scope`,
+  `handle-result-unwind`, `listener`, `compiled-controls`, `kill`, and
+  `handle-kill`. The stable suite excludes experimental group cases.
+- The 68 full invocations run the same 34 cases for each of `source` and
+  `from-dill`. Each path has 3 positive cases (`base`, `update`, and
+  `cleared-ffi-flag`) and 31 expected rejections, including
+  `reject-profiled-in-canonical`.
 
 ## Reviewed temporary draft and native consumer
 
@@ -129,7 +154,7 @@ root commit with the five external pins. The consumer:
    verifies actual strict signatures, empty entitlements, x64 machine type,
    certificate/team, native Intel/non-Rosetta execution, released entry ranges,
    ABI, hashes, and all exact runtime oracles before accepting each suite.
-6. Requires all 8 callout, 19 callback, and 66 full cases, passing immutable-input
+6. Requires all 8 callout, 8 callback, and 68 full cases, passing immutable-input
    reports, and a final global input/source identity check. Copies reports/logs
    to the artifact directory, then always removes only its inode-bound owned
    canonical root and uploads evidence on success or failure.

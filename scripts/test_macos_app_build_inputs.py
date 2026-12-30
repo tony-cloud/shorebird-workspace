@@ -206,6 +206,8 @@ class MaterializerTest(unittest.TestCase):
         self.assertFalse(result['runtime_acceptance'])
         self.assertEqual(result['status'], 'materialized_unexecuted')
         self.assertEqual(result['host']['arch'], 'arm64')
+        self.assertNotIn('gen/const_finder.dart.snapshot', result['host']['closure_files'])
+        self.assertFalse((root / 'out' / inputs.HOST_NAME / 'gen/const_finder.dart.snapshot').exists())
         self.assertEqual(result['target']['arch'], 'x64')
         self.assertEqual(result['target']['producer'], self.pin['producer'])
         self.assertNotEqual(result['target']['producer']['workspace_commit'],
@@ -303,7 +305,7 @@ class MaterializerTest(unittest.TestCase):
         self.assert_rejected_cleanly()
 
     def test_no_cached_fallback_for_missing_or_modified_host_tools(self):
-        for name in ('impellerc', 'font-subset', 'gen/const_finder.dart.snapshot',
+        for name in ('impellerc', 'font-subset',
                      'dart-sdk/bin/snapshots/frontend_server_aot.dart.snapshot',
                      'gen/dart-pkg/sky_engine/lib/ui/ui.dart'):
             path = self.host / name
@@ -315,6 +317,34 @@ class MaterializerTest(unittest.TestCase):
             path.chmod(0o755 if self.host_manifest['files'][name]['executable'] else 0o644)
         self.put_host('dart-sdk/uninventoried', b'changed')
         self.assert_rejected_cleanly()
+
+    def test_legacy_font_snapshot_must_match_the_exact_external_inventory(self):
+        name = 'gen/const_finder.dart.snapshot'
+        data = b'legacy kernel'
+        self.put_host(name, data)
+        self.assert_rejected_cleanly()  # Added after the current host was pinned.
+        self.host_manifest = inputs.inventory_host(self.host, self.host_provenance, self.root / 'legacy.json')
+        receipt = self.materialize(destination=self.root / 'legacy')
+        entry = {'sha256': sha(data), 'size': len(data), 'executable': False}
+        self.assertEqual(receipt['host']['closure_files'][name], entry)
+        self.assertEqual(receipt['files'][f'out/{inputs.HOST_NAME}/{name}'], entry)
+        self.assertEqual((self.root / 'legacy' / 'out' / inputs.HOST_NAME / name).read_bytes(), data)
+        for contents, executable in ((b'legacy Kernel', False), (data, True)):
+            with self.subTest(contents=contents, executable=executable):
+                self.put_host(name, contents, executable)
+                self.assert_rejected_cleanly()
+        (self.host / name).unlink()
+        self.assert_rejected_cleanly()
+
+    def test_fresh_host_inventory_rejects_empty_or_linked_legacy_font_snapshot(self):
+        path = self.host / 'gen/const_finder.dart.snapshot'
+        path.touch()
+        with self.assertRaisesRegex(ValueError, 'Empty legacy font snapshot'):
+            inputs.host_inventory(self.host)
+        path.unlink()
+        path.symlink_to('missing')
+        with self.assertRaisesRegex(ValueError, 'regular legacy font snapshot'):
+            inputs.host_inventory(self.host)
 
     def test_source_mode_hash_empty_inputs_and_wrong_sdk_revision_are_rejected(self):
         for name, data in [('font-subset', b'tampered'), ('dart-sdk/revision', b'0' * 40),

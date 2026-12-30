@@ -62,7 +62,7 @@ try {
     ninja -j $Jobs -C out/windows_release_arm64 flutter/build/archives:windows_flutter flutter/tools/font_subset:font_subset `
       flutter/shell/common/shorebird:shorebird_unittests flutter/shell/platform/embedder:embedder_unittests `
       flutter/shell/platform/windows:flutter_windows_unittests flutter/build/dart:dart_sdk `
-      flutter/flutter_frontend_server:frontend_server flutter/tools/const_finder:const_finder `
+      flutter/flutter_frontend_server:frontend_server `
       flutter/sky/packages/sky_engine:sky_engine flutter/shell/platform/windows:windows `
       flutter/build/archives:flutter_patched_sdk flutter/impeller/compiler:impellerc 2>&1 | Tee-Object -FilePath "$results/build.log"
   }

@@ -207,7 +207,7 @@ class Build:
             name = 'flutter_patched_sdk.zip'
             self.copy(debug / 'zip_archives' / name, ENGINE_PREFIX + name, 'any', 'any', debug / 'args.gn')
 
-        # Font subsetting includes a Dart kernel snapshot as well as the native helper.
+        # Build the native font tool from the same release sources as the engine.
         release_tools = self.configure_engine('p2_release_tools_' + self.arch, 'release', options, interpreter=True)
         build_targets = ['flutter/tools/font_subset:font_subset']
         if self.host == 'linux-x64':

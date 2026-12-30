@@ -304,7 +304,7 @@ class LocalP4ScopeTest(unittest.TestCase):
             **{route: ({f'{Path(route).stem}/platform_strong.dill': b'dill', SDK_NOTICE: route}, ())
                for route in local.PLATFORM_DILLS},
             host: ({'gen_snapshot': b'compiler', 'frontend_server_aot.dart.snapshot': b'frontend'}, ('gen_snapshot',)),
-            fonts: ({'font-subset': b'subsetter', 'const_finder.dart.snapshot': b'const finder'}, ('font-subset',)),
+            fonts: ({'font-subset': b'subsetter', 'LICENSE.font_subset.md': b'font license'}, ('font-subset',)),
             patch: ({'patch': b'patcher', 'COPYING': b'patch license'}, ('patch',)),
         }
         revision = self.selection['engine_revision']

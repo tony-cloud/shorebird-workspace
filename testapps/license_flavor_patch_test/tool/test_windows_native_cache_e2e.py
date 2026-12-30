@@ -720,6 +720,18 @@ class ExecutionBoundaryTest(unittest.TestCase):
             self.assertEqual(report['failure']['type'], 'FileExistsError')
             self.assertEqual(report['result'], 'failed')
 
+    def test_preflight_requires_font_subset_without_const_finder(self):
+        args = e2e.parser().parse_args([])
+        missing = {'const_finder.dart.snapshot'}
+        with mock.patch.object(Path, 'is_file', lambda path: path.name not in missing), \
+                mock.patch.object(e2e.shutil, 'which', return_value='available'), \
+                mock.patch.object(e2e, 'verify_binary', return_value={}) as verify:
+            e2e.preflight(args)
+            verify.assert_any_call(args.engine_src / 'out' / args.host_engine / 'font-subset.exe', args)
+            missing.add('font-subset.exe')
+            with self.assertRaisesRegex(e2e.FixtureError, 'font-subset.exe'):
+                e2e.preflight(args)
+
     def test_preflight_failure_writes_sanitized_manifest_without_work_or_runtime(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)

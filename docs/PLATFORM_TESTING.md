@@ -612,10 +612,10 @@ Output:
 build/web/main.dart.js
 ```
 
-Running the same web build without `--local-engine` currently fails because the
-prebuilt `const_finder.dart.snapshot` in `flutter/bin/cache` expects a different
-kernel binary format than this workspace Dart SDK emits. Use the local engine
-when validating this workspace's web build artifacts.
+Use the local engine when validating this workspace's web build artifacts.
+Flutter 3.50.4 ships the native font tool without `const_finder.dart.snapshot`.
+On older revisions, a cached snapshot built for a different kernel format can
+break a web build that omits `--local-engine`.
 
 The self-hosted server bundle packaging was also smoke-tested locally for
 `darwin/arm64`: the archive was extracted, the server started with SQLite and

@@ -7,15 +7,15 @@ pins Flutter with macOS SDK selection for Android host tools. The
 [P4 handoff](HARDENING_P4_EXTERNAL_PROGRESS.md) records the earlier revisions
 used by the isolated producers.
 
-The CLI and Flutter pin the custom engine `0b63fbb053c8792c6c45d1ffa531e65f4937d043`.
+The CLI and Flutter pin the custom engine `abce8153932c84e0322803c3dfd16611150945b2`.
 Its ID is the SHA-1 of the following UTF-8 lines, each ending in LF. The three
-commits identify the Dart fork, the Flutter source merge before the engine pin,
+commits identify the Dart fork, the Flutter source commit before the engine pin,
 and the updater, in that order.
 
 ```text
 open-shorebird-toolchain-v1
-db9291d54e3bf8be71c6ca5f0495e90a7d05c2a8
-b926f3819fecdebde228f2198163ff510834d51f
+e5239acff8f2e3ec3cc2cc90aa072ae44cff5b32
+90c9bcb771eb1808a1c70eb01eb1094761a416b2
 fd56a276086e729c2e882438af83e2e67c72ee85
 ```
 
@@ -45,10 +45,10 @@ and watchdog rollback. Production signing and release are separate steps.
 
 | Path | Remote URL | Branch in `.gitmodules` | Pinned commit |
 | --- | --- | --- | --- |
-| `dart-sdk` | `https://github.com/tony-cloud/dart-sdk.git` | `tonycloud/dev` | `db9291d54e3bf8be71c6ca5f0495e90a7d05c2a8` |
+| `dart-sdk` | `https://github.com/tony-cloud/dart-sdk.git` | `tonycloud/dev` | `e5239acff8f2e3ec3cc2cc90aa072ae44cff5b32` |
 | `depot_tools` | `https://chromium.googlesource.com/chromium/tools/depot_tools.git` | `main` | `e154c8eda5e63cbe85a765ae9d06e2b7af05139e` |
-| `flutter` | `https://github.com/tony-cloud/flutter.git` | `tonycloud/dev` | `62abeeb883e57b9fd0a526786962cd9441aa1285` |
-| `shorebird` | `https://github.com/tony-cloud/shorebird.git` | `main` | `c0d053e996541519359732b8ac0287507caf8534` |
+| `flutter` | `https://github.com/tony-cloud/flutter.git` | `tonycloud/dev` | `03292d88d5461136af25f92f740e36010023e7cf` |
+| `shorebird` | `https://github.com/tony-cloud/shorebird.git` | `main` | `6cecb8c0a0309a9277e5b0776050346d7da6df7c` |
 | `shorebird-server` | `https://github.com/tony-cloud/shorebird-server.git` | `main` | `e0c89a04aa1770c963d11cc1f4502ef5153842fc` |
 | `updater` | `https://github.com/tony-cloud/shorebird-updater.git` | `main` | `fd56a276086e729c2e882438af83e2e67c72ee85` |
 

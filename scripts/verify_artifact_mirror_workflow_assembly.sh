@@ -53,13 +53,20 @@ write_font_zip() {
   local content="$3"
   mkdir -p "$(dirname "$zip_path")"
   "$PYTHON_BIN" - "$zip_path" "$executable" "$content" <<'PYFONT'
+from pathlib import Path
+import stat
 import sys
 import zipfile
 
 path, executable, content = sys.argv[1:]
 with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as archive:
-    archive.writestr(executable, content + "\n")
-    archive.writestr("const_finder.dart.snapshot", content + "-matching-kernel\n")
+    tool = zipfile.ZipInfo(executable)
+    tool.create_system = 3
+    tool.external_attr = (stat.S_IFREG | (0o644 if executable.endswith(".exe") else 0o755)) << 16
+    archive.writestr(tool, content + "\n")
+    archive.writestr("LICENSE.font_subset.md", content + "-license\n")
+    if Path(path).parent.name.startswith("darwin-"):
+        archive.writestr("without_entitlements.txt", "font-subset\n")
 PYFONT
   "$ROOT/scripts/write_sha256.sh" "$zip_path"
 }

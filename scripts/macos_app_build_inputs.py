@@ -54,7 +54,8 @@ MAX_METADATA = 8 * 1024**2
 ARM64, X64 = 0x0100000c, 0x01000007
 HOST_NAME, TARGET_NAME = 'macos_release_arm64', 'macos_release_x64'
 HOST_TREES = ('dart-sdk', 'gen/dart-pkg/sky_engine', 'shader_lib')
-HOST_FILES = ('args.gn', 'dartaotruntime', 'font-subset', 'gen/const_finder.dart.snapshot')
+HOST_FILES = ('args.gn', 'dartaotruntime', 'font-subset', 'impellerc')
+LEGACY_FONT_SNAPSHOT = 'gen/const_finder.dart.snapshot'
 HOST_NATIVE = {'dart-sdk/bin/dart': 2, 'dart-sdk/bin/dartaotruntime': 2,
                'dart-sdk/bin/snapshots/frontend_server_aot.dart.snapshot': 6,
                'dart-sdk/bin/snapshots/dart2bytecode.dart.snapshot': 6,
@@ -291,7 +292,15 @@ def bounded_blocks(stream, expected_size, completed=0):
 def host_inventory(root):
     root = Path(root).absolute()
     require(root == root.resolve() and root.is_dir(), 'Host root must be a real directory')
-    names = [*HOST_FILES, 'impellerc']
+    names = list(HOST_FILES)
+    # Inspect the actual host independently of the pin, including dangling links.
+    try:
+        snapshot = (root / LEGACY_FONT_SNAPSHOT).lstat()
+    except FileNotFoundError:
+        pass
+    else:
+        require(stat.S_ISREG(snapshot.st_mode), 'Expected a regular legacy font snapshot')
+        names.append(LEGACY_FONT_SNAPSHOT)
     for name in HOST_TREES:
         tree = root / name
         require(tree.is_dir() and not tree.is_symlink(), 'Missing complete host tree')
@@ -304,6 +313,8 @@ def host_inventory(root):
     result, total = {}, 0
     for name in sorted(names):
         with host_file(root, name) as (stream, info):
+            if name == LEGACY_FONT_SNAPSHOT:
+                require(info.st_size > 0, 'Empty legacy font snapshot')
             h = hashlib.sha256()
             for block in bounded_blocks(stream, info.st_size, total):
                 h.update(block)
@@ -321,7 +332,7 @@ def validate_host(root, manifest):
             and 0 < len(files) <= MAX_FILES, 'Incomplete host closure')
     for name, entry in files.items():
         relative(name)
-        require(name in {*HOST_FILES, 'impellerc'} or any(name.startswith(tree + '/') for tree in HOST_TREES),
+        require(name in {*HOST_FILES, LEGACY_FONT_SNAPSHOT} or any(name.startswith(tree + '/') for tree in HOST_TREES),
                 'Undeclared host input tree')
         require(isinstance(entry, dict) and set(entry) == {'sha256', 'size', 'executable'}
                 and isinstance(entry['sha256'], str) and SHA.fullmatch(entry['sha256'])
