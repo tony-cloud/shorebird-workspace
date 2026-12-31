@@ -19,6 +19,7 @@ import hardened_lifecycle as lifecycle
 import p4_matrix as matrix
 from p4_matrix import digest, positive, require
 import verify_export_surface as surface_gate
+import verify_p5_transport_security as transport
 
 
 TARGET_ABIS = {
@@ -150,18 +151,55 @@ def _p5(receipt):
     return receipt['status']
 
 
+def _native_transport(receipt):
+    require(set(receipt) == {'schema', 'version', 'dart_https_checks', 'spki_pin_checks', 'native_checks',
+                             'inventory', 'http_downgrade_visits', 'scope'}
+            and receipt['scope'] == transport.NATIVE_SCOPE
+            and len(receipt['dart_https_checks']) == len(REQUIRED_P5_TRANSPORT_CHECKS) + 1
+            and len(receipt['spki_pin_checks']) == len(REQUIRED_P5_SPKI_CHECKS),
+            'unexpected v3 transport claims')
+    suites = receipt['native_checks']
+    require(isinstance(suites, dict) and set(suites) == set(transport.NATIVE_TESTS),
+            'expected both native TLS suites')
+    for repo, names in transport.NATIVE_TESTS.items():
+        suite = suites[repo]
+        source = suite['source']
+        require(set(suite) == {'source', 'passed'} and set(source) == {'head', 'dirty'}
+                and re.fullmatch('[0-9a-f]{40}', source['head']) and source['head'] != '0' * 40
+                and source['dirty'] is False, f'invalid {repo} source or test evidence')
+        _checks(suite['passed'], names, repo)
+        require(len(suite['passed']) == len(names), f'unexpected {repo} test claims')
+
+    expected = transport.inventory_transports(native=True)
+    apps = receipt['inventory']['apps']
+    if 'dalimaster' in apps:
+        packages = apps['dalimaster']['detected_network_packages_in_pubspec']
+        require(isinstance(packages, list) and len(packages) == len(set(packages))
+                and set(packages).issubset(transport.NETWORK_PACKAGES), 'invalid package inventory')
+        expected['apps']['dalimaster'] = {
+            'detected_network_packages_in_pubspec': packages,
+            'coverage': 'Not tested by this probe',
+        }
+    require(receipt['inventory'] == expected, 'unexpected transport coverage or dependency isolation claim')
+    return 'passed_native_and_dart'
+
+
 def _transport(receipt):
-    _schema(receipt, 'p5-transport-evidence', 2)
+    native = _integer(receipt.get('version'), 3)
+    _schema(receipt, 'p5-transport-evidence', 3 if native else 2)
+    require(native or 'native_checks' not in receipt, 'v2 cannot report native TLS checks')
     _checks(receipt.get('dart_https_checks'), REQUIRED_P5_TRANSPORT_CHECKS, 'HTTPS')
     _checks(receipt.get('spki_pin_checks'), REQUIRED_P5_SPKI_CHECKS, 'SPKI')
     # The embedded plugin inventory is descriptive and carries no fresh test results.
     positive_control = 'dart_https_unchanged_envelope_authenticated' in receipt['dart_https_checks']
-    if not positive_control and 'http_downgrade_visits' not in receipt and 'scope' not in receipt:
+    if not native and not positive_control and 'http_downgrade_visits' not in receipt and 'scope' not in receipt:
         require(isinstance(receipt.get('inventory'), dict) and receipt['inventory'].get('core_components'),
                 'missing historical transport inventory')
         return 'historical_v2'
     require(positive_control and _integer(receipt['http_downgrade_visits'], 0),
             'missing HTTPS positive control or unsafe downgrade')
+    if native:
+        return _native_transport(receipt)
     inventory = receipt['inventory']
     require(_text(receipt['scope']) and isinstance(inventory['core_components'], list)
             and inventory['core_components']

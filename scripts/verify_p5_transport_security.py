@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check loopback Dart HTTPS, envelope authentication and offline SPKI pin policy."""
+"""Check Dart HTTPS, envelope authentication, offline SPKI policy and optional native TLS."""
 
 from __future__ import annotations
 
@@ -11,6 +11,7 @@ import http.server
 import ipaddress
 import json
 from pathlib import Path
+import re
 import ssl
 import subprocess
 import sys
@@ -25,6 +26,102 @@ try:
     _HAS_CRYPTOGRAPHY = True
 except ImportError:  # pragma: no cover - fallback uses openssl CLI
     _HAS_CRYPTOGRAPHY = False
+
+
+ROOT = Path(__file__).resolve().parents[1]
+DART_CHECKS = (
+    'dart_https_valid_ca_and_host',
+    'dart_https_downgrade_redirect_blocked',
+    'dart_https_unchanged_envelope_authenticated',
+    'authenticated_tls_cannot_admit_tampered_artifact',
+    'dart_https_wrong_host_rejected',
+    'dart_https_untrusted_ca_rejected',
+)
+NATIVE_TESTS = {
+    'updater': (
+        'selection_v3::service_tls::tests::installed_control_uses_only_the_admitted_ca_and_refuses_redirects',
+        'selection_v3::spki_pins::tests::live_ureq_pinned_connector_enforces_spki_and_private_ca_boundary',
+        'network::tests::hardened_transport::delivery_redirect_refuses_https_downgrade_and_drops_private_ca_and_pins_on_foreign_origin',
+        'selection_v3::service_tls::tests::live_https_key_controls_require_pins_and_no_store_and_refuse_redirects',
+        'selection_v3::runtime::tests::live_https_provisions_and_caches_native_grant_key',
+    ),
+    'shorebird-server': ('TestV3ServiceProviderTLSAndRedaction', 'TestV3ServiceConfiguredProvider'),
+}
+NATIVE_SCOPE = (
+    'Dart loopback HTTPS with automatic redirects disabled, envelope authentication, offline SPKI '
+    'pin policy and the listed Rust updater and Go provider loopback TLS tests. Artifact admission, '
+    'upstream publication, plugin transports and public dependency isolation were not tested.'
+)
+NETWORK_PACKAGES = ('http', 'dio', 'web_socket_channel', 'shelf', 'cronet_http', 'cupertino_http',
+                    'flutter_inappwebview', 'url_launcher')
+
+
+def _run(repo: str, *args: str) -> str:
+    try:
+        result = subprocess.run(args, cwd=ROOT / repo, capture_output=True, text=True, check=True)
+    except (OSError, UnicodeError, subprocess.CalledProcessError):
+        raise RuntimeError(f'{repo} {args[0]} command failed') from None
+    return result.stdout
+
+
+def _clean_head(repo: str) -> str:
+    identity = _run(repo, 'git', 'rev-parse', '--show-toplevel', 'HEAD').splitlines()
+    if (len(identity) != 2 or Path(identity[0]) != ROOT / repo
+            or not re.fullmatch('[0-9a-f]{40}', identity[1]) or identity[1] == '0' * 40
+            or _run(repo, 'git', '--no-optional-locks', 'status', '--porcelain', '--untracked-files=all',
+                    '--ignore-submodules=none')):
+        raise RuntimeError(f'{repo} must be a clean checkout with a known revision')
+    return identity[1]
+
+
+def _check_rust(output: str) -> None:
+    names = NATIVE_TESTS['updater']
+    results = [line for line in output.splitlines() if line.startswith('test ')]
+    summary = rf'test result: ok\. {len(names)} passed; 0 failed; 0 ignored; 0 measured; \d+ filtered out; finished in [\d.]+s'
+    if (len(results) != len(names) + 1 or sorted(results[:-1]) != sorted(f'test {name} ... ok' for name in names)
+            or not re.fullmatch(summary, results[-1])):
+        raise RuntimeError('expected all named updater TLS tests to pass once')
+
+
+def _check_go(output: str) -> None:
+    from p4_matrix import decode
+
+    # A package can pass even when a filter selected no tests or a test was skipped.
+    observed = {name: [] for name in NATIVE_TESTS['shorebird-server']}
+    package = []
+    for line in output.splitlines():
+        try:
+            event = decode(line.encode())
+        except ValueError:
+            raise RuntimeError('invalid Go test output') from None
+        action = event.get('Action')
+        if action == 'build-output':
+            continue
+        if event.get('Package') != 'github.com/shorebird-server/internal/api/handlers':
+            raise RuntimeError('unexpected Go test package')
+        if action == 'output':
+            continue
+        if 'Test' not in event:
+            package.append(action)
+            continue
+        name = event['Test']
+        if not isinstance(name, str) or name not in observed or package != ['start']:
+            raise RuntimeError('unexpected Go test event')
+        observed[name].append(action)
+    if package != ['start', 'pass'] or any(events != ['run', 'pass'] for events in observed.values()):
+        raise RuntimeError('expected all named provider TLS tests to run and pass once')
+
+
+def verify_native_transports() -> dict:
+    heads = {repo: _clean_head(repo) for repo in NATIVE_TESTS}
+    _check_rust(_run('updater', 'cargo', 'test', '-p', 'updater', '--locked', '--lib',
+                     '--', '--test-threads=1', '--exact', *NATIVE_TESTS['updater']))
+    _check_go(_run('shorebird-server', 'go', 'test', '-count=1', '-json', './internal/api/handlers',
+                   '-run', '^(' + '|'.join(NATIVE_TESTS['shorebird-server']) + ')$'))
+    if heads != {repo: _clean_head(repo) for repo in NATIVE_TESTS}:
+        raise RuntimeError('native source revisions changed during the tests')
+    return {repo: {'source': {'head': heads[repo], 'dirty': False}, 'passed': list(names)}
+            for repo, names in NATIVE_TESTS.items()}
 
 
 DART_HTTPS_PROBE = r"""
@@ -270,7 +367,7 @@ def generate_test_pki_openssl(tmp: Path) -> None:
         )
         return key, cert
 
-    def gen_leaf(prefix: str, ca_key: Path, ca_cert: Path, cn: str, san: str) -> None:
+    def gen_leaf(prefix: str, ca_key: Path, ca_cert: Path, cn: str, san: str, serial: int) -> None:
         key = tmp / f'{prefix}.key'
         csr = tmp / f'{prefix}.csr'
         cert = tmp / f'{prefix}.pem'
@@ -286,14 +383,14 @@ def generate_test_pki_openssl(tmp: Path) -> None:
         run_openssl(
             'x509', '-req', '-sha256', '-days', '7',
             '-in', str(csr), '-CA', str(ca_cert), '-CAkey', str(ca_key),
-            '-CAcreateserial', '-extfile', str(ext), '-out', str(cert),
+            '-set_serial', str(serial), '-extfile', str(ext), '-out', str(cert),
         )
 
     ca_key, ca_cert = gen_ca('ca', 'P5 Test Root CA')
     other_ca_key, other_ca_cert = gen_ca('other_ca', 'P5 Untrusted Root CA')
-    gen_leaf('valid', ca_key, ca_cert, '127.0.0.1', 'IP:127.0.0.1')
-    gen_leaf('wrong', ca_key, ca_cert, 'wrong.example.test', 'DNS:wrong.example.test')
-    gen_leaf('untrusted', other_ca_key, other_ca_cert, '127.0.0.1', 'IP:127.0.0.1')
+    gen_leaf('valid', ca_key, ca_cert, '127.0.0.1', 'IP:127.0.0.1', 1001)
+    gen_leaf('wrong', ca_key, ca_cert, 'wrong.example.test', 'DNS:wrong.example.test', 1002)
+    gen_leaf('untrusted', other_ca_key, other_ca_cert, '127.0.0.1', 'IP:127.0.0.1', 1003)
 
 
 def generate_test_pki(tmp: Path) -> None:
@@ -423,14 +520,14 @@ def verify_spki_pin_lifecycle(valid_pem: Path, backup_pem: Path, third_pem: Path
     return passed
 
 
-def inventory_transports(dalimaster_root: Path | None = None) -> dict:
+def inventory_transports(dalimaster_root: Path | None = None, *, native: bool = False) -> dict:
     untested = 'Not tested by this probe'
     inventory = {
         'core_components': [
             {
                 'component': 'shorebird-updater (Rust)',
                 'stack': 'ureq + rustls',
-                'coverage': untested,
+                'coverage': 'See native_checks.updater for loopback TLS tests' if native else untested,
                 'public_deps_isolated': None,
             },
             {
@@ -442,7 +539,7 @@ def inventory_transports(dalimaster_root: Path | None = None) -> dict:
             {
                 'component': 'shorebird-server interpreter key resolver (Go)',
                 'stack': 'Go crypto/tls + crypto/x509',
-                'coverage': untested,
+                'coverage': 'See native_checks.shorebird-server for loopback TLS tests' if native else untested,
                 'public_deps_isolated': None,
             },
         ],
@@ -456,7 +553,7 @@ def inventory_transports(dalimaster_root: Path | None = None) -> dict:
     if dalimaster_root and (dalimaster_root / 'pubspec.yaml').is_file():
         pubspec = (dalimaster_root / 'pubspec.yaml').read_text(errors='replace')
         net_plugins = []
-        for candidate in ('http', 'dio', 'web_socket_channel', 'shelf', 'cronet_http', 'cupertino_http', 'flutter_inappwebview', 'url_launcher'):
+        for candidate in NETWORK_PACKAGES:
             if f'\n  {candidate}:' in pubspec:
                 net_plugins.append(candidate)
         inventory['apps']['dalimaster'] = {
@@ -470,6 +567,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--dart', type=Path, required=True)
     parser.add_argument('--packages', type=Path, required=True)
+    parser.add_argument('--include-native', action='store_true',
+                        help='Run Rust updater and Go provider TLS tests from clean checkouts and emit v3 evidence')
     parser.add_argument('--dalimaster', type=Path, help='Optionally inventory package names in the supplied pubspec directory')
     parser.add_argument('--output', type=Path)
     args = parser.parse_args()
@@ -516,25 +615,28 @@ def main():
                 capture_output=True, text=True, check=True,
             )
         require_no_downgrade(visits)
-        print(res.stdout, end='')
+        dart_checks = [line.removeprefix('PASS: ') for line in res.stdout.splitlines() if line.startswith('PASS: ')]
+        if sorted(dart_checks) != sorted(DART_CHECKS):
+            raise RuntimeError('expected all named Dart HTTPS checks to pass once')
+        for check_name in dart_checks:
+            print(f'PASS: {check_name}')
 
+    native_checks = verify_native_transports() if args.include_native else None
     report = {
         'schema': 'open-shorebird.p5-transport-evidence',
-        'version': 2,
-        'dart_https_checks': [
-            line.removeprefix('PASS: ').strip()
-            for line in res.stdout.splitlines()
-            if line.startswith('PASS: ')
-        ],
+        'version': 3 if args.include_native else 2,
+        'dart_https_checks': dart_checks,
         'spki_pin_checks': spki_checks,
-        'inventory': inventory_transports(args.dalimaster),
+        'inventory': inventory_transports(args.dalimaster, native=args.include_native),
         'http_downgrade_visits': len(visits),
-        'scope': (
+        'scope': NATIVE_SCOPE if args.include_native else (
             'Dart loopback HTTPS with automatic redirects disabled, envelope authentication '
             'and offline SPKI pin policy only. Artifact admission, upstream publication, '
             'plugin transports and public dependency isolation were not tested.'
         ),
     }
+    if args.include_native:
+        report['native_checks'] = native_checks
     if args.output:
         args.output.write_text(json.dumps(report, indent=2, sort_keys=True) + '\n')
     print(json.dumps(report, indent=2, sort_keys=True))

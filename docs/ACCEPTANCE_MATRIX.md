@@ -22,6 +22,24 @@ IOS-5 is physical iOS ARM64 runtime evidence at exactly these component pins. MA
 remains macOS ARM64 evidence for its recorded UNICODE-CI component pins, and IOS-4
 remains evidence for its older component pins.
 
+## Flutter 3.50.4 transport checks on 2027-01-01
+
+All 17 [P5 transport checks](validation/hardening-p5-transport-3504-20270101.json)
+passed with `--include-native`. Six exercised Dart 3.14.4 (`e5239acff8`) over
+loopback HTTPS, four checked SPKI policy offline, five exercised the Rust
+updater (`c2b549bf`) and two exercised the Go provider (`e0c89a04`).
+After loading a signed fixture, the updater test used the production
+`grant_key` path to provision and cache a native grant key through a test
+provider with a loopback trust policy.
+
+The updater library passed 581 tests with `linked_aot_host_e2e` ignored.
+All 32 gate tests passed on each of Python 3.12.11, 3.13.7 and 3.15.1.
+The [transport-only P6 report](validation/hardening-p6-transport-3504-20270101.json)
+recorded `passed_native_and_dart` and left every target unadvertised.
+These checks did not verify app or plugin transports, production pins,
+public dependency isolation or artifact admission. Paid repair requires
+separate lifecycle evidence.
+
 ## Flutter 3.50.4 P5 and P6 on 2026-12-30
 
 The [platform validation notes](validation/flutter-3.50.4-platforms-20261230.md)

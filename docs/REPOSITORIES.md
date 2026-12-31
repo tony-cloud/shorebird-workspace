@@ -21,7 +21,8 @@ fd56a276086e729c2e882438af83e2e67c72ee85
 
 Flutter commit `9e2ac86bf9cfca097472b3dc1e01c874896dc16b` changes only the
 Windows engine unit test resolver, so the engine ID still uses the Flutter
-source commit listed above.
+source commit listed above. Updater `c2b549bf` changes only Rust tests.
+The engine ID and its updater input `fd56a276` remain unchanged.
 
 Producers use the [official Flutter 3.50.4 engine](https://github.com/flutter/flutter/blob/fd84ba6db81a704a5cc59ea539c3ecc244c930b3/bin/internal/engine.version)
 `9cd60c2018612c4602571f959abc20236181c996` for unchanged artifacts. This
@@ -54,7 +55,7 @@ and watchdog rollback. Production signing and release are separate steps.
 | `flutter` | `https://github.com/tony-cloud/flutter.git` | `tonycloud/dev` | `9e2ac86bf9cfca097472b3dc1e01c874896dc16b` |
 | `shorebird` | `https://github.com/tony-cloud/shorebird.git` | `main` | `ab69ca90ebbefc8b67a7a9170e110596bf7bc410` |
 | `shorebird-server` | `https://github.com/tony-cloud/shorebird-server.git` | `main` | `e0c89a04aa1770c963d11cc1f4502ef5153842fc` |
-| `updater` | `https://github.com/tony-cloud/shorebird-updater.git` | `main` | `fd56a276086e729c2e882438af83e2e67c72ee85` |
+| `updater` | `https://github.com/tony-cloud/shorebird-updater.git` | `main` | `c2b549bf6bf0768202892dea95847d12b85d912c` |
 
 ## Submodule Policy
 

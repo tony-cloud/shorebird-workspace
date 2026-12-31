@@ -96,6 +96,20 @@ The December 21 P5 host and unit gate passed for Dart `1599596cb5a`, updater `d5
 
 The [December 30 P5 rerun](validation/hardening-p5-20261230.json) at `a00f5cc` passed all six encrypted modes on each fresh macOS ARM64 build, canonical and diversified, including PRODUCT full-replacement FFI. The compiler checks passed for 16 seeds. The updater suite passed 579 tests with one ignored. Six Dart loopback HTTPS checks and four offline SPKI policy checks passed.
 
+To include the Rust updater and Go provider loopback TLS tests, run this
+command from the workspace with clean `updater` and `shorebird-server` checkouts.
+Set `DART` to the Dart executable and `PACKAGES` to the matching `package_config.json`.
+
+```sh
+python3 scripts/verify_p5_transport_security.py --dart "$DART" \
+  --packages "$PACKAGES" --include-native --output transport.json
+```
+
+The [January 1 transport run](validation/hardening-p5-transport-3504-20270101.json)
+passed all 17 checks. P6 records this version 3 evidence as
+`passed_native_and_dart`. App transport, production pin configuration and
+paid repair each require separate verification.
+
 ## P6. Accept only the combinations exercised
 
 Run the final signed artifact verifier and the full release, update, cold restart, offline use, variant switch, authorized rollback/rollforward, tamper, bundled-base fallback and repair lifecycle on each advertised target/profile. Use `scripts/hardened_lifecycle.py --output <result.json> desktop --platform <platform> --app <bundle>` for install gate negatives; pair its gate logs with application-visible outcomes and preserved data/key-state observations. By default the Android and iOS runners uninstall before the baseline and each variant change. Use disposable app identities. For repair, pass `--in-place-repair` before the subcommand to skip every uninstall, including the initial one. Verify data survival with an app-private sentinel on mobile. Measure final APK/AAB, installed executable and packaged engine, including debug/export surfaces. Signed store transformations, platform-signer rotation, physical Android/iOS launches, desktop-native installs and startup costs each require their own recorded environment.

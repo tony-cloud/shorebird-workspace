@@ -527,6 +527,61 @@ class AcceptanceGateTest(unittest.TestCase):
         for visits in (1, False, None):
             self.assertFalse(gate.evaluate_acceptance(p5_transport={**report, 'http_downgrade_visits': visits})['valid'])
 
+    def test_v3_transport_requires_exact_native_passes_and_bounded_claims(self):
+        receipt = {
+            'schema': 'open-shorebird.p5-transport-evidence', 'version': 3,
+            'dart_https_checks': list(transport.DART_CHECKS),
+            'spki_pin_checks': list(gate.REQUIRED_P5_SPKI_CHECKS),
+            'scope': transport.NATIVE_SCOPE, 'http_downgrade_visits': 0,
+            'inventory': transport.inventory_transports(native=True),
+            'native_checks': {
+                repo: {'source': {'head': sha * 40, 'dirty': False}, 'passed': list(names)}
+                for (repo, names), sha in zip(transport.NATIVE_TESTS.items(), 'ab')
+            },
+        }
+        for include_app in (False, True):
+            if include_app:
+                receipt['inventory']['apps']['dalimaster'] = {
+                    'coverage': 'Not tested by this probe', 'detected_network_packages_in_pubspec': ['http'],
+                }
+            report = gate.evaluate_acceptance(p5_transport=receipt)
+            self.assertTrue(report['valid'], report['errors'])
+            self.assertEqual(report['p5_transport_status'], 'passed_native_and_dart')
+            self.assertEqual(report['production_ready_targets'], [])
+            self.assertEqual(len(report['unadvertised_targets']), len(report['targets']))
+
+        invalid = [
+            ('version', 2), ('version', 3.0), ('native_checks', ...), ('native_checks', {}),
+            ('native_checks.other', {}), ('status', 'failed'), ('production_ready', True),
+            ('scope', 'Verified all transports'), ('http_downgrade_visits', False),
+            ('dart_https_checks', list(gate.REQUIRED_P5_TRANSPORT_CHECKS)),
+            ('dart_https_checks', receipt['dart_https_checks'] + ['plugin_tls']),
+            ('spki_pin_checks', receipt['spki_pin_checks'] + ['public_tls_isolation']),
+            ('inventory.core_components', transport.inventory_transports()['core_components']),
+            ('inventory.core_components.0.public_deps_isolated', True),
+            ('inventory.core_components.2.coverage', 'all providers'),
+            ('inventory.apps.testapps/p4_live.plugin_owned_network_transports', []),
+            ('inventory.apps.dalimaster.coverage', 'verified'),
+            ('inventory.apps.dalimaster.detected_network_packages_in_pubspec', ['/tmp/private']),
+        ]
+        for repo, suite in receipt['native_checks'].items():
+            names = suite['passed']
+            prefix = 'native_checks.' + repo
+            invalid.append((prefix, ...))
+            invalid.extend((prefix + '.' + field, value) for field, value in (
+                ('source', ...), ('source.dirty', True), ('source.dirty', 0), ('source.head', 'a' * 39),
+                ('source.head', '0' * 40), ('source.path', '/tmp/private'), ('failed', 1), ('skipped', []),
+                ('passed', None), ('passed', names[1:]), ('passed', names + [names[0]]),
+                ('passed', names + ['extra']), ('passed', ['wrong'] + names[1:]),
+            ))
+        for key, value in invalid:
+            with self.subTest(key=key, value=value):
+                changed = copy.deepcopy(receipt)
+                _change(changed, key, value)
+                rejected = gate.evaluate_acceptance(p5_transport=changed)
+                self.assertFalse(rejected['valid'])
+                self.assertEqual(rejected['p5_transport_status'], 'incomplete')
+
     def test_p5_lineage_scope_and_validation(self):
         receipt = _read('p5-20261221')
         inputs = receipt['inputs']
