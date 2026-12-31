@@ -3265,6 +3265,9 @@ assert!(native_cache_validator.include?('choices=("linux", "windows"), default="
   assert!(upload['if'].to_s.include?('always()') && upload['uses'] == 'actions/upload-artifact@v4' && upload.dig('with', 'name') == "#{platform}-native-cache-engine-tests#{evidence_suffix}" && upload.dig('with', 'path') == "artifacts/#{platform}-native-cache-tests/", "#{title} native logs and XML must be preserved even on build/test failure")
   next unless platform == 'windows'
 
+  assert!(steps.fetch(build)['id'] == 'windows_native_build' &&
+          upload['if'] == "${{ always() && steps.windows_native_build.outcome != 'skipped' }}",
+          'Windows must retain native cache evidence only when the engine build started')
   assert!(build_run.include?('flutter/shell/platform/windows:flutter_windows_unittests'), 'Windows engine must build the actual native Windows adapter tests')
   assert!(test_run.include?('test -s "$out/icudtl.dat"') && test_run.include?('test -s "$out/gen/flutter/shell/platform/windows/assets/app_elf_snapshot.so"') && test_run.include?('rm -f "$results/windows.xml"') && test_run.include?("str(out / 'flutter_windows_unittests.exe')") && test_run.index('rm -f "$results/windows.xml"') < test_run.index("str(out / 'flutter_windows_unittests.exe')") && test_run.include?("'--gtest_filter=ShorebirdFlutterWindowsEngineTest.*'") && test_run.include?(%q{f'--gtest_output=xml:{results / "windows.xml"}'}) && test_run.include?('cwd=out, timeout=120, check=True') && test_run.include?('--windows-xml "$results/windows.xml"'), 'Windows adapter tests must use the actual release fixture and output cwd, discard stale XML, enforce a process deadline and validate the fresh report')
   windows_adapter_source = read_repo_file(repo_root, 'flutter/engine/src/flutter/shell/platform/windows/shorebird_flutter_windows_engine_unittests.cc')
@@ -3457,7 +3460,12 @@ end
             "'@ | #{early_python} - $launcher",
           ]) &&
           commands.include?("child = subprocess.run([sys.argv[1], '--timeout-ms', '30000', '--', sys.executable, '-I', '-c', 'print(123)'],") &&
-          commands.include?('stdin=subprocess.DEVNULL, capture_output=True, env=env, timeout=40, check=True)') &&
+          commands.include?('stdin=subprocess.DEVNULL, capture_output=True, env=env, timeout=40, check=False)') &&
+          commands.include?('if child.returncode:') &&
+          commands.include?('for line in reversed(child.stderr.splitlines()):') &&
+          commands.include?(%q|if (re.fullmatch(rb'STANDARD_USER_ERROR [a-zA-Z0-9 .<>_\[\]-]{1,80} \(win32=[0-9]{1,10}\)', line)|) &&
+          commands.include?("print(line.decode('ascii'), file=sys.stderr)") &&
+          commands.include?("raise SystemExit(f'Standard-user launcher exited with code {child.returncode}')") &&
           commands.include?("proof = b'STANDARD_USER_VERIFIED same_user=1 admin=0 elevated=0 integrity=medium'") &&
           commands.include?("if child.stderr.splitlines()[:1] != [proof] or child.stdout.strip() != b'123':"),
           "#{job_name} must compile and verify a native standard-user launcher and require its stderr proof and child output")

@@ -120,6 +120,23 @@ REQUIRED_STAGES: tuple[str, ...] = (
 
 CLEANUP_OK = 'owned platform processes, services, private work, deployment trust, app cache and keys removed'
 STANDARD_USER_PROOF = b'STANDARD_USER_VERIFIED same_user=1 admin=0 elevated=0 integrity=medium'
+# Only literal operations from windows_native/standard_user_launcher.cpp may
+# cross the stderr boundary shared by the launcher and its child.
+STANDARD_USER_OPERATIONS = frozenset({
+    *(prefix + operation for prefix in (b'', b'candidate ', b'child ') for operation in (
+        b'GetTokenInformation size', b'GetTokenInformation', b'invalid integrity SID', b'account changed',
+        b'expected medium integrity', b'elevated token', b'privileged group enabled',
+    )),
+    b'SaferCreateLevel', b'SaferComputeTokenFromLevel', b'refusing to raise integrity',
+    b'create medium integrity SID', b'set medium integrity',
+    b'invalid standard stream', b'duplicate standard stream', b'attribute list size',
+    b'attribute list', b'set child job', b'set child streams', b'CreateProcessAsUserW',
+    b'open caller token', b'CreateJobObjectW', b'set job limits', b'open suspended child token',
+    b'write verification', b'ResumeThread', b'unexpected child suspension count', b'wait for child',
+    b'read child exit code', b'reserved child exit code', b'terminate child tree', b'query child tree',
+    b'child tree cleanup timed out', b'expected --timeout-ms N -- <absolute-exe> [args...]',
+    b'invalid timeout', b'timeout out of range', b'timeout must be positive', b'expected absolute .exe path',
+})
 
 EXCERPT_CREDENTIAL = re.compile(
     r'(?i)\b(?:bearer|basic|token|authorization|password|passwd|secret|api[_-]?key|private[_-]?key|key)\b'
@@ -132,6 +149,20 @@ EXCERPT_OPAQUE = re.compile(r'\b[A-Za-z0-9_+=-]{24,}\b')
 
 class FixtureError(RuntimeError):
     """Authored, secret-free diagnostic error that may survive cleanup."""
+
+
+class WindowsLauncherError(FixtureError):
+    def __init__(self, returncode: int, stderr: bytes):
+        if returncode == 124:
+            super().__init__('STANDARD_USER_TIMEOUT (exit 124)')
+            return
+        diagnostic = 'STANDARD_USER_ERROR unexpected launcher failure'
+        # The launcher prints its failure last. Reject partial or decorated lines.
+        last = stderr[-160:].removesuffix(b'\n').removesuffix(b'\r').rpartition(b'\n')[2]
+        match = re.fullmatch(rb'STANDARD_USER_ERROR (.{1,80}) \(win32=([0-9]{1,10})\)', last)
+        if match and match[1] in STANDARD_USER_OPERATIONS and int(match[2]) <= 0xffffffff:
+            diagnostic = last.decode('ascii')
+        super().__init__(f'{diagnostic} (exit 125)')
 
 
 def require(condition: object, reason: str) -> None:
@@ -2352,6 +2383,7 @@ if ([Security.Cryptography.CngKey]::Exists($alias, $provider)) { exit 1 }
         timeout = min(15, self.args.runtime_timeout) if expect_tampered else self.args.runtime_timeout
         command = [str(exe)]
         if self.args.windows_p6_repair:
+            self.last_app_tail = []
             self._check_windows_cache()
             if not self.launch_nonces:
                 self._require_unused_installation(self.installation_dir)
@@ -2371,14 +2403,22 @@ if ([Security.Cryptography.CngKey]::Exists($alias, $provider)) { exit 1 }
             )
             raw_combined = (proc.stdout or b'') + b'\n' + (proc.stderr or b'')
         except subprocess.TimeoutExpired as exc:
-            if self.args.windows_p6_repair or not expect_tampered:
+            if self.args.windows_p6_repair:
+                self.last_app_tail = ['STANDARD_USER_TIMEOUT']
+                raise
+            if not expect_tampered:
                 raise
             out_bytes = exc.stdout if isinstance(exc.stdout, bytes) else (exc.stdout or '').encode('utf-8', 'replace')
             err_bytes = exc.stderr if isinstance(exc.stderr, bytes) else (exc.stderr or '').encode('utf-8', 'replace')
             raw_combined = out_bytes + b'\n' + err_bytes
-        self.last_app_tail = sanitized_tail_bytes(raw_combined)
         if self.args.windows_p6_repair:
-            self.last_app_tail = [line for line in self.last_app_tail if 'P4_LIVE' not in line]
+            verified = proc.stderr.splitlines()[:1] == [STANDARD_USER_PROOF]
+            if verified:
+                self.last_app_tail = [STANDARD_USER_PROOF.decode('ascii')]
+            if proc.returncode in (124, 125):
+                raise WindowsLauncherError(proc.returncode, proc.stderr)
+        else:
+            self.last_app_tail = sanitized_tail_bytes(raw_combined)
         combined = raw_combined.decode('utf-8', 'replace')
         if self.args.windows_p6_repair:
             # The shared parser extracts lowercase prefixes. Reject malformed
@@ -2388,8 +2428,7 @@ if ([Security.Cryptography.CngKey]::Exists($alias, $provider)) { exit 1 }
                                   combined), f'{label}: invalid Windows refusal code')
         integrity = parse_integrity(combined)
         if self.args.windows_p6_repair:
-            require(proc.stderr.splitlines()[:1] == [STANDARD_USER_PROOF] and
-                    proc.returncode == (1 if expect_tampered else 0),
+            require(verified and proc.returncode == (1 if expect_tampered else 0),
                     f'{label}: unverified Windows launch or unexpected exit ({proc.returncode})')
             require(combined.count('P4_LIVE') == (0 if expect_tampered else 1),
                     f'{label}: unexpected desktop app observation count')
@@ -2722,7 +2761,7 @@ def main(argv: list[str] | None = None) -> int:
         tb = traceback.extract_tb(error.__traceback__)
         loc = f' at {Path(tb[-1].filename).name}:{tb[-1].lineno}' if tb else ''
         reason = str(error) if isinstance(error, (FixtureError, p6_windows_repair.RepairError)) else f'{type(error).__name__}{loc}'
-        if args.windows_p6_repair:
+        if args.windows_p6_repair and not isinstance(error, WindowsLauncherError):
             reason = ' '.join(sanitized_tail_bytes(reason.encode()))
         driver.manifest['failure'] = {
             'type': type(error).__name__,

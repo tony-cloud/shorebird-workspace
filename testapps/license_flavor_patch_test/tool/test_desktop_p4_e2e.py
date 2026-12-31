@@ -170,6 +170,57 @@ class DesktopP4PureTests(unittest.TestCase):
         self.assertFalse(driver.work.exists())
         self.assertFalse(driver.app_cache.exists())
 
+    def test_windows_launcher_failure_receipt_and_stdout_only_include_safe_diagnostics(self):
+        proof = e2e.STANDARD_USER_PROOF + b'\r\n'
+        private = b'child-private-output'
+        fallback = 'STANDARD_USER_ERROR unexpected launcher failure'
+        for index, (code, last, expected) in enumerate((
+            (125, b'STANDARD_USER_ERROR SaferComputeTokenFromLevel (win32=5)', 'SaferComputeTokenFromLevel (win32=5)'),
+            (125, b'STANDARD_USER_ERROR candidate elevated token (win32=0)', 'candidate elevated token (win32=0)'),
+            (125, b'STANDARD_USER_ERROR child GetTokenInformation size (win32=87)',
+             'child GetTokenInformation size (win32=87)'),
+            (125, b'STANDARD_USER_ERROR open suspended child token (win32=0)', 'open suspended child token (win32=0)'),
+            (125, b'STANDARD_USER_ERROR child-private-output (win32=5)', fallback),
+            (125, b'STANDARD_USER_ERROR SaferCreateLevel (win32=5) child-private-output', fallback),
+            (125, b'STANDARD_USER_ERROR ResumeThread (win32=9999999999)', fallback),
+            (125, b'STANDARD_USER_ERROR CreateProcessAsUserW (win32=5)\nchild-private-output', fallback),
+            (124, b'STANDARD_USER_TIMEOUT', 'STANDARD_USER_TIMEOUT'),
+            (None, private, 'STANDARD_USER_TIMEOUT'),
+        )):
+            driver = self.repair_driver()
+            driver.data_dir = self.work
+            driver.runner = self.work / 'app.exe'
+            with mock.patch.object(e2e, '_windows_local_app_data', return_value=self.work.resolve()):
+                driver._claim_windows_cache()
+            results = self.work / f'launcher-{index}'
+            argv = [
+                'run', '--execute', '--platform', 'windows', '--windows-p6-repair',
+                '--standard-user-launcher', str(driver.args.standard_user_launcher), '--host-engine', 'host',
+                '--work', str(driver.work), '--results', str(results), '--engine-src', str(self.work),
+                '--tooling-dart', str(self.work / 'dart'), '--patch-tool', str(self.work / 'patch'),
+                '--pub-cache', str(self.work / 'pub'), '--trust-dir', str(self.work / 'trust'),
+                '--toolchain-security', str(self.work / 'security'),
+            ]
+            stderr = proof + private + b'\n' + last + b'\r\n'
+            proc = subprocess.CompletedProcess([], code, private, stderr)
+            timeout = subprocess.TimeoutExpired([], 30, output=private, stderr=stderr) if code is None else None
+            driver.last_app_tail = ['stale-private-output']
+            with self.subTest(last=last), mock.patch.object(e2e, 'DesktopP4Lifecycle', return_value=driver), \
+                    mock.patch.object(driver, 'preflight', return_value={}), \
+                    mock.patch.object(driver, 'execute', side_effect=lambda: driver._launch_app('test', 'probe')), \
+                    mock.patch.object(subprocess, 'run', return_value=proc, side_effect=timeout), \
+                    contextlib.redirect_stdout(io.StringIO()) as output:
+                self.assertEqual(e2e.main(argv), 1)
+                receipt = (results / 'results.json').read_text()
+                for text in (receipt, output.getvalue()):
+                    self.assertIn(expected, text)
+                    self.assertNotIn('private-output', text)
+                    self.assertNotIn(str(self.work), text)
+                if code == 125:
+                    self.assertIn(expected, json.loads(receipt)['failure']['reason'])
+                    self.assertEqual(json.loads(receipt)['app_tail'], [e2e.STANDARD_USER_PROOF.decode()])
+                self.assertFalse((results / 'p6-lifecycle.json').exists())
+
     def test_windows_repair_sidecar_only_published_after_verified_cleanup(self):
         for failure in ('execute', 'cleanup', None):
             results = self.work / f'results-{failure}'

@@ -4228,10 +4228,20 @@ jobs:
           python scripts/verify_native_desktop_arch.py --platform windows --arch x64 --require-native-host --binary $launcher
           if ($LASTEXITCODE) { throw 'Windows standard-user launcher machine mismatch' }
           @'
-          import os, subprocess, sys
+          import os, re, subprocess, sys
           env = {key: os.environ[key] for key in ('SYSTEMROOT', 'WINDIR', 'TEMP', 'TMP')}
-          child = subprocess.run([sys.argv[1], '--timeout-ms', '30000', '--', sys.executable, '-I', '-c', 'print(123)'],
-                                 stdin=subprocess.DEVNULL, capture_output=True, env=env, timeout=40, check=True)
+          try:
+              child = subprocess.run([sys.argv[1], '--timeout-ms', '30000', '--', sys.executable, '-I', '-c', 'print(123)'],
+                                     stdin=subprocess.DEVNULL, capture_output=True, env=env, timeout=40, check=False)
+          except (OSError, subprocess.TimeoutExpired):
+              raise SystemExit('Unable to start or complete the standard-user preflight') from None
+          if child.returncode:
+              for line in reversed(child.stderr.splitlines()):
+                  if (re.fullmatch(rb'STANDARD_USER_ERROR [a-zA-Z0-9 .<>_\[\]-]{1,80} \(win32=[0-9]{1,10}\)', line)
+                          or line in (b'STANDARD_USER_TIMEOUT', b'STANDARD_USER_ERROR unexpected launcher failure')):
+                      print(line.decode('ascii'), file=sys.stderr)
+                      break
+              raise SystemExit(f'Standard-user launcher exited with code {child.returncode}')
           proof = b'STANDARD_USER_VERIFIED same_user=1 admin=0 elevated=0 integrity=medium'
           if child.stderr.splitlines()[:1] != [proof] or child.stdout.strip() != b'123':
               raise SystemExit('Missing standard-user token proof or child output')
@@ -4334,6 +4344,7 @@ jobs:
             --gn-args="$HARDENED_GN_ARGS"
 
       - name: Build Windows engine
+        id: windows_native_build
         shell: pwsh
         working-directory: flutter/engine/src
         run: |
@@ -4428,7 +4439,7 @@ jobs:
           if ($LASTEXITCODE) { throw 'Windows updater tests failed' }
 
       - name: Upload Windows native cache engine test evidence
-        if: ${{ always() }}
+        if: ${{ always() && steps.windows_native_build.outcome != 'skipped' }}
         uses: actions/upload-artifact@v4
         with:
           name: windows-native-cache-engine-tests
@@ -5880,10 +5891,20 @@ jobs:
           & $env:NATIVE_PYTHON scripts/verify_native_desktop_arch.py --platform windows --arch arm64 --require-native-host --binary $launcher
           if ($LASTEXITCODE) { throw 'Windows standard-user launcher machine mismatch' }
           @'
-          import os, subprocess, sys
+          import os, re, subprocess, sys
           env = {key: os.environ[key] for key in ('SYSTEMROOT', 'WINDIR', 'TEMP', 'TMP')}
-          child = subprocess.run([sys.argv[1], '--timeout-ms', '30000', '--', sys.executable, '-I', '-c', 'print(123)'],
-                                 stdin=subprocess.DEVNULL, capture_output=True, env=env, timeout=40, check=True)
+          try:
+              child = subprocess.run([sys.argv[1], '--timeout-ms', '30000', '--', sys.executable, '-I', '-c', 'print(123)'],
+                                     stdin=subprocess.DEVNULL, capture_output=True, env=env, timeout=40, check=False)
+          except (OSError, subprocess.TimeoutExpired):
+              raise SystemExit('Unable to start or complete the standard-user preflight') from None
+          if child.returncode:
+              for line in reversed(child.stderr.splitlines()):
+                  if (re.fullmatch(rb'STANDARD_USER_ERROR [a-zA-Z0-9 .<>_\[\]-]{1,80} \(win32=[0-9]{1,10}\)', line)
+                          or line in (b'STANDARD_USER_TIMEOUT', b'STANDARD_USER_ERROR unexpected launcher failure')):
+                      print(line.decode('ascii'), file=sys.stderr)
+                      break
+              raise SystemExit(f'Standard-user launcher exited with code {child.returncode}')
           proof = b'STANDARD_USER_VERIFIED same_user=1 admin=0 elevated=0 integrity=medium'
           if child.stderr.splitlines()[:1] != [proof] or child.stdout.strip() != b'123':
               raise SystemExit('Missing standard-user token proof or child output')
@@ -5986,6 +6007,7 @@ jobs:
             --gn-args="$HARDENED_GN_ARGS"
 
       - name: Build Windows engine
+        id: windows_native_build
         shell: pwsh
         working-directory: flutter/engine/src
         run: |
@@ -6082,7 +6104,7 @@ jobs:
           if ($LASTEXITCODE) { throw 'Windows updater tests failed' }
 
       - name: Upload Windows native cache engine test evidence
-        if: ${{ always() }}
+        if: ${{ always() && steps.windows_native_build.outcome != 'skipped' }}
         uses: actions/upload-artifact@v4
         with:
           name: windows-native-cache-engine-tests-arm64

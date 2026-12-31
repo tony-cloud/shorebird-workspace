@@ -21,6 +21,7 @@ constexpr DWORD kLauncherError = 125;
 struct Failure {
   const char* operation;
   DWORD code;
+  const char* stage = "";
 };
 
 void Check(BOOL ok, const char* operation) {
@@ -72,9 +73,11 @@ void Restrict(HANDLE caller, Handle& restricted) {
   SaferCloseLevel(level);
   if (!ok || !restricted.value) throw Failure{"SaferComputeTokenFromLevel", error};
 
+  const DWORD integrity = Integrity(restricted.value);
   Require(Integrity(caller) >= SECURITY_MANDATORY_MEDIUM_RID &&
-              Integrity(restricted.value) >= SECURITY_MANDATORY_MEDIUM_RID,
+              integrity >= SECURITY_MANDATORY_MEDIUM_RID,
           "refusing to raise integrity");
+  if (integrity == SECURITY_MANDATORY_MEDIUM_RID) return;
   struct {
     TOKEN_MANDATORY_LABEL label;
     DWORD sid[SECURITY_MAX_SID_SIZE / sizeof(DWORD)];
@@ -88,7 +91,7 @@ void Restrict(HANDLE caller, Handle& restricted) {
         "set medium integrity");
 }
 
-void Verify(HANDLE caller, HANDLE token) {
+void Verify(HANDLE caller, HANDLE token, const char* stage) try {
   const auto original = TokenInfo(caller, TokenUser);
   const auto actual = TokenInfo(token, TokenUser);
   Require(EqualSid(reinterpret_cast<const TOKEN_USER*>(original.data())->User.Sid,
@@ -109,6 +112,9 @@ void Verify(HANDLE caller, HANDLE token) {
               "privileged group enabled");
     }
   }
+} catch (Failure& error) {
+  error.stage = stage;
+  throw;
 }
 
 std::wstring CommandLine(int argc, wchar_t** argv) {
@@ -191,7 +197,7 @@ DWORD Launch(const wchar_t* exe, std::wstring command, DWORD timeout) {
   Check(OpenProcessToken(GetCurrentProcess(), access, &caller.value),
         "open caller token");
   Restrict(caller.value, restricted);
-  Verify(caller.value, restricted.value);
+  Verify(caller.value, restricted.value, "candidate ");
   Handle job(CreateJobObjectW(nullptr, nullptr));
   Check(job.value != nullptr, "CreateJobObjectW");
   JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits{};
@@ -205,7 +211,7 @@ DWORD Launch(const wchar_t* exe, std::wstring command, DWORD timeout) {
   Handle process(child.hProcess), thread(child.hThread), actual;
   Check(OpenProcessToken(process.value, TOKEN_QUERY, &actual.value),
         "open suspended child token");
-  Verify(caller.value, actual.value);
+  Verify(caller.value, actual.value, "child ");
   Require(std::fputs("STANDARD_USER_VERIFIED same_user=1 admin=0 elevated=0 "
                      "integrity=medium\n", stderr) != EOF &&
               std::fflush(stderr) == 0,
@@ -254,8 +260,8 @@ int wmain(int argc, wchar_t** argv) {
             "expected absolute .exe path");
     return static_cast<int>(Launch(argv[4], CommandLine(argc, argv), timeout));
   } catch (const Failure& error) {
-    std::fprintf(stderr, "STANDARD_USER_ERROR %s (win32=%lu)\n",
-                 error.operation, error.code);
+    std::fprintf(stderr, "STANDARD_USER_ERROR %s%s (win32=%lu)\n",
+                 error.stage, error.operation, error.code);
   } catch (...) {
     std::fputs("STANDARD_USER_ERROR unexpected launcher failure\n", stderr);
   }
