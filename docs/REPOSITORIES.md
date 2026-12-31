@@ -21,8 +21,10 @@ fd56a276086e729c2e882438af83e2e67c72ee85
 
 Flutter commit `9e2ac86bf9cfca097472b3dc1e01c874896dc16b` changes only the
 Windows engine unit test resolver, so the engine ID still uses the Flutter
-source commit listed above. Updater `c2b549bf` changes only Rust tests.
-The engine ID and its updater input `fd56a276` remain unchanged.
+source commit listed above. Flutter `870e3495` pins updater `c2b549bf` in
+`DEPS`, and CLI `796ebaa7` pins that Flutter revision. The updater change
+affects only Rust tests, so the engine ID and all three build inputs above
+remain unchanged.
 
 Producers use the [official Flutter 3.50.4 engine](https://github.com/flutter/flutter/blob/fd84ba6db81a704a5cc59ea539c3ecc244c930b3/bin/internal/engine.version)
 `9cd60c2018612c4602571f959abc20236181c996` for unchanged artifacts. This
@@ -52,8 +54,8 @@ and watchdog rollback. Production signing and release are separate steps.
 | --- | --- | --- | --- |
 | `dart-sdk` | `https://github.com/tony-cloud/dart-sdk.git` | `tonycloud/dev` | `e5239acff8f2e3ec3cc2cc90aa072ae44cff5b32` |
 | `depot_tools` | `https://chromium.googlesource.com/chromium/tools/depot_tools.git` | `main` | `e154c8eda5e63cbe85a765ae9d06e2b7af05139e` |
-| `flutter` | `https://github.com/tony-cloud/flutter.git` | `tonycloud/dev` | `9e2ac86bf9cfca097472b3dc1e01c874896dc16b` |
-| `shorebird` | `https://github.com/tony-cloud/shorebird.git` | `main` | `ab69ca90ebbefc8b67a7a9170e110596bf7bc410` |
+| `flutter` | `https://github.com/tony-cloud/flutter.git` | `tonycloud/dev` | `870e34953ee3d1f5577ef63b30c7c22ad44106b9` |
+| `shorebird` | `https://github.com/tony-cloud/shorebird.git` | `main` | `796ebaa76ab3f4b14cf6f2430d1f5c8238a8de8b` |
 | `shorebird-server` | `https://github.com/tony-cloud/shorebird-server.git` | `main` | `e0c89a04aa1770c963d11cc1f4502ef5153842fc` |
 | `updater` | `https://github.com/tony-cloud/shorebird-updater.git` | `main` | `c2b549bf6bf0768202892dea95847d12b85d912c` |
 
