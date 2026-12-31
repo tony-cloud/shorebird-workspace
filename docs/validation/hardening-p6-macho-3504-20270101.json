@@ -1,0 +1,48 @@
+{
+  "workspace": "7db4a1fc5b6eeaa6004c497a2f70c84c4afeaf94",
+  "flutter": "d3e05edbf6a60122a6d1aa57bd1f34e498c91419",
+  "updater": "12383642eac4d63a6ca8ee0baa0bd52198c80303",
+  "source_sha256": {
+    "updater/library/src/module_measurement.rs": "8e88e47ce5220dd5118615a33c85f5fbae09c54c77ef22828e22a069d6383fdb",
+    "flutter/packages/flutter_tools/lib/src/shorebird/shorebird_build_manifest.dart": "e4796332a939780fb118da7c5c280e3508d7cc6cec5a59feb88cf6e2b53589cd",
+    "scripts/hardened_lifecycle.py": "3659a0a4b0306d2c5a649719d5ca8fec66690ff6b3c6075cc5e69ed1f414c31e"
+  },
+  "os": "macOS 26.7.2",
+  "arch": "arm64",
+  "rust": "rustc 1.100.1 (20ddd0171 2026-11-25)",
+  "dart": "Dart SDK version: 3.14.4 (stable) (Wed Dec 30 08:15:26 2026 +0800) on \"macos_arm64\"",
+  "archive_sha256": "c2e80a039ad0e649035cdf487d648b998df48ec4139aa1ebc8558149aababc87",
+  "member": "FlutterMacOS.framework/Versions/A/FlutterMacOS",
+  "archive_flutter": "03292d88d5461136af25f92f740e36010023e7cf",
+  "archive_updater": "fd56a276086e729c2e882438af83e2e67c72ee85",
+  "signature_verification": "codesign --verify --strict passed on ad hoc probe and original framework binary",
+  "measurements": {
+    "probe": {
+      "sha256": "b35441bd4dabdb2612e4da5c808785d83cc5e3403d8097bdfd4fa26e67aa680f",
+      "rust_disk": "sha256:9505e32cf60ee622d3a3828d1c1ba2f309354cf14ed8ee495e052588d1d30ef8",
+      "dart_disk": "sha256:9505e32cf60ee622d3a3828d1c1ba2f309354cf14ed8ee495e052588d1d30ef8",
+      "sections": 8,
+      "rust_live": "sha256:9505e32cf60ee622d3a3828d1c1ba2f309354cf14ed8ee495e052588d1d30ef8"
+    },
+    "FlutterMacOS": {
+      "sha256": "b751374d64a67f60cd3419f5b6a4a1b09c18f3660cdbb2834af900bdbd282402",
+      "rust_disk": "sha256:448c4f992041829d249861918ee3cd2cd923862c5e9ee88c2c2d50f5452a70e6",
+      "dart_disk": "sha256:448c4f992041829d249861918ee3cd2cd923862c5e9ee88c2c2d50f5452a70e6",
+      "sections": 23
+    },
+    "changed": {
+      "sha256": "6558ecc9790aac493af4376827725dfddd8e6c82d4aab33cc00b116520e628b3",
+      "rust_disk": "sha256:cd86013dfe503723e90f15ca40d25aed442d91878bf757594719b50fb563ac22",
+      "dart_disk": "sha256:cd86013dfe503723e90f15ca40d25aed442d91878bf757594719b50fb563ac22",
+      "sections": 23
+    }
+  },
+  "mutation": {
+    "method": "hardened_lifecycle.flip_measured_byte",
+    "section": "__TEXT,__cstring",
+    "file_offset": 16891279,
+    "xor": 32,
+    "changed_bytes": 1
+  },
+  "scope": "Only the scratch probe was executed. Both framework inputs were disk-only. No app launch or hardened lifecycle validation."
+}

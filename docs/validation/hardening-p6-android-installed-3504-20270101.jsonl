@@ -1,0 +1,4 @@
+{"sha256": "14d5c45ac3d17cd357c2a437f08a4a5658f9fd5cd49ddddb75aae645b36d6bde", "apk": "fixture.apk"}
+{"sha256": "7cd618481b9a1267cbfed85cdf58956ba53a88eecf773c1a9782f12b2ec66678", "apk": "tampered-config.apk"}
+{"sha256": "8be92dce94c6e6f6e9623d583598c8c2831d33b074af172dd324522a4bf495c4", "apk": "replaced-engine.apk"}
+{"sha256": "14d5c45ac3d17cd357c2a437f08a4a5658f9fd5cd49ddddb75aae645b36d6bde", "apk": "fixture.apk"}

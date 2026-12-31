@@ -1,0 +1,470 @@
+{
+  "abi": "arm64-v8a",
+  "accepted": true,
+  "artifact_sha256": "14d5c45ac3d17cd357c2a437f08a4a5658f9fd5cd49ddddb75aae645b36d6bde",
+  "artifact_verification": {
+    "content_verified": true,
+    "distribution": {
+      "status": "verified"
+    },
+    "distribution_verified": true,
+    "manifests": [
+      {
+        "manifest_sha256": "1e73a4263cb4f68464786439d2d7ce23fc89151b79e5b9caa2f3bd90fcd46eee",
+        "path": "assets/flutter_assets/shorebird.yaml"
+      }
+    ],
+    "modules": [
+      {
+        "arch": "aarch64",
+        "measurement": "sha256:2fdde2e012b5cc47fe4d2a297736f0d4ad7dabf2dd95ec2ac8fdd0b3cebdbe22",
+        "platform": "android"
+      }
+    ],
+    "stage": "final-host",
+    "verified": true
+  },
+  "failures": [],
+  "in_place_repair": true,
+  "launches": [
+    {
+      "admission_samples_us": [
+        218388,
+        1928,
+        1879,
+        1809
+      ],
+      "app_outcome": null,
+      "code": null,
+      "data_sentinel_sha256": null,
+      "lines": [
+        "Integrity check passed (218388 us)",
+        "Integrity check passed (1928 us)",
+        "Integrity check passed (1879 us)",
+        "Integrity check passed (1809 us)"
+      ],
+      "micros": 218388,
+      "outcome": "passed",
+      "run": 1,
+      "variant": "baseline"
+    },
+    {
+      "admission_samples_us": [
+        33417,
+        4548,
+        1971,
+        4029
+      ],
+      "app_outcome": null,
+      "code": null,
+      "data_sentinel_sha256": null,
+      "lines": [
+        "Integrity check passed (33417 us)",
+        "Integrity check passed (4548 us)",
+        "Integrity check passed (1971 us)",
+        "Integrity check passed (4029 us)"
+      ],
+      "micros": 33417,
+      "outcome": "passed",
+      "run": 2,
+      "variant": "baseline"
+    },
+    {
+      "admission_samples_us": [
+        36249,
+        3868,
+        5294,
+        2177
+      ],
+      "app_outcome": null,
+      "code": null,
+      "data_sentinel_sha256": null,
+      "lines": [
+        "Integrity check passed (36249 us)",
+        "Integrity check passed (3868 us)",
+        "Integrity check passed (5294 us)",
+        "Integrity check passed (2177 us)"
+      ],
+      "micros": 36249,
+      "outcome": "passed",
+      "run": 3,
+      "variant": "baseline"
+    },
+    {
+      "admission_samples_us": [
+        31419,
+        2868,
+        4981,
+        5877
+      ],
+      "app_outcome": null,
+      "code": null,
+      "data_sentinel_sha256": null,
+      "lines": [
+        "Integrity check passed (31419 us)",
+        "Integrity check passed (2868 us)",
+        "Integrity check passed (4981 us)",
+        "Integrity check passed (5877 us)"
+      ],
+      "micros": 31419,
+      "outcome": "passed",
+      "run": 4,
+      "variant": "baseline"
+    },
+    {
+      "admission_samples_us": [
+        32570,
+        2384,
+        4025,
+        2638
+      ],
+      "app_outcome": null,
+      "code": null,
+      "data_sentinel_sha256": null,
+      "lines": [
+        "Integrity check passed (32570 us)",
+        "Integrity check passed (2384 us)",
+        "Integrity check passed (4025 us)",
+        "Integrity check passed (2638 us)"
+      ],
+      "micros": 32570,
+      "outcome": "passed",
+      "run": 5,
+      "variant": "baseline"
+    },
+    {
+      "admission_samples_us": [],
+      "app_outcome": null,
+      "code": "config_digest_mismatch",
+      "data_sentinel_sha256": null,
+      "lines": [
+        "integrity check failed: config_digest_mismatch",
+        "Shorebird installed policy refused (config_digest_mismatch)",
+        "integrity check failed: config_digest_mismatch",
+        "Shorebird installed policy refused (config_digest_mismatch)"
+      ],
+      "micros": null,
+      "outcome": "refused",
+      "run": 1,
+      "variant": "tampered-config"
+    },
+    {
+      "admission_samples_us": [],
+      "app_outcome": null,
+      "code": "module_mismatch",
+      "data_sentinel_sha256": null,
+      "lines": [
+        "integrity check failed: module_mismatch",
+        "Shorebird installed policy refused (module_mismatch)",
+        "integrity check failed: module_mismatch",
+        "Shorebird installed policy refused (module_mismatch)"
+      ],
+      "micros": null,
+      "outcome": "refused",
+      "run": 1,
+      "variant": "replaced-engine"
+    },
+    {
+      "admission_samples_us": [
+        45032,
+        1905,
+        1802,
+        2384
+      ],
+      "app_outcome": null,
+      "code": null,
+      "data_sentinel_sha256": null,
+      "lines": [
+        "Integrity check passed (45032 us)",
+        "Integrity check passed (1905 us)",
+        "Integrity check passed (1802 us)",
+        "Integrity check passed (2384 us)"
+      ],
+      "micros": 45032,
+      "outcome": "passed",
+      "run": 1,
+      "variant": "reinstalled"
+    },
+    {
+      "admission_samples_us": [
+        31817,
+        2017,
+        1802,
+        1988
+      ],
+      "app_outcome": null,
+      "code": null,
+      "data_sentinel_sha256": null,
+      "lines": [
+        "Integrity check passed (31817 us)",
+        "Integrity check passed (2017 us)",
+        "Integrity check passed (1802 us)",
+        "Integrity check passed (1988 us)"
+      ],
+      "micros": 31817,
+      "outcome": "passed",
+      "run": 2,
+      "variant": "reinstalled"
+    },
+    {
+      "admission_samples_us": [
+        26598,
+        2271,
+        1866,
+        1781
+      ],
+      "app_outcome": null,
+      "code": null,
+      "data_sentinel_sha256": null,
+      "lines": [
+        "Integrity check passed (26598 us)",
+        "Integrity check passed (2271 us)",
+        "Integrity check passed (1866 us)",
+        "Integrity check passed (1781 us)"
+      ],
+      "micros": 26598,
+      "outcome": "passed",
+      "run": 3,
+      "variant": "reinstalled"
+    },
+    {
+      "admission_samples_us": [
+        19111,
+        2149,
+        3751,
+        2345
+      ],
+      "app_outcome": null,
+      "code": null,
+      "data_sentinel_sha256": null,
+      "lines": [
+        "Integrity check passed (19111 us)",
+        "Integrity check passed (2149 us)",
+        "Integrity check passed (3751 us)",
+        "Integrity check passed (2345 us)"
+      ],
+      "micros": 19111,
+      "outcome": "passed",
+      "run": 4,
+      "variant": "reinstalled"
+    },
+    {
+      "admission_samples_us": [
+        19297,
+        1934,
+        1827,
+        3754
+      ],
+      "app_outcome": null,
+      "code": null,
+      "data_sentinel_sha256": null,
+      "lines": [
+        "Integrity check passed (19297 us)",
+        "Integrity check passed (1934 us)",
+        "Integrity check passed (1827 us)",
+        "Integrity check passed (3754 us)"
+      ],
+      "micros": 19297,
+      "outcome": "passed",
+      "run": 5,
+      "variant": "reinstalled"
+    }
+  ],
+  "platform": "android",
+  "release": {
+    "manifest_contract_version": 2,
+    "manifest_sha256": "1e73a4263cb4f68464786439d2d7ce23fc89151b79e5b9caa2f3bd90fcd46eee",
+    "modules": [
+      {
+        "arch": "aarch64",
+        "measurement": "sha256:2fdde2e012b5cc47fe4d2a297736f0d4ad7dabf2dd95ec2ac8fdd0b3cebdbe22",
+        "platform": "android"
+      }
+    ],
+    "security_development_exceptions": "false",
+    "security_profile": "hardened",
+    "toolchain_id": "sha256:da4d461f47ff98008bac31f2352f7d671a04abf06013edfcc39ce04f375fafc3"
+  },
+  "schema": "open-shorebird.hardened-lifecycle-evidence",
+  "startup_cost": {
+    "max_us": 218388,
+    "metric": "integrity_gate_admission",
+    "min_us": 19111,
+    "p50_us": 32193,
+    "p95_us": 218388,
+    "samples_us": [
+      218388,
+      33417,
+      36249,
+      31419,
+      32570,
+      45032,
+      31817,
+      26598,
+      19111,
+      19297
+    ]
+  },
+  "subject": "fixture.apk",
+  "surface": {
+    "errors": [],
+    "format_version": 1,
+    "inputs": [
+      "surface-extract"
+    ],
+    "record_count": 1,
+    "records": [
+      {
+        "arch": "arm64",
+        "basename": "libflutter.so",
+        "container": [
+          "surface-extract/libflutter.so"
+        ],
+        "debug_info": false,
+        "elf_debug_info": false,
+        "export_count": 97,
+        "export_counts": {
+          "boringssl": 0,
+          "cxx_mangled": 0,
+          "dart_api": 0,
+          "flutter_embedder": 75,
+          "jni": 1,
+          "objc": 0,
+          "other": 4,
+          "rust_internal": 0,
+          "shorebird": 17,
+          "unwind": 0
+        },
+        "export_list_sha256": "56a8c27c242713e15ab8bb3ceeff32041470b7f09bc649e2842da3eab7914738",
+        "exports_by_category": {
+          "jni": [
+            "JNI_OnLoad"
+          ],
+          "shorebird": [
+            "shorebird_begin_installation_enrollment_v3",
+            "shorebird_check_for_downloadable_update",
+            "shorebird_complete_installation_enrollment_v3",
+            "shorebird_current_boot_patch_number",
+            "shorebird_free_status_string",
+            "shorebird_free_string",
+            "shorebird_free_update_result",
+            "shorebird_init",
+            "shorebird_init_selection_v3",
+            "shorebird_installation_id",
+            "shorebird_next_boot_patch_number",
+            "shorebird_selection_status_json",
+            "shorebird_set_installation_key_provider_v3",
+            "shorebird_set_patch_decryption_key_provider",
+            "shorebird_set_patch_decryption_key_provider_v2",
+            "shorebird_update_with_result",
+            "shorebird_validate_next_boot_patch"
+          ]
+        },
+        "fat": false,
+        "format": "elf",
+        "official_substitution": "not-routed",
+        "origin": "custom-toolchain",
+        "os": "android",
+        "published_override": false,
+        "role": "runtime",
+        "route": null,
+        "sha256": "833f943b8b4f3731cc85c28cb5e45c63953a2704affb7a927fa95823757d04f6",
+        "size": 14870280,
+        "slice_size": 14870280
+      }
+    ],
+    "source": {},
+    "tool": "scripts/inventory_release_binaries.py",
+    "unique_binaries": [
+      {
+        "arch": "arm64",
+        "basename": "libflutter.so",
+        "debug_info": false,
+        "export_count": 97,
+        "export_counts": {
+          "boringssl": 0,
+          "cxx_mangled": 0,
+          "dart_api": 0,
+          "flutter_embedder": 75,
+          "jni": 1,
+          "objc": 0,
+          "other": 4,
+          "rust_internal": 0,
+          "shorebird": 17,
+          "unwind": 0
+        },
+        "format": "elf",
+        "occurrences": 1,
+        "official_substitution": [
+          "not-routed"
+        ],
+        "origin": "custom-toolchain",
+        "os": "android",
+        "role": "runtime",
+        "roles": [
+          "runtime"
+        ],
+        "routes": [],
+        "sha256": "833f943b8b4f3731cc85c28cb5e45c63953a2704affb7a927fa95823757d04f6",
+        "size": 14870280,
+        "slice_size": 14870280
+      }
+    ],
+    "unique_binary_count": 1
+  },
+  "surface_verdict": {
+    "accepted": true,
+    "binaries": [
+      {
+        "arch": "arm64",
+        "basename": "libflutter.so",
+        "debug_info": false,
+        "export_count": 97,
+        "export_counts": {
+          "boringssl": 0,
+          "cxx_mangled": 0,
+          "dart_api": 0,
+          "flutter_embedder": 75,
+          "jni": 1,
+          "objc": 0,
+          "other": 4,
+          "rust_internal": 0,
+          "shorebird": 17,
+          "unwind": 0
+        },
+        "exports_by_category": {
+          "shorebird": [
+            "shorebird_begin_installation_enrollment_v3",
+            "shorebird_check_for_downloadable_update",
+            "shorebird_complete_installation_enrollment_v3",
+            "shorebird_current_boot_patch_number",
+            "shorebird_free_status_string",
+            "shorebird_free_string",
+            "shorebird_free_update_result",
+            "shorebird_init",
+            "shorebird_init_selection_v3",
+            "shorebird_installation_id",
+            "shorebird_next_boot_patch_number",
+            "shorebird_selection_status_json",
+            "shorebird_set_installation_key_provider_v3",
+            "shorebird_set_patch_decryption_key_provider",
+            "shorebird_set_patch_decryption_key_provider_v2",
+            "shorebird_update_with_result",
+            "shorebird_validate_next_boot_patch"
+          ]
+        },
+        "failures": [],
+        "os": "android",
+        "passed": true,
+        "sha256": "833f943b8b4f3731cc85c28cb5e45c63953a2704affb7a927fa95823757d04f6",
+        "size": 14870280
+      }
+    ],
+    "failures": [],
+    "runtime_binary_count": 1,
+    "schema": "open-shorebird.export-surface-verdict",
+    "version": 1
+  },
+  "version": 1,
+  "environment": "emulator"
+}

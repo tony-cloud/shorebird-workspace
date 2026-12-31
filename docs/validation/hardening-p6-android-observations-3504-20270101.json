@@ -1,0 +1,381 @@
+{
+  "environment": "emulator",
+  "api_level": 34,
+  "abi": "arm64-v8a",
+  "renderer": "swiftshader",
+  "artifact_sha256": "14d5c45ac3d17cd357c2a437f08a4a5658f9fd5cd49ddddb75aae645b36d6bde",
+  "launches": [
+    {
+      "apk_sha256": "14d5c45ac3d17cd357c2a437f08a4a5658f9fd5cd49ddddb75aae645b36d6bde",
+      "pid": 4346,
+      "sentinel": [
+        [
+          "55844105e45fa81d61c343f50a9b734cc57fe2b0a1232775688e8ebbc671d3fe",
+          "true"
+        ]
+      ],
+      "native_first_frame_ms": [
+        955
+      ],
+      "dart_first_frame_us": [
+        232689
+      ],
+      "raster_us": [
+        94544
+      ],
+      "visible_png_sha256": "2acbe75127b76588f6f16feab4c5688c4039aa3098bb35fc6c745805ef0f4a15",
+      "variant": "baseline",
+      "run": 1,
+      "outcome": "passed",
+      "code": null,
+      "micros": 218388,
+      "lines": [
+        "Integrity check passed (218388 us)",
+        "Integrity check passed (1928 us)",
+        "Integrity check passed (1879 us)",
+        "Integrity check passed (1809 us)"
+      ]
+    },
+    {
+      "apk_sha256": "14d5c45ac3d17cd357c2a437f08a4a5658f9fd5cd49ddddb75aae645b36d6bde",
+      "pid": 4810,
+      "sentinel": [
+        [
+          "55844105e45fa81d61c343f50a9b734cc57fe2b0a1232775688e8ebbc671d3fe",
+          "false"
+        ]
+      ],
+      "native_first_frame_ms": [
+        348
+      ],
+      "dart_first_frame_us": [
+        178744
+      ],
+      "raster_us": [
+        15047
+      ],
+      "visible_png_sha256": "2acbe75127b76588f6f16feab4c5688c4039aa3098bb35fc6c745805ef0f4a15",
+      "variant": "baseline",
+      "run": 2,
+      "outcome": "passed",
+      "code": null,
+      "micros": 33417,
+      "lines": [
+        "Integrity check passed (33417 us)",
+        "Integrity check passed (4548 us)",
+        "Integrity check passed (1971 us)",
+        "Integrity check passed (4029 us)"
+      ]
+    },
+    {
+      "apk_sha256": "14d5c45ac3d17cd357c2a437f08a4a5658f9fd5cd49ddddb75aae645b36d6bde",
+      "pid": 5603,
+      "sentinel": [
+        [
+          "55844105e45fa81d61c343f50a9b734cc57fe2b0a1232775688e8ebbc671d3fe",
+          "false"
+        ]
+      ],
+      "native_first_frame_ms": [
+        241
+      ],
+      "dart_first_frame_us": [
+        78098
+      ],
+      "raster_us": [
+        14989
+      ],
+      "visible_png_sha256": "2acbe75127b76588f6f16feab4c5688c4039aa3098bb35fc6c745805ef0f4a15",
+      "variant": "baseline",
+      "run": 3,
+      "outcome": "passed",
+      "code": null,
+      "micros": 36249,
+      "lines": [
+        "Integrity check passed (36249 us)",
+        "Integrity check passed (3868 us)",
+        "Integrity check passed (5294 us)",
+        "Integrity check passed (2177 us)"
+      ]
+    },
+    {
+      "apk_sha256": "14d5c45ac3d17cd357c2a437f08a4a5658f9fd5cd49ddddb75aae645b36d6bde",
+      "pid": 5854,
+      "sentinel": [
+        [
+          "55844105e45fa81d61c343f50a9b734cc57fe2b0a1232775688e8ebbc671d3fe",
+          "false"
+        ]
+      ],
+      "native_first_frame_ms": [
+        229
+      ],
+      "dart_first_frame_us": [
+        64251
+      ],
+      "raster_us": [
+        17474
+      ],
+      "visible_png_sha256": "2acbe75127b76588f6f16feab4c5688c4039aa3098bb35fc6c745805ef0f4a15",
+      "variant": "baseline",
+      "run": 4,
+      "outcome": "passed",
+      "code": null,
+      "micros": 31419,
+      "lines": [
+        "Integrity check passed (31419 us)",
+        "Integrity check passed (2868 us)",
+        "Integrity check passed (4981 us)",
+        "Integrity check passed (5877 us)"
+      ]
+    },
+    {
+      "apk_sha256": "14d5c45ac3d17cd357c2a437f08a4a5658f9fd5cd49ddddb75aae645b36d6bde",
+      "pid": 6019,
+      "sentinel": [
+        [
+          "55844105e45fa81d61c343f50a9b734cc57fe2b0a1232775688e8ebbc671d3fe",
+          "false"
+        ]
+      ],
+      "native_first_frame_ms": [
+        153
+      ],
+      "dart_first_frame_us": [
+        47705
+      ],
+      "raster_us": [
+        13366
+      ],
+      "visible_png_sha256": "2acbe75127b76588f6f16feab4c5688c4039aa3098bb35fc6c745805ef0f4a15",
+      "variant": "baseline",
+      "run": 5,
+      "outcome": "passed",
+      "code": null,
+      "micros": 32570,
+      "lines": [
+        "Integrity check passed (32570 us)",
+        "Integrity check passed (2384 us)",
+        "Integrity check passed (4025 us)",
+        "Integrity check passed (2638 us)"
+      ]
+    },
+    {
+      "apk_sha256": "7cd618481b9a1267cbfed85cdf58956ba53a88eecf773c1a9782f12b2ec66678",
+      "pid": 6205,
+      "sentinel": [
+        [
+          "55844105e45fa81d61c343f50a9b734cc57fe2b0a1232775688e8ebbc671d3fe",
+          "false"
+        ]
+      ],
+      "native_first_frame_ms": [
+        514
+      ],
+      "dart_first_frame_us": [
+        219460
+      ],
+      "raster_us": [
+        26149
+      ],
+      "visible_png_sha256": "2acbe75127b76588f6f16feab4c5688c4039aa3098bb35fc6c745805ef0f4a15",
+      "variant": "tampered-config",
+      "run": 1,
+      "outcome": "refused",
+      "code": "config_digest_mismatch",
+      "micros": null,
+      "lines": [
+        "integrity check failed: config_digest_mismatch",
+        "Shorebird installed policy refused (config_digest_mismatch)",
+        "integrity check failed: config_digest_mismatch",
+        "Shorebird installed policy refused (config_digest_mismatch)"
+      ]
+    },
+    {
+      "apk_sha256": "8be92dce94c6e6f6e9623d583598c8c2831d33b074af172dd324522a4bf495c4",
+      "pid": 6382,
+      "sentinel": [
+        [
+          "55844105e45fa81d61c343f50a9b734cc57fe2b0a1232775688e8ebbc671d3fe",
+          "false"
+        ]
+      ],
+      "native_first_frame_ms": [
+        166
+      ],
+      "dart_first_frame_us": [
+        57751
+      ],
+      "raster_us": [
+        9222
+      ],
+      "visible_png_sha256": "2acbe75127b76588f6f16feab4c5688c4039aa3098bb35fc6c745805ef0f4a15",
+      "variant": "replaced-engine",
+      "run": 1,
+      "outcome": "refused",
+      "code": "module_mismatch",
+      "micros": null,
+      "lines": [
+        "integrity check failed: module_mismatch",
+        "Shorebird installed policy refused (module_mismatch)",
+        "integrity check failed: module_mismatch",
+        "Shorebird installed policy refused (module_mismatch)"
+      ]
+    },
+    {
+      "apk_sha256": "14d5c45ac3d17cd357c2a437f08a4a5658f9fd5cd49ddddb75aae645b36d6bde",
+      "pid": 6547,
+      "sentinel": [
+        [
+          "55844105e45fa81d61c343f50a9b734cc57fe2b0a1232775688e8ebbc671d3fe",
+          "false"
+        ]
+      ],
+      "native_first_frame_ms": [
+        144
+      ],
+      "dart_first_frame_us": [
+        43596
+      ],
+      "raster_us": [
+        14556
+      ],
+      "visible_png_sha256": "2acbe75127b76588f6f16feab4c5688c4039aa3098bb35fc6c745805ef0f4a15",
+      "variant": "reinstalled",
+      "run": 1,
+      "outcome": "passed",
+      "code": null,
+      "micros": 45032,
+      "lines": [
+        "Integrity check passed (45032 us)",
+        "Integrity check passed (1905 us)",
+        "Integrity check passed (1802 us)",
+        "Integrity check passed (2384 us)"
+      ]
+    },
+    {
+      "apk_sha256": "14d5c45ac3d17cd357c2a437f08a4a5658f9fd5cd49ddddb75aae645b36d6bde",
+      "pid": 6645,
+      "sentinel": [
+        [
+          "55844105e45fa81d61c343f50a9b734cc57fe2b0a1232775688e8ebbc671d3fe",
+          "false"
+        ]
+      ],
+      "native_first_frame_ms": [
+        146
+      ],
+      "dart_first_frame_us": [
+        49334
+      ],
+      "raster_us": [
+        14448
+      ],
+      "visible_png_sha256": "2acbe75127b76588f6f16feab4c5688c4039aa3098bb35fc6c745805ef0f4a15",
+      "variant": "reinstalled",
+      "run": 2,
+      "outcome": "passed",
+      "code": null,
+      "micros": 31817,
+      "lines": [
+        "Integrity check passed (31817 us)",
+        "Integrity check passed (2017 us)",
+        "Integrity check passed (1802 us)",
+        "Integrity check passed (1988 us)"
+      ]
+    },
+    {
+      "apk_sha256": "14d5c45ac3d17cd357c2a437f08a4a5658f9fd5cd49ddddb75aae645b36d6bde",
+      "pid": 6745,
+      "sentinel": [
+        [
+          "55844105e45fa81d61c343f50a9b734cc57fe2b0a1232775688e8ebbc671d3fe",
+          "false"
+        ]
+      ],
+      "native_first_frame_ms": [
+        133
+      ],
+      "dart_first_frame_us": [
+        46390
+      ],
+      "raster_us": [
+        14663
+      ],
+      "visible_png_sha256": "2acbe75127b76588f6f16feab4c5688c4039aa3098bb35fc6c745805ef0f4a15",
+      "variant": "reinstalled",
+      "run": 3,
+      "outcome": "passed",
+      "code": null,
+      "micros": 26598,
+      "lines": [
+        "Integrity check passed (26598 us)",
+        "Integrity check passed (2271 us)",
+        "Integrity check passed (1866 us)",
+        "Integrity check passed (1781 us)"
+      ]
+    },
+    {
+      "apk_sha256": "14d5c45ac3d17cd357c2a437f08a4a5658f9fd5cd49ddddb75aae645b36d6bde",
+      "pid": 6847,
+      "sentinel": [
+        [
+          "55844105e45fa81d61c343f50a9b734cc57fe2b0a1232775688e8ebbc671d3fe",
+          "false"
+        ]
+      ],
+      "native_first_frame_ms": [
+        128
+      ],
+      "dart_first_frame_us": [
+        49826
+      ],
+      "raster_us": [
+        14705
+      ],
+      "visible_png_sha256": "2acbe75127b76588f6f16feab4c5688c4039aa3098bb35fc6c745805ef0f4a15",
+      "variant": "reinstalled",
+      "run": 4,
+      "outcome": "passed",
+      "code": null,
+      "micros": 19111,
+      "lines": [
+        "Integrity check passed (19111 us)",
+        "Integrity check passed (2149 us)",
+        "Integrity check passed (3751 us)",
+        "Integrity check passed (2345 us)"
+      ]
+    },
+    {
+      "apk_sha256": "14d5c45ac3d17cd357c2a437f08a4a5658f9fd5cd49ddddb75aae645b36d6bde",
+      "pid": 6970,
+      "sentinel": [
+        [
+          "55844105e45fa81d61c343f50a9b734cc57fe2b0a1232775688e8ebbc671d3fe",
+          "false"
+        ]
+      ],
+      "native_first_frame_ms": [
+        132
+      ],
+      "dart_first_frame_us": [
+        52525
+      ],
+      "raster_us": [
+        14321
+      ],
+      "visible_png_sha256": "2acbe75127b76588f6f16feab4c5688c4039aa3098bb35fc6c745805ef0f4a15",
+      "variant": "reinstalled",
+      "run": 5,
+      "outcome": "passed",
+      "code": null,
+      "micros": 19297,
+      "lines": [
+        "Integrity check passed (19297 us)",
+        "Integrity check passed (1934 us)",
+        "Integrity check passed (1827 us)",
+        "Integrity check passed (3754 us)"
+      ]
+    }
+  ]
+}

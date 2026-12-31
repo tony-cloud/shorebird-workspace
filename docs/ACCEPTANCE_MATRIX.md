@@ -22,6 +22,17 @@ IOS-5 is physical iOS ARM64 runtime evidence at exactly these component pins. MA
 remains macOS ARM64 evidence for its recorded UNICODE-CI component pins, and IOS-4
 remains evidence for its older component pins.
 
+## Flutter 3.50.4 Android ARM64 on 2027-01-01
+
+The [hardened fixture](validation/flutter-3.50.4-android-arm64-20270101.md)
+passed five launches before and five after an in-place reinstall on an API 34
+emulator. The updater refused both altered APKs. All 12 launches showed
+the [same captured 720 × 400 region](validation/hardening-p6-android-screen-3504-20270101.png). The
+[P6 gate](validation/hardening-p6-android-gate-3504-20270101.json) recorded
+`emulator-or-vm-dev-keys` and left paid repair and physical device acceptance
+open. The separate [Mach-O measurements](validation/hardening-p6-macho-3504-20270101.json)
+cover a running native probe and disk reads of a legacy framework only.
+
 ## Flutter 3.50.4 transport checks on 2027-01-01
 
 All 17 [P5 transport checks](validation/hardening-p5-transport-3504-20270101.json)
