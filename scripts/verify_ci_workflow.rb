@@ -323,6 +323,7 @@ required_files = %w[
   testapps/license_flavor_patch_test/tool/windows_native/runner_patch_key_provider.h
   testapps/license_flavor_patch_test/tool/windows_native/runner_patch_key_provider.cpp
   testapps/license_flavor_patch_test/tool/windows_native/native_cache_contract_test.cpp
+  testapps/license_flavor_patch_test/tool/windows_native/standard_user_launcher.cpp
   scripts/verify_dart_sdk_args.sh
   scripts/verify_engine_args.sh
   scripts/verify_hosted_full_sdk_build.sh
@@ -3323,7 +3324,6 @@ windows_lifecycle_run = windows_lifecycle.fetch('run')
 assert!(windows_lifecycle['shell'] == 'pwsh' && windows_lifecycle['timeout-minutes'] == 90 && windows_lifecycle_run.include?('desktop_p4_e2e.py run --execute --platform windows --arch x64') && windows_lifecycle_run.include?('--host-engine windows_release_x64 --target-engine windows_release_x64') && windows_lifecycle_run.include?('--trust-dir $env:P4_TRUST_DIR --toolchain-security $env:P4_TOOLCHAIN_SECURITY') && windows_lifecycle_run.include?('--lifecycle-report "$results/results.json"'), 'Windows P4 lifecycle must use the real hardened built engine, disposable trust and receipt validation')
 {
   'Upload Windows native provider test evidence' => ['windows-native-provider-tests', 'artifacts/windows-native-provider-tests/'],
-  'Upload Windows P4 desktop lifecycle evidence' => ['windows-p4-desktop-e2e', "artifacts/windows-p4-desktop-e2e/results.json\nartifacts/windows-p4-desktop-e2e.log"],
 }.each do |name, (artifact, path)|
   step = windows_steps.find { |item| item['name'] == name }
   assert!(step['if'].to_s.include?('always()') && step['uses'] == 'actions/upload-artifact@v4' && step.dig('with', 'name') == artifact && step.dig('with', 'path').to_s.strip == path && step.dig('with', 'if-no-files-found') == 'error', "#{name} must retain only its designated evidence even on failure")
@@ -3378,6 +3378,22 @@ assert!(linux_lifecycle['timeout-minutes'] == 90 && linux_lifecycle_run.include?
 end
 assert!(run_text_by_job.fetch('source-checks').include?('python3 -m py_compile testapps/license_flavor_patch_test/tool/linux_native_cache_e2e.py') && run_text_by_job.fetch('source-checks').include?('-p test_linux_native_cache_e2e.py -v'), 'Source checks must exercise Linux lifecycle protocol and process ownership controls')
 
+# Windows preflight and lifecycle use native commands in PowerShell. Each one
+# must propagate its own failure before another command resets LASTEXITCODE.
+def checked_windows_commands?(lines, commands)
+  indices = commands.map { |command| lines.index(command) }
+  indices.all? && indices.each_cons(2).all? { |before, after| before < after } &&
+    indices.all? { |index| lines[index + 1].to_s.match?(/\Aif \(\$LASTEXITCODE\) \{ throw '[^']+' \}\z/) }
+end
+
+source_tests = jobs.fetch('source-checks').fetch('steps').find { |step| step['name'] == 'Verify CI scripts' }
+%w[test_p6_windows_repair test_verify_p6_android_observations test_verify_p6_acceptance_gate].each do |test|
+  assert!(File.file?(repo_path(repo_root, "scripts/#{test}.py")) &&
+          source_tests && source_tests['if'].nil? && !source_tests['continue-on-error'] &&
+          source_tests.fetch('run').lines.map(&:strip).include?("python3 scripts/#{test}.py -v"),
+          "source-checks must run scripts/#{test}.py")
+end
+
 # All four desktop engine jobs (Linux/Windows x64/ARM64) must configure hardened
 # engines with disposable P4 trust, execute desktop_p4_e2e.py, validate receipts
 # and clean up disposable trust before packaging.
@@ -3420,6 +3436,62 @@ assert!(run_text_by_job.fetch('source-checks').include?('python3 -m py_compile t
           upload.dig('with', 'name') == "#{platform}-p4-desktop-e2e#{suffix}" &&
           upload.dig('with', 'if-no-files-found') == 'error',
           "#{job_name} P4 evidence upload must run on failure without masking earlier skips")
+  next unless platform == 'windows'
+
+  setup = steps.index { |step| step['name'] == 'Prepare native Windows build tools' }
+  preflight = steps.index { |step| step['name'] == 'Build and verify Windows standard-user launcher' }
+  sync = steps.index { |step| step['name'] == 'gclient sync' }
+  assert!(setup && preflight && sync && setup < preflight && preflight < sync && preflight < indices.first,
+          "#{job_name} must verify the standard-user launcher after VS setup and before dependency sync and builds")
+  launcher = steps.fetch(preflight)
+  early_python = arch == 'arm64' ? '& $env:NATIVE_PYTHON' : 'python'
+  commands = launcher.fetch('run').lines.map(&:strip)
+  assert!(launcher['shell'] == 'pwsh' && launcher['timeout-minutes'] == 5 && launcher['if'].nil? &&
+          !launcher['continue-on-error'] &&
+          commands.include?('"P6_LAUNCHER_DIR=$build" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV') &&
+          commands.include?('Copy-Item testapps/license_flavor_patch_test/tool/windows_native/standard_user_launcher.cpp $build') &&
+          commands.include?("$launcher = Join-Path $build 'standard_user_launcher.exe'") &&
+          checked_windows_commands?(commands, [
+            'cl /nologo /W4 /WX /std:c++17 /EHsc /utf-8 /Fe:standard_user_launcher.exe standard_user_launcher.cpp /link Advapi32.lib',
+            "#{early_python} scripts/verify_native_desktop_arch.py --platform windows --arch #{arch} --require-native-host --binary $launcher",
+            "'@ | #{early_python} - $launcher",
+          ]) &&
+          commands.include?("child = subprocess.run([sys.argv[1], '--timeout-ms', '30000', '--', sys.executable, '-I', '-c', 'print(123)'],") &&
+          commands.include?('stdin=subprocess.DEVNULL, capture_output=True, env=env, timeout=40, check=True)') &&
+          commands.include?("proof = b'STANDARD_USER_VERIFIED same_user=1 admin=0 elevated=0 integrity=medium'") &&
+          commands.include?("if child.stderr.splitlines()[:1] != [proof] or child.stdout.strip() != b'123':"),
+          "#{job_name} must compile and verify a native standard-user launcher and require its stderr proof and child output")
+
+  python = arch == 'arm64' ? '& $env:NATIVE_PYTHON' : 'python3'
+  lines = run.lines.map(&:strip)
+  drive = lines.find { |line| line.start_with?("#{python} testapps/license_flavor_patch_test/tool/desktop_p4_e2e.py run --execute ") }
+  assert!(gate['shell'] == 'pwsh' && drive &&
+          drive.include?('--windows-p6-repair --standard-user-launcher "$env:P6_LAUNCHER_DIR/standard_user_launcher.exe"') &&
+          drive.end_with?('--work $work --results $results 2>&1 | Tee-Object "$results.log"') &&
+          checked_windows_commands?(lines, [
+            drive,
+            %Q{#{python} scripts/verify_native_desktop_arch.py --platform windows --arch #{arch} --require-native-host --lifecycle-report "$results/results.json"},
+            %Q{#{python} scripts/verify_p6_acceptance_gate.py --require-in-place-repair --lifecycle "windows-#{arch}:hardened=$results/p6-lifecycle.json" --output "$results/p6-acceptance.json"},
+            %Q{'@ | #{python} - "$results/p6-acceptance.json"},
+          ]),
+          "#{job_name} must run Windows P6 repair and validate P4 then P6 receipts with native Python")
+  assert!(lines.include?("target = report['targets']['windows-#{arch}:hardened']") &&
+          lines.include?("if (report['valid'] is not True or report['production_ready_targets'] != []") &&
+          lines.include?("or target['tier'] != 'emulator-or-vm-dev-keys'") &&
+          lines.include?("or target['lifecycle_passed'] is not True") &&
+          lines.include?("or target['in_place_repair_data_preserved'] is not True") &&
+          lines.include?("or target['export_surface_passed'] is not True):") &&
+          lines.any? { |line| line.start_with?('raise SystemExit(') },
+          "#{job_name} must require VM lifecycle, repair preservation and export evidence without production credit")
+  evidence = %w[results.json p6-lifecycle.json p6-acceptance.json].map { |file| "artifacts/windows-p4-desktop-e2e/#{file}" }
+  evidence << 'artifacts/windows-p4-desktop-e2e.log'
+  assert!(upload['uses'] == 'actions/upload-artifact@v4' && !upload['continue-on-error'] &&
+          upload.dig('with', 'path').to_s.lines.map(&:strip) == evidence,
+          "#{job_name} must upload only sanitized P4 evidence and the two P6 receipts")
+  assert!(cleanup_step['if'] == '${{ always() }}' && !cleanup_step['continue-on-error'] &&
+          cleanup_step.fetch('run').include?('Remove-Item -Recurse -Force $env:P4_TRUST_DIR') &&
+          cleanup_step.fetch('run').include?('Remove-Item -Recurse -Force $env:P6_LAUNCHER_DIR'),
+          "#{job_name} must always remove disposable trust and the standard-user launcher")
 end
 
 # These standalone SDK tests exercise the actual loader, native page protection,

@@ -61,6 +61,148 @@ class DesktopP4PureTests(unittest.TestCase):
         with self.assertRaises(SystemExit):
             e2e.main(['run', '--platform', 'linux', '--arch', 'x64'])
 
+    def test_windows_repair_flags_are_paired_and_windows_only(self):
+        launcher = ['--standard-user-launcher', 'launcher.exe']
+        repair = ['--windows-p6-repair']
+        for platform, flags in [('linux', repair + launcher), ('windows', launcher), ('windows', repair)]:
+            with self.subTest(platform=platform, flags=flags), self.assertRaises(SystemExit):
+                e2e.main(['plan', '--platform', platform, *flags])
+        with contextlib.redirect_stdout(io.StringIO()) as output:
+            self.assertEqual(e2e.main(['plan', '--platform', 'windows', *repair, *launcher]), 0)
+        self.assertEqual(json.loads(output.getvalue())['required_stages'], list(e2e.REQUIRED_STAGES))
+
+    def repair_driver(self):
+        args = e2e.build_parser().parse_args([
+            'run', '--execute', '--platform', 'windows', '--work', str(self.work.resolve() / 'w'),
+            '--windows-p6-repair', '--standard-user-launcher', str(self.work / 'launcher.exe'),
+        ])
+        driver = e2e.DesktopP4Lifecycle(args)
+        driver.app_id = '2b796ee6-5d30-4c00-8ff7-6f5f7b7f2918'
+        return driver
+
+    def test_windows_cache_exclusive_ownership_and_replacement(self):
+        driver = self.repair_driver()
+        with mock.patch.object(e2e, '_windows_local_app_data', return_value=self.work.resolve()):
+            driver._claim_windows_cache()
+            other = self.repair_driver()
+            with self.assertRaises(e2e.FixtureError):
+                other._claim_windows_cache()
+            other.cleanup()
+        self.assertTrue(driver.app_cache.is_dir())
+        driver.app_cache.rename(self.work / 'original')
+        driver.app_cache.mkdir()
+        with self.assertRaises(e2e.FixtureError):
+            driver.cleanup()
+        self.assertTrue(driver.app_cache.is_dir())
+
+    def test_windows_installation_is_scoped_to_fresh_cache_and_enrolled_public_point(self):
+        driver = self.repair_driver()
+        base = self.work.resolve()
+        cache = base / 'shorebird_updater' / driver.app_id
+        namespace = f'{cache}/installation-v3/{driver.app_id}'
+        installation = base / 'shorebird-installation-v3' / hashlib.sha256(namespace.encode()).hexdigest()
+        installation.mkdir(parents=True)
+        with mock.patch.object(e2e, '_windows_local_app_data', return_value=base):
+            with self.assertRaises(e2e.FixtureError):
+                driver._claim_windows_cache()
+            self.assertFalse(cache.exists())
+            installation.rmdir()
+            driver._claim_windows_cache()
+        driver.launch_nonces.add('a' * 32)
+        driver.binding_context = {'public_key': 'fixture-point'}
+        installation.mkdir()
+        marker = installation / 'identity.dpapi'
+        marker.write_bytes(b'fixture identity')
+        unexpected = installation / 'other'
+        unexpected.touch()
+        with mock.patch.object(subprocess, 'run') as remove:
+            with self.assertRaises(e2e.FixtureError):
+                driver._cleanup_windows_installation()
+            remove.assert_not_called()
+            unexpected.unlink()
+            remove.side_effect = subprocess.CalledProcessError(1, [])
+            with self.assertRaises(subprocess.CalledProcessError):
+                driver._cleanup_windows_installation()
+            self.assertTrue(marker.exists())
+            remove.side_effect = None
+            driver.cleanup()
+        self.assertTrue(remove.call_args.kwargs['check'])
+        env = remove.call_args.kwargs['env']
+        self.assertEqual(env['SB_POINT'], 'fixture-point')
+        self.assertEqual(env['SB_SCOPE'], installation.name)
+        self.assertEqual(env['SB_IDENTITY'], str(marker))
+        self.assertFalse(installation.exists())
+        self.assertFalse(cache.exists())
+
+    def test_windows_repair_requires_restricted_proof_and_expected_exit(self):
+        driver = self.repair_driver()
+        with mock.patch.object(e2e, '_windows_local_app_data', return_value=self.work.resolve()):
+            driver._claim_windows_cache()
+        driver.data_dir = self.work
+        driver.runner = self.work / 'app.exe'
+        refusal = b'integrity check failed: config_digest_mismatch'
+        proof = e2e.STANDARD_USER_PROOF + b'\r\n'
+        for code, stderr in [(1, b''), (1, b'other\n' + proof), (1, proof.replace(b'admin=0', b'admin=1')),
+                             (0, proof), (124, proof), (125, proof), (0xc0000005, proof)]:
+            process = subprocess.CompletedProcess([], code, refusal, stderr)
+            with self.subTest(code=code, stderr=stderr), mock.patch.object(e2e.subprocess, 'run', return_value=process):
+                with self.assertRaises(e2e.FixtureError):
+                    driver._launch_app('refused', 'probe', expect_tampered=True)
+        timeout = subprocess.TimeoutExpired([], 30, output=refusal, stderr=proof)
+        with mock.patch.object(e2e.subprocess, 'run', side_effect=timeout), self.assertRaises(subprocess.TimeoutExpired):
+            driver._launch_app('refused', 'probe', expect_tampered=True)
+        driver.cleanup()
+        self.assertFalse(driver.app_cache.exists())
+
+    def test_windows_certificate_failure_still_cleans_owned_work_and_cache(self):
+        driver = self.repair_driver()
+        driver.work.mkdir()
+        driver.work_owned = True
+        driver.win_cert_subject = 'CN=Owned'
+        driver.win_cert_thumbprint = 'A' * 40
+        with mock.patch.object(e2e, '_windows_local_app_data', return_value=self.work.resolve()):
+            driver._claim_windows_cache()
+        with mock.patch.object(subprocess, 'run', side_effect=subprocess.CalledProcessError(1, [])) as remove:
+            with self.assertRaises(subprocess.CalledProcessError):
+                driver.cleanup()
+        self.assertTrue(remove.call_args.kwargs['check'])
+        self.assertIn('-DeleteKey', remove.call_args.args[0][-1])
+        self.assertFalse(driver.work.exists())
+        self.assertFalse(driver.app_cache.exists())
+
+    def test_windows_repair_sidecar_only_published_after_verified_cleanup(self):
+        for failure in ('execute', 'cleanup', None):
+            results = self.work / f'results-{failure}'
+            argv = [
+                'run', '--execute', '--platform', 'windows', '--windows-p6-repair',
+                '--standard-user-launcher', str(self.work / 'launcher.exe'), '--host-engine', 'host',
+                '--work', str(self.work / 'w'), '--results', str(results),
+                '--engine-src', str(self.work), '--tooling-dart', str(self.work / 'dart'),
+                '--patch-tool', str(self.work / 'patch'), '--pub-cache', str(self.work / 'pub'),
+                '--trust-dir', str(self.work / 'trust'), '--toolchain-security', str(self.work / 'security'),
+            ]
+
+            def execute(driver):
+                driver.p6_receipt = {'accepted': True}
+                if failure == 'execute':
+                    raise e2e.FixtureError('Failed repair')
+                driver.manifest.update(result='passed', runtime_acceptance=True)
+
+            def cleanup(driver):
+                self.assertFalse((results / 'p6-lifecycle.json').exists())
+                if failure == 'cleanup':
+                    raise e2e.FixtureError('Failed cleanup')
+
+            with self.subTest(failure=failure), mock.patch.object(e2e.DesktopP4Lifecycle, 'preflight', return_value={}), \
+                    mock.patch.object(e2e.DesktopP4Lifecycle, 'execute', execute), \
+                    mock.patch.object(e2e.DesktopP4Lifecycle, 'cleanup', cleanup), contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(e2e.main(argv), int(failure is not None))
+            self.assertEqual(json.loads((results / 'results.json').read_bytes())['result'], 'failed' if failure else 'passed')
+            sidecar = results / 'p6-lifecycle.json'
+            self.assertEqual(sidecar.exists(), failure is None)
+            if not failure:
+                self.assertEqual(json.loads(sidecar.read_bytes())['cleanup'], 'complete')
+
     def test_tls_corpus_loads_and_verifies_pinned_hashes(self):
         tls = e2e.load_verified_tls_corpus(self.work / 'tls')
         self.assertEqual(
@@ -323,6 +465,14 @@ class DesktopP4PureTests(unittest.TestCase):
         self.assertIn('shorebird_complete_installation_enrollment_v3', src)
         self.assertIn('shorebird_update_with_result', src)
         self.assertIn('shorebird_selection_status_json', src)
+
+    def test_dart_entry_is_synchronous_before_flutter_and_only_in_windows_repair(self):
+        args = (b'ca-bytes', 'https://127.0.0.1:8443/bind', 'tok')
+        self.assertNotIn('SHOREBIRD_P4_DART_ENTRY', e2e.desktop_p4_main_dart(*args))
+        source = e2e.desktop_p4_main_dart(*args, windows_p6_repair=True)
+        entry = source.split('void main() {', 1)[1].split('WidgetsFlutterBinding.ensureInitialized()', 1)[0]
+        self.assertIn("Platform.environment['SHOREBIRD_P4_DART_ENTRY']", entry)
+        self.assertIn("File(entry).writeAsStringSync(Platform.environment['SHOREBIRD_P4_NONCE']!, flush: true)", entry)
 
     def test_expect_tampered_collects_refusal_when_gui_stays_open(self):
         args = e2e.build_parser().parse_args([

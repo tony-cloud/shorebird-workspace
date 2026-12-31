@@ -18,6 +18,7 @@ import benchmark_p5_diversification as benchmark
 import hardened_lifecycle as lifecycle
 import p4_matrix as matrix
 from p4_matrix import digest, positive, require
+import selection_v3_schema as selection_schema
 import verify_export_surface as surface_gate
 import verify_p5_transport_security as transport
 
@@ -520,6 +521,85 @@ def _android_grant(receipt):
     require(len(apks) == 3, 'expected distinct original, tampered configuration and replaced engine APKs')
 
 
+def _windows_repair(receipt, surface_status):
+    # _launches checked equal clean run counts and one of each refusal.
+    require(len(receipt['launches']) >= 12, 'Windows repair requires at least five baseline and five reinstalled launches')
+    # _release replayed the original verifier report against the loader and
+    # the signed module. A repair must reproduce that same final-host result.
+    artifact = receipt['artifact_verification']
+    signer = receipt['signer_certificate_sha256']
+    repaired = receipt['reinstall_artifact_verification']
+    verified = lifecycle.verify_artifact_report(
+        json.dumps(repaired), stage='final-host', platform='windows', release=receipt['release'],
+        record_manifest=receipt['release']['manifest_sha256'],
+    )
+    require(receipt['environment'] == 'vm' and 'abi' in receipt and receipt['standard_user'] is True
+            and receipt['data_preserved'] is True and receipt['cleanup'] == 'complete'
+            and len(receipt['release']['modules']) == 1 and artifact['stage'] == 'final-host'
+            and verified == repaired == artifact
+            and digest(signer) and receipt['distribution'] == {
+                'status': 'verified', 'evidence': 'windows-engine-authenticode', 'signer_sha256': signer,
+            }, 'invalid Windows final-host verification, signer, VM, user or cleanup')
+    inventory = receipt['surface']
+    engine, config = receipt['engine_sha256'], receipt['config_sha256']
+    record, = inventory['records']
+    binary, = inventory['unique_binaries']
+    require(surface_status == 'passed' and 'surface_verdict' in receipt
+            and _integer(inventory['unique_binary_count'], 1) and _integer(binary['occurrences'], 1)
+            and record['format'] == 'pe' and record['pe_is_dll'] is True
+            and inventory['inputs'] == record['container'] == ['flutter_windows.dll']
+            and binary['roles'] == ['runtime'] and binary['debug_info'] is False
+            and all(binary[k] == record[k] for k in (
+                'sha256', 'basename', 'role', 'os', 'arch', 'format', 'size', 'export_count', 'export_counts'))
+            and digest(engine) and digest(config) and engine != config,
+            'expected one measured Windows engine with a current embedded export verdict')
+
+    grant = receipt['installed_grant']
+    require(set(grant) == {'generation', 'epoch', 'grant_sha256', 'patch_number'}
+            and digest(grant['grant_sha256'])
+            and re.fullmatch(selection_schema.PATCH_NUM['pattern'], grant['patch_number'])
+            and all(re.fullmatch(selection_schema.COUNTER['pattern'], number)
+                    for number in (grant['generation'], grant['epoch'], receipt['prior_generation']))
+            and receipt['authority_generation'] == grant['generation']
+            and int(grant['generation']) == int(receipt['prior_generation']) + 1
+            and receipt['pro_patch_number'] == grant['patch_number'],
+            'invalid Windows installed grant')
+    selection = {**grant, 'version': 3, 'next_reason': 'ready'}
+    require(receipt['post_rotation_selection'] == selection
+            and _integer(receipt['post_rotation_selection']['version'], 3),
+            'Windows installed grant differs from post-rotation selection')
+    nonces = set()
+    digests = {engine, config}
+    for launch in receipt['launches']:
+        require(re.fullmatch('[0-9a-f]{32}', launch['nonce']) and launch['nonce'] not in nonces
+                and launch['standard_user'] is True and launch['offline'] is True
+                and launch['services_stopped'] is True
+                and 'service_attempts' not in launch and 'service_operations' not in launch
+                and launch['signer_certificate_sha256'] == signer,
+                'invalid Windows launch identity, privilege or offline evidence')
+        nonces.add(launch['nonce'])
+        variant = launch['variant']
+        for field, original, mutation in (('engine_sha256', engine, 'replaced-engine'),
+                                          ('config_sha256', config, 'tampered-config')):
+            observed = launch[field]
+            require(digest(observed) and (observed not in digests if variant == mutation else observed == original),
+                    'Windows mutation or restored release digest mismatch')
+            digests.add(observed)
+        if launch['outcome'] == 'passed':
+            patch = int(grant['patch_number'])
+            require(launch['dart_started'] is True and launch['app_outcome'] == launch['content'] == 'pro'
+                    and _integer(launch['running'], patch) and _integer(launch['next'], patch)
+                    and launch['selection'] == selection and _integer(launch['selection']['version'], 3)
+                    and all(lifecycle.PASSED.fullmatch(line) for line in launch['lines'])
+                    and all(positive(sample) for sample in launch['admission_samples_us']),
+                    'Windows clean launch did not select the same paid grant')
+        else:
+            require(launch['dart_started'] is False and launch['app_outcome'] == 'refused-before-dart'
+                    and all(launch[key] is None for key in ('content', 'running', 'next', 'selection'))
+                    and all(lifecycle.MOBILE_GATE_SIGNAL.fullmatch(line) for line in launch['lines']),
+                    'Windows mutation did not refuse before Dart')
+
+
 def _lifecycle(target, receipt, require_repair, supplied_surface):
     _schema(receipt, 'hardened-lifecycle-evidence')
     _accepted(receipt)
@@ -550,9 +630,12 @@ def _lifecycle(target, receipt, require_repair, supplied_surface):
     if 'engine_sha256' in receipt:
         require(engine_verdict and {b['sha256'] for b in engine_verdict['binaries']} == {receipt['engine_sha256']},
                 'engine digest differs from surface verdict')
-    if ((receipt['platform'] in lifecycle.MOBILE_SOURCES and receipt.get('data_preserved') is True)
-            or 'installed_grant' in receipt or 'unsigned_statement_probe' in receipt
-            or any('selection' in launch for launch in receipt['launches'])):
+    grant_evidence = ('installed_grant' in receipt or 'unsigned_statement_probe' in receipt
+                      or any('selection' in launch for launch in receipt['launches']))
+    if receipt['platform'] == 'windows' and (
+            receipt.get('in_place_repair') or grant_evidence or 'post_rotation_selection' in receipt):
+        _windows_repair(receipt, status)
+    elif (receipt['platform'] in lifecycle.MOBILE_SOURCES and receipt.get('data_preserved') is True) or grant_evidence:
         _android_grant(receipt)
     return status
 

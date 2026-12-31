@@ -23,14 +23,15 @@ hardened Protocol 3 proof using Python stdlib + repository P4 scripts only:
     offline cold boots, rollback/rollforward, lease expiry, signer revocation,
     and tamper refusal/repair with persisted app data.
 
-`plan` is read-only on any host. Only sanitized `results.json` survives cleanup.
+`plan` is read-only on any host. The optional Windows repair adds a sanitized
+p6-lifecycle.json receipt after cleanup.
 """
 
 from __future__ import annotations
 
 import argparse
 import base64
-from contextlib import contextmanager
+from contextlib import contextmanager, ExitStack
 from dataclasses import dataclass, field
 import hashlib
 import hmac
@@ -75,7 +76,8 @@ from artifact_routes import (  # noqa: E402
     sdk_route,
     toolchain_base,
 )
-from hardened_lifecycle import parse_integrity, tamper_config  # noqa: E402
+from hardened_lifecycle import MOBILE_GATE_SIGNAL, parse_integrity, tamper_config  # noqa: E402
+import p6_windows_repair  # noqa: E402
 from prepare_flutter_version_tag import TAG as FLUTTER_VERSION  # noqa: E402
 import provision_release_keys as provision  # noqa: E402
 import release_trust  # noqa: E402
@@ -117,6 +119,7 @@ REQUIRED_STAGES: tuple[str, ...] = (
 )
 
 CLEANUP_OK = 'owned platform processes, services, private work, deployment trust, app cache and keys removed'
+STANDARD_USER_PROOF = b'STANDARD_USER_VERIFIED same_user=1 admin=0 elevated=0 integrity=medium'
 
 EXCERPT_CREDENTIAL = re.compile(
     r'(?i)\b(?:bearer|basic|token|authorization|password|passwd|secret|api[_-]?key|private[_-]?key|key)\b'
@@ -477,8 +480,14 @@ def extract_manifest_sha256(compiled_yaml: bytes) -> str:
     return sha256_bytes(payload)
 
 
-def desktop_p4_main_dart(account_ca_pem: bytes, bind_url: str, account_session: str) -> str:
+def desktop_p4_main_dart(account_ca_pem: bytes, bind_url: str, account_session: str, *,
+                         windows_p6_repair: bool = False) -> str:
     """Stock Dart desktop app exercising real Protocol 3 FFI + persistent data marker."""
+    entry_marker = '''  final entry = Platform.environment['SHOREBIRD_P4_DART_ENTRY'];
+  if (entry != null) {
+    File(entry).writeAsStringSync(Platform.environment['SHOREBIRD_P4_NONCE']!, flush: true);
+  }
+''' if windows_p6_repair else ''
     return f'''import 'dart:async';
 import 'dart:convert';
 import 'dart:ffi' hide Size;
@@ -660,7 +669,7 @@ String _readOrCreateDataMarker(String dirPath) {{
 }}
 
 void main() {{
-  WidgetsFlutterBinding.ensureInitialized();
+{entry_marker}  WidgetsFlutterBinding.ensureInitialized();
   runApp(
     const MaterialApp(
       home: Scaffold(body: Center(child: Text('P4 desktop content: $_content'))),
@@ -978,6 +987,16 @@ def extract_p4_observation(output: str, nonce: str) -> dict | None:
     return None
 
 
+def _dart_started(path: Path, nonce: str) -> bool:
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        return False
+    require(stat.S_ISREG(info.st_mode) and info.st_size == 32 and path.read_bytes() == nonce.encode(),
+            'Invalid Dart entry marker')
+    return True
+
+
 def _win_ps_env(extra: dict[str, str] | None = None) -> dict[str, str]:
     """Return an env whose PSModulePath points strictly to Windows PowerShell 5.1."""
     env = {k: v for k, v in os.environ.items() if k.lower() != 'psmodulepath'}
@@ -986,6 +1005,26 @@ def _win_ps_env(extra: dict[str, str] | None = None) -> dict[str, str]:
     if extra:
         env.update(extra)
     return env
+
+
+def _windows_local_app_data() -> Path:
+    # The engine uses the known folder even when LOCALAPPDATA is overridden.
+    import ctypes
+    from ctypes import wintypes
+    folder = ctypes.c_void_p()
+    guid = (ctypes.c_ubyte * 16).from_buffer_copy(uuid.UUID('F1B32785-6FBA-4FCF-9D55-7B8E7F157091').bytes_le)
+    get_folder = ctypes.WinDLL('shell32').SHGetKnownFolderPath
+    get_folder.argtypes = [ctypes.c_void_p, wintypes.DWORD, wintypes.HANDLE, ctypes.POINTER(ctypes.c_void_p)]
+    get_folder.restype = ctypes.c_long
+    require(get_folder(ctypes.byref(guid), 0, None, ctypes.byref(folder)) == 0 and folder.value,
+            'Cannot determine LocalAppData known folder')
+    try:
+        return Path(ctypes.wstring_at(folder))
+    finally:
+        free = ctypes.WinDLL('ole32').CoTaskMemFree
+        free.argtypes = [ctypes.c_void_p]
+        free.restype = None
+        free(folder)
 
 
 def _rmtree_safe(path: Path) -> None:
@@ -1000,6 +1039,15 @@ def _rmtree_safe(path: Path) -> None:
         shutil.rmtree(path, onexc=_on_error)
     else:
         shutil.rmtree(path, onerror=_on_error)
+
+
+def _remove_owned_tree(path: Path) -> None:
+    _rmtree_safe(path)
+    try:
+        path.lstat()
+    except FileNotFoundError:
+        return
+    raise FixtureError('Owned directory still exists after cleanup')
 
 
 def find_windows_signtool(arch: str | None = None) -> Path:
@@ -1048,7 +1096,11 @@ class DesktopP4Lifecycle:
         self.last_app_tail: list[str] = []
         self.win_cert_thumbprint: str | None = None
         self.win_cert_sha256: str | None = None
+        self.win_cert_subject: str | None = None
+        self.p6_receipt: dict | None = None
+        self.launch_nonces: set[str] = set()
         self.app_cache: Path | None = None
+        self.installation_dir: Path | None = None
         self.data_marker: str | None = None
         self.patches: dict[str, dict] = {}
         self.binding: dict | None = None
@@ -1184,6 +1236,8 @@ class DesktopP4Lifecycle:
             (f'tooling-dart{exe}', self.args.tooling_dart),
             (f'patch{exe}', self.args.patch_tool),
         ]
+        if self.args.windows_p6_repair:
+            binaries.append(('standard-user-launcher.exe', self.args.standard_user_launcher))
         return {label: verify_binary(path, self.arch) for label, path in binaries}
 
     def _start_linux_secret_service(self) -> None:
@@ -1288,7 +1342,11 @@ Import-Module PKI -ErrorAction Stop
 if (-not (Get-PSDrive -Name Cert -ErrorAction SilentlyContinue)) {
   New-PSDrive -Name Cert -PSProvider Certificate -Root '\' | Out-Null
 }
-$cert = New-SelfSignedCertificate -Type CodeSigningCert -Subject "CN=Shorebird Desktop P4 CI Ephemeral" -CertStoreLocation "Cert:\LocalMachine\My" -NotAfter (Get-Date).AddHours(4)
+$options = @{}
+if ($env:SB_CERT_CNG -eq '1') {
+  $options = @{ Provider = 'Microsoft Software Key Storage Provider'; KeyAlgorithm = 'RSA' }
+}
+$cert = New-SelfSignedCertificate -Type CodeSigningCert -Subject $env:SB_CERT_SUBJECT -CertStoreLocation "Cert:\LocalMachine\My" -NotAfter (Get-Date).AddHours(4) @options
 $cerPath = Join-Path $env:SB_CERT_WORK "ephemeral-code-sign.cer"
 Export-Certificate -Cert $cert -FilePath $cerPath | Out-Null
 Import-Certificate -FilePath $cerPath -CertStoreLocation "Cert:\LocalMachine\Root" | Out-Null
@@ -1299,7 +1357,12 @@ try {
 Write-Output ("THUMBPRINT=" + $cert.Thumbprint)
 Write-Output ("SHA256=" + $digest)
 '''
-        env = _win_ps_env({'SB_CERT_WORK': str(self.work)})
+        subject = 'CN=Shorebird Desktop P4 CI Ephemeral'
+        if self.args.windows_p6_repair:
+            # Retain ownership even if exporting or importing the new cert fails.
+            self.win_cert_subject = subject = f'CN=Shorebird P4 CI {uuid.uuid4().hex}'
+        env = _win_ps_env({'SB_CERT_WORK': str(self.work), 'SB_CERT_SUBJECT': subject,
+                           'SB_CERT_CNG': '1' if self.args.windows_p6_repair else '0'})
         out = self.run_cmd('provision-win-authenticode', [
             'powershell.exe', '-NoLogo', '-NoProfile', '-NonInteractive', '-Command', ps,
         ], env=env, capture=True)
@@ -1311,6 +1374,48 @@ Write-Output ("SHA256=" + $digest)
         return self.win_cert_thumbprint, self.win_cert_sha256
 
     def _cleanup_windows_authenticode_cert(self) -> None:
+        if self.win_cert_subject:
+            ps = r'''
+$ErrorActionPreference = 'Stop'
+Import-Module Microsoft.PowerShell.Security -ErrorAction Stop
+if (-not (Get-PSDrive -Name Cert -ErrorAction SilentlyContinue)) {
+  New-PSDrive -Name Cert -PSProvider Certificate -Root '\' | Out-Null
+}
+$mine = @(Get-ChildItem Cert:\LocalMachine\My | Where-Object Subject -eq $env:SB_CERT_SUBJECT)
+$roots = @(Get-ChildItem Cert:\LocalMachine\Root | Where-Object Subject -eq $env:SB_CERT_SUBJECT)
+if ($mine.Count -gt 1 -or $roots.Count -gt 1) { throw 'Ambiguous certificate owner' }
+$missing = $env:SB_THUMB -and ($mine.Count -ne 1 -or $roots.Count -ne 1)
+foreach ($cert in ($mine + $roots)) {
+  if ($env:SB_THUMB -and $cert.Thumbprint -ne $env:SB_THUMB) { throw 'Unexpected certificate' }
+}
+foreach ($cert in $roots) {
+  Remove-Item -LiteralPath $cert.PSPath -Force
+  if (Test-Path -LiteralPath $cert.PSPath) { throw 'Root certificate still present' }
+}
+foreach ($cert in $mine) {
+  $rsa = [System.Security.Cryptography.X509Certificates.RSACertificateExtensions]::GetRSAPrivateKey($cert)
+  try {
+    $keyName = $rsa.Key.KeyName
+    $provider = $rsa.Key.Provider
+    if (-not $keyName -or -not $rsa.Key.IsMachineKey) { throw 'Cannot identify fixture key' }
+  } finally {
+    if ($rsa) { $rsa.Dispose() }
+    Remove-Item -LiteralPath $cert.PSPath -Force -DeleteKey
+  }
+  if ((Test-Path -LiteralPath $cert.PSPath) -or
+      [System.Security.Cryptography.CngKey]::Exists($keyName, $provider, [System.Security.Cryptography.CngKeyOpenOptions]::MachineKey)) {
+    throw 'Fixture certificate or key still present'
+  }
+}
+if ($missing) { throw 'Missing fixture certificate' }
+'''
+            subprocess.run(
+                ['powershell.exe', '-NoLogo', '-NoProfile', '-NonInteractive', '-Command', ps],
+                env=_win_ps_env({'SB_CERT_SUBJECT': self.win_cert_subject, 'SB_THUMB': self.win_cert_thumbprint or ''}),
+                capture_output=True, timeout=30, check=True,
+            )
+            self.win_cert_subject = self.win_cert_thumbprint = None
+            return
         if not self.win_cert_thumbprint:
             return
         thumb = self.win_cert_thumbprint
@@ -1329,14 +1434,33 @@ Write-Output ("SHA256=" + $digest)
         )
 
     def _sign_windows_bundle(self, bundle: Path) -> None:
+        for rel in ('flutter_windows.dll', f'{PROJECT_NAME}.exe'):
+            self._sign_windows_binary(bundle / rel)
+
+    def _sign_windows_binary(self, target: Path) -> None:
         signtool = find_windows_signtool(self.arch)
         require(self.win_cert_thumbprint is not None, 'Windows Authenticode certificate not provisioned')
-        for rel in ('flutter_windows.dll', f'{PROJECT_NAME}.exe'):
-            target = bundle / rel
-            require(target.is_file(), f'Missing Windows binary to sign: {rel}')
-            self.run_cmd(f'signtool-{target.name}', [
-                str(signtool), 'sign', '/fd', 'SHA256', '/sm', '/sha1', self.win_cert_thumbprint, str(target),
-            ])
+        require(target.is_file(), f'Missing Windows binary to sign: {target.name}')
+        self.run_cmd(f'signtool-{target.name}', [
+            str(signtool), 'sign', '/fd', 'SHA256', '/sm', '/sha1', self.win_cert_thumbprint, str(target),
+        ])
+
+    def _resign_windows_engine(self, dll: Path) -> None:
+        self._sign_windows_binary(dll)
+        ps = r'''
+$ErrorActionPreference = 'Stop'
+Import-Module Microsoft.PowerShell.Security -ErrorAction Stop
+$signature = Get-AuthenticodeSignature -LiteralPath $env:SB_ENGINE_DLL
+if ($signature.Status -ne 'Valid' -or $signature.SignatureType -ne 'Authenticode') { exit 1 }
+$sha = [System.Security.Cryptography.SHA256]::Create()
+try {
+  [BitConverter]::ToString($sha.ComputeHash($signature.SignerCertificate.RawData)).Replace('-', '').ToLowerInvariant()
+} finally { $sha.Dispose() }
+'''
+        signer = self.run_cmd('verify-replaced-engine', [
+            'powershell.exe', '-NoLogo', '-NoProfile', '-NonInteractive', '-Command', ps,
+        ], env=_win_ps_env({'SB_ENGINE_DLL': str(dll)}), capture=True)
+        require(signer.strip() == self.win_cert_sha256, 'Replaced engine signer mismatch')
 
     def _pick_linux_protected_parent(self) -> Path:
         for candidate in (Path('/opt'), Path('/usr/local/share'), Path('/usr/local/lib')):
@@ -1419,7 +1543,7 @@ Write-Output ("SHA256=" + $digest)
         dst.write_text(json.dumps(cfg), encoding='utf-8')
 
     def prepare(self) -> None:
-        self.work.mkdir(mode=0o700, parents=True, exist_ok=True)
+        self.work.mkdir(mode=0o700, parents=True, exist_ok=not self.args.windows_p6_repair)
         self.work_owned = True
         self.tls = load_verified_tls_corpus(self.work / 'tls')
         self.client_tls = tls_client_context(self.tls['update-ca.pem'])
@@ -1760,7 +1884,94 @@ Write-Output ("SHA256=" + $digest)
             self.proxy = None
         if self.proxy_thread is not None:
             self.proxy_thread.join(timeout=10)
+            if self.args.windows_p6_repair:
+                require(not self.proxy_thread.is_alive(), 'Desktop fixture proxy did not stop')
             self.proxy_thread = None
+
+    def _claim_windows_cache(self) -> None:
+        base = _windows_local_app_data()
+        candidate = base / 'shorebird_updater' / str(uuid.UUID(self.app_id))
+        require(candidate.resolve() == candidate, 'Unexpected redirected Windows updater cache')
+        # FML JoinPaths uses backslashes. InstallationKeyNamespacePath appends
+        # the literal forward-slash suffix before Windows hashes its UTF-8 bytes.
+        namespace = f'{candidate}/installation-v3/{self.app_id}'
+        installation = base / 'shorebird-installation-v3' / sha256_bytes(namespace.encode())
+        self._require_unused_installation(installation)
+        try:
+            candidate.mkdir(mode=0o700, parents=True)
+        except FileExistsError:
+            raise FixtureError('Refusing existing Windows updater cache') from None
+        self.cache_identity = candidate.stat()
+        self.app_cache = candidate
+        self.installation_dir = installation
+
+    @staticmethod
+    def _require_unused_installation(path: Path) -> None:
+        require(path.resolve() == path, 'Unexpected redirected Windows installation directory')
+        try:
+            path.lstat()
+        except FileNotFoundError:
+            return
+        raise FixtureError('Refusing existing Windows installation directory')
+
+    def _check_windows_cache(self) -> None:
+        require(self.app_cache is not None and self.app_cache.resolve() == self.app_cache and
+                os.path.samestat(self.cache_identity, self.app_cache.stat()),
+                'Windows updater cache ownership changed')
+
+    def _cleanup_windows_installation(self) -> None:
+        directory = self.installation_dir
+        if directory is None or not self.launch_nonces:
+            return
+        self._check_windows_cache()
+        require(directory.resolve() == directory, 'Redirected Windows installation directory')
+        try:
+            files = list(directory.iterdir())
+        except FileNotFoundError:
+            require(self.binding_context is None, 'Missing enrolled Windows installation directory')
+            return
+        for path in files:
+            require(re.fullmatch(r'lock|identity\.dpapi|grant-[0-9a-f]{64}\.dpapi|tmp-[0-9a-f]{64}', path.name)
+                    and path.resolve() == path and path.is_file() and path.stat().st_nlink == 1,
+                    'Unexpected file in Windows installation directory')
+        marker = directory / 'identity.dpapi'
+        require(marker in files or self.binding_context is None, 'Missing enrolled Windows identity')
+        if marker in files:
+            require(0 < marker.stat().st_size <= 16384, 'Invalid Windows installation identity size')
+            # Only the public identity record is opened. Validate its scope and
+            # public point before deleting the exact non-exportable CNG key.
+            ps = r'''
+$ErrorActionPreference = 'Stop'
+Add-Type -AssemblyName System.Security
+$context = [Text.Encoding]::UTF8.GetBytes('open-shorebird.installation-marker.v3:' + $env:SB_SCOPE)
+$record = [Security.Cryptography.ProtectedData]::Unprotect(
+  [IO.File]::ReadAllBytes($env:SB_IDENTITY), $context, [Security.Cryptography.DataProtectionScope]::CurrentUser)
+$n = $context.Length
+if ($record.Length -ne ($n + 98) -or $record[$n] -notin 1,2 -or $record[$n+33] -ne 4 -or
+    [Convert]::ToBase64String($record, 0, $n) -cne [Convert]::ToBase64String($context)) { exit 1 }
+$point = [Convert]::ToBase64String($record, $n+33, 65)
+if ($env:SB_POINT -and $env:SB_POINT -cne $point) { exit 1 }
+$providerName = if ($record[$n] -eq 1) { 'Microsoft Platform Crypto Provider' } else { 'Microsoft Software Key Storage Provider' }
+$provider = [Security.Cryptography.CngProvider]::new($providerName)
+$alias = 'open-shorebird.installation.v3.' + [BitConverter]::ToString($record, $n+1, 32).Replace('-', '').ToLowerInvariant()
+$key = [Security.Cryptography.CngKey]::Open($alias, $provider, [Security.Cryptography.CngKeyOpenOptions]::Silent)
+try {
+  $public = $key.Export([Security.Cryptography.CngKeyBlobFormat]::EccPublicBlob)
+  if ($key.IsMachineKey -or $key.ExportPolicy -ne 0 -or $public.Length -ne 72 -or
+      [Convert]::ToBase64String($public, 8, 64) -cne [Convert]::ToBase64String($record, $n+34, 64)) { exit 1 }
+  $key.Delete()
+} finally { $key.Dispose() }
+if ([Security.Cryptography.CngKey]::Exists($alias, $provider)) { exit 1 }
+'''
+            subprocess.run(
+                ['powershell.exe', '-NoLogo', '-NoProfile', '-NonInteractive', '-Command', ps],
+                env=_win_ps_env({'SB_SCOPE': directory.name, 'SB_IDENTITY': str(marker),
+                                 'SB_POINT': (self.binding_context or {}).get('public_key', '')}),
+                capture_output=True, timeout=30, check=True,
+            )
+        for path in files:
+            path.unlink()
+        directory.rmdir()
 
     def _policy_doc(self, revoked: tuple[str, ...] = ()) -> dict:
         return {
@@ -1818,6 +2029,8 @@ Write-Output ("SHA256=" + $digest)
             'organization_id': org['id'], 'display_name': f'Desktop P4 {self.host}',
         }, expected=(201,))
         self.app_id = str(uuid.UUID(app['id']))
+        if self.args.windows_p6_repair:
+            self._claim_windows_cache()
         self.app_route = '/api/v1/apps/' + self.app_id
         write_json(self.v3_cfg_path, self._service_config(self.app_id))
         self._start_server()
@@ -1886,7 +2099,8 @@ Write-Output ("SHA256=" + $digest)
         text = re.sub(r'^version:.*\n?', '', pubspec.read_text(encoding='utf-8'), flags=re.M)
         pubspec.write_text(text + f'\nversion: {VERSION}\n', encoding='utf-8', newline='\n')
         (self.project / 'lib/main.dart').write_text(
-            desktop_p4_main_dart(self.tls['update-ca.pem'].read_bytes(), self.origin + BIND, self.account_session),
+            desktop_p4_main_dart(self.tls['update-ca.pem'].read_bytes(), self.origin + BIND, self.account_session,
+                                 windows_p6_repair=self.args.windows_p6_repair),
             encoding='utf-8', newline='\n',
         )
         flutter_bin = self.flutter_root / ('bin/flutter.bat' if self.platform == 'windows' else 'bin/flutter')
@@ -1935,6 +2149,28 @@ Write-Output ("SHA256=" + $digest)
                 'Authority target differs from desktop platform/arch')
         return resp
 
+    def _verify_final_host(self, manifest_sha: str, *, capture: bool = False) -> str:
+        flutter_bin = self.flutter_root / ('bin/flutter.bat' if self.platform == 'windows' else 'bin/flutter')
+        verify_env = {
+            **(self.verifier_env if capture else self.cli_env),
+            'SHOREBIRD_SECURITY_PROFILE': self.toolchain_security['security_profile'],
+            'SHOREBIRD_TOOLCHAIN_ID': self.toolchain_security['toolchain_id'],
+            'SHOREBIRD_RELEASE_ROOT': self.toolchain_security['release_root'],
+            'SHOREBIRD_RELEASE_MIN_DELEGATIONS_VERSION': str(
+                self.toolchain_security.get('min_delegations_version', 1)
+            ),
+            'SHOREBIRD_SECURITY_DEVELOPMENT_EXCEPTIONS': 'false',
+            'SHOREBIRD_SELECTION_PROTOCOL': '3',
+        }
+        return self.run_cmd('verify-final-host', [
+            str(flutter_bin), '--no-version-check', 'shorebird-verify-artifact',
+            f'--artifact={self.distribution}',
+            f'--platform={self.platform}',
+            '--stage=final-host',
+            f'--target-arch={self.wire_arch}',
+            f'--record-manifest={manifest_sha}',
+        ], cwd=self.project, env=verify_env, capture=capture)
+
     def release_and_finalize(self) -> None:
         self.run_cmd('stock-release', [
             str(self.cli_bin), '--json', 'release', self.platform, '--stage-only', '--dart-define=P4_CONTENT=base',
@@ -1968,26 +2204,7 @@ Write-Output ("SHA256=" + $digest)
         manifest_sha = extract_manifest_sha256(
             (self.distribution / 'data/flutter_assets/shorebird.yaml').read_bytes()
         )
-        flutter_bin = self.flutter_root / ('bin/flutter.bat' if self.platform == 'windows' else 'bin/flutter')
-        verify_env = {
-            **self.cli_env,
-            'SHOREBIRD_SECURITY_PROFILE': self.toolchain_security['security_profile'],
-            'SHOREBIRD_TOOLCHAIN_ID': self.toolchain_security['toolchain_id'],
-            'SHOREBIRD_RELEASE_ROOT': self.toolchain_security['release_root'],
-            'SHOREBIRD_RELEASE_MIN_DELEGATIONS_VERSION': str(
-                self.toolchain_security.get('min_delegations_version', 1)
-            ),
-            'SHOREBIRD_SECURITY_DEVELOPMENT_EXCEPTIONS': 'false',
-            'SHOREBIRD_SELECTION_PROTOCOL': '3',
-        }
-        self.run_cmd('verify-final-host', [
-            str(flutter_bin), '--no-version-check', 'shorebird-verify-artifact',
-            f'--artifact={self.distribution}',
-            f'--platform={self.platform}',
-            '--stage=final-host',
-            f'--target-arch={self.wire_arch}',
-            f'--record-manifest={manifest_sha}',
-        ], cwd=self.project, env=verify_env)
+        self._verify_final_host(manifest_sha)
 
         req_dir = self.work / 'release-approval'
         req_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -2133,21 +2350,53 @@ Write-Output ("SHA256=" + $digest)
         # may stay open until terminated. Bound the wait and collect its
         # captured stdout/stderr on TimeoutExpired.
         timeout = min(15, self.args.runtime_timeout) if expect_tampered else self.args.runtime_timeout
+        command = [str(exe)]
+        if self.args.windows_p6_repair:
+            self._check_windows_cache()
+            if not self.launch_nonces:
+                self._require_unused_installation(self.installation_dir)
+            require(nonce not in self.launch_nonces, 'Desktop fixture reused a launch nonce')
+            self.launch_nonces.add(nonce)
+            # A synchronous marker survives a crash between entering main and P4_LIVE.
+            entry = self.data_dir / f'dart-entry-{nonce}'
+            require(not _dart_started(entry, nonce), 'Existing Dart entry marker')
+            env['SHOREBIRD_P4_DART_ENTRY'] = str(entry)
+            command = [str(self.args.standard_user_launcher), '--timeout-ms', str(timeout * 1000),
+                       '--', str(exe.absolute())]
+            timeout += 15  # The launcher bounds the child and tears down its job first.
         try:
             proc = subprocess.run(
-                [str(exe)], cwd=str(exe.parent), env=env,
+                command, cwd=str(exe.parent), env=env,
                 stdin=subprocess.DEVNULL, capture_output=True, timeout=timeout,
             )
             raw_combined = (proc.stdout or b'') + b'\n' + (proc.stderr or b'')
         except subprocess.TimeoutExpired as exc:
-            if not expect_tampered:
+            if self.args.windows_p6_repair or not expect_tampered:
                 raise
             out_bytes = exc.stdout if isinstance(exc.stdout, bytes) else (exc.stdout or '').encode('utf-8', 'replace')
             err_bytes = exc.stderr if isinstance(exc.stderr, bytes) else (exc.stderr or '').encode('utf-8', 'replace')
             raw_combined = out_bytes + b'\n' + err_bytes
         self.last_app_tail = sanitized_tail_bytes(raw_combined)
+        if self.args.windows_p6_repair:
+            self.last_app_tail = [line for line in self.last_app_tail if 'P4_LIVE' not in line]
         combined = raw_combined.decode('utf-8', 'replace')
+        if self.args.windows_p6_repair:
+            # The shared parser extracts lowercase prefixes. Reject malformed
+            # status tokens before retaining only the gate signals.
+            require(not re.search(r'integrity check failed: (?![a-z_]+(?:\s|$))|'
+                                  r'Shorebird (?:integrity check failed|installed policy refused) \((?![a-z_]+\))',
+                                  combined), f'{label}: invalid Windows refusal code')
         integrity = parse_integrity(combined)
+        if self.args.windows_p6_repair:
+            require(proc.stderr.splitlines()[:1] == [STANDARD_USER_PROOF] and
+                    proc.returncode == (1 if expect_tampered else 0),
+                    f'{label}: unverified Windows launch or unexpected exit ({proc.returncode})')
+            require(combined.count('P4_LIVE') == (0 if expect_tampered else 1),
+                    f'{label}: unexpected desktop app observation count')
+            integrity['dart_started'] = _dart_started(entry, nonce)
+            require(integrity['dart_started'] is (not expect_tampered), f'{label}: unexpected Dart entry state')
+            integrity['nonce'] = nonce
+            integrity['lines'] = [match.group(0) for match in MOBILE_GATE_SIGNAL.finditer(combined)]
         if expect_tampered:
             return None, integrity, traffic
         obs = extract_p4_observation(combined, nonce)
@@ -2324,9 +2573,14 @@ Write-Output ("SHA256=" + $digest)
             # 10. Online signer revocation & recovery (generation + 1)
             old_gen = self.authority.generation
             self._rotate_online_signer()
-            obs_rot, _, _ = self._launch_app('post-rotation-update', 'update', expected_content='pro', expected_running=pro_num)
+            obs_rot, _, tr_rot = self._launch_app('post-rotation-update', 'update', expected_content='pro', expected_running=pro_num)
             require(obs_rot['selection']['generation'] == self.authority.generation,
                     'App did not adopt rotated authority generation')
+            if self.args.windows_p6_repair:
+                self._sync_grant_from_traffic(tr_rot)
+                require(tr_rot.query['request']['client_id_hash'] == self.installation,
+                        'Post-rotation check belongs to another installation')
+                p6_windows_repair.check_paid(self, obs_rot)
             self.stage('online-signer-revocation-and-recovery', {
                 'prior_generation': old_gen, 'new_generation': self.authority.generation,
             })
@@ -2346,10 +2600,38 @@ Write-Output ("SHA256=" + $digest)
             # 12. Released bundle unchanged
             require(tree_hashes(self.distribution) == self.bundle_hashes, 'Released desktop bundle was mutated')
             self.stage('released-bundle-unchanged', True)
-            self.manifest['runtime_acceptance'] = True
-            self.manifest['result'] = 'passed'
+        if self.args.windows_p6_repair:
+            require(tuple(row['name'] for row in self.manifest['stages']) == REQUIRED_STAGES,
+                    'Incomplete desktop P4 stages before repair')
+            self._stop_online_services()
+            self.p6_receipt = p6_windows_repair.exercise(self, obs_rot, old_gen, tree_hashes)
+        self.manifest['runtime_acceptance'] = True
+        self.manifest['result'] = 'passed'
+
+    def _cleanup_windows_repair(self) -> None:
+        # Attempt all owned resources even if an earlier removal fails.
+        with ExitStack() as cleanup:
+            if self.work_owned:
+                cleanup.callback(_remove_owned_tree, self.work)
+            cleanup.callback(self._cleanup_windows_authenticode_cert)
+            if self.app_cache is not None:
+                def remove_cache():
+                    self._check_windows_cache()
+                    _remove_owned_tree(self.app_cache)
+                cleanup.callback(remove_cache)
+                cleanup.callback(self._cleanup_windows_installation)
+            for handle in self.logs:
+                cleanup.callback(handle.close)
+            for proc in self.processes:
+                cleanup.callback(self.stop_proc, proc)
+            cleanup.callback(self._stop_online_services)
+        require(not self.processes and self.proxy is None and self.server is None and self.proxy_thread is None,
+                'Owned Windows fixture processes still running')
 
     def cleanup(self) -> None:
+        if self.args.windows_p6_repair:
+            self._cleanup_windows_repair()
+            return
         self._stop_online_services()
         for proc in list(self.processes):
             self.stop_proc(proc)
@@ -2394,11 +2676,19 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument('--toolchain-security', type=Path, help='Path to hardened toolchain_security.json')
     p.add_argument('--runtime-timeout', type=int, default=120)
     p.add_argument('--build-timeout', type=int, default=1800)
+    p.add_argument('--windows-p6-repair', action='store_true',
+                   help='Run offline in-place repair on the signed Windows P4 installation')
+    p.add_argument('--standard-user-launcher', type=Path, help='Native Windows launcher for all P4 and P6 app starts')
     return p
 
 
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
+    if args.windows_p6_repair != (args.standard_user_launcher is not None) or (
+            args.windows_p6_repair and args.platform != 'windows'):
+        raise SystemExit('--windows-p6-repair and --standard-user-launcher must be used together on Windows')
+    if args.windows_p6_repair:
+        args.standard_user_launcher = args.standard_user_launcher.resolve()
     if args.phase == 'plan':
         print(json.dumps({
             'schema': SCHEMA,
@@ -2410,6 +2700,7 @@ def main(argv: list[str] | None = None) -> int:
             'protocol': 3,
             'deployment_trust': 'linux-protected-deployment' if args.platform == 'linux' else 'windows-authenticode-engine',
             'required_stages': list(REQUIRED_STAGES),
+            **({'windows_p6_repair': True} if args.windows_p6_repair else {}),
         }, indent=2))
         return 0
     if not args.execute:
@@ -2430,10 +2721,13 @@ def main(argv: list[str] | None = None) -> int:
     except Exception as error:
         tb = traceback.extract_tb(error.__traceback__)
         loc = f' at {Path(tb[-1].filename).name}:{tb[-1].lineno}' if tb else ''
+        reason = str(error) if isinstance(error, (FixtureError, p6_windows_repair.RepairError)) else f'{type(error).__name__}{loc}'
+        if args.windows_p6_repair:
+            reason = ' '.join(sanitized_tail_bytes(reason.encode()))
         driver.manifest['failure'] = {
             'type': type(error).__name__,
             'after_stage': driver.manifest['stages'][-1]['name'] if driver.manifest['stages'] else 'preflight',
-            'reason': str(error)[:240] if isinstance(error, FixtureError) else f'{type(error).__name__}{loc}',
+            'reason': reason[:240],
         }
         print(f'[desktop-p4] FAILED: {driver.manifest["failure"]}', flush=True)
         if 'command_failure' in driver.manifest:
@@ -2451,6 +2745,10 @@ def main(argv: list[str] | None = None) -> int:
             driver.manifest['cleanup'] = f'failed: {type(cleanup_err).__name__}'
             driver.manifest['result'] = 'failed'
         write_private(args.results / 'results.json', (json.dumps(driver.manifest, indent=2) + '\n').encode('utf-8'))
+    if driver.manifest['result'] == 'passed' and args.windows_p6_repair:
+        require(driver.p6_receipt is not None and driver.p6_receipt.get('accepted') is True,
+                'No accepted Windows repair receipt')
+        write_json(args.results / 'p6-lifecycle.json', {**driver.p6_receipt, 'cleanup': 'complete'})
     return 0 if driver.manifest['result'] == 'passed' else 1
 
 

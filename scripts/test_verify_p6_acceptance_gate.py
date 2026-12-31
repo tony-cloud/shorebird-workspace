@@ -13,6 +13,7 @@ import unittest
 
 import benchmark_p5_diversification as bench
 import hardened_lifecycle as lifecycle
+from selection_v3_schema import MAX_INT, MAX_PATCH_NUMBER
 import verify_export_surface as surface_gate
 import verify_p5_transport_security as transport
 import verify_p6_acceptance_gate as gate
@@ -100,6 +101,65 @@ def _repair():
     return receipt
 
 
+def _windows_repair(arch='x64', runs=5, *, generation=3, epoch=4, patch_number=5):
+    module = dict(platform='windows', arch=gate.MODULE_ARCH[arch], measurement='sha256:' + 'a' * 64)
+    release = dict(security_profile='hardened', security_development_exceptions='false',
+                   toolchain_id='sha256:' + 'b' * 64, manifest_contract_version=2,
+                   manifest_sha256='c' * 64, modules=[module])
+    artifact = dict(
+        verified=True, content_verified=True, distribution_verified=True, stage='final-host',
+        distribution={'status': 'verified'}, modules=[module],
+        manifests=[dict(path=lifecycle.LOADER_PATHS['windows'], manifest_sha256=release['manifest_sha256'])],
+    )
+    names = set(surface_gate.PLATFORM_BUDGETS['windows'].required_shorebird_substrings)
+    names.update(surface_gate.V3_PROVIDER_REQUIRED_EXPORTS)
+    names.update(f'shorebird_public_{i}' for i in range(15 - len(names)))
+    engine, config, signer, marker = (char * 64 for char in 'def0')
+    binary = dict(
+        basename='flutter_windows.dll', container=['flutter_windows.dll'], format='pe', pe_is_dll=True,
+        role='runtime', os='windows', arch=arch, sha256=engine, size=512, debug_info=False,
+        export_count=len(names), export_counts=dict(dart_api=0, boringssl=0, rust_internal=0, shorebird=len(names)),
+        exports_by_category={'shorebird': sorted(names)},
+    )
+    summary = {key: binary[key] for key in (
+        'sha256', 'basename', 'role', 'os', 'arch', 'format', 'size', 'debug_info', 'export_count', 'export_counts')}
+    inventory = dict(errors=[], inputs=['flutter_windows.dll'], record_count=1, records=[binary],
+                     unique_binary_count=1, unique_binaries=[dict(summary, occurrences=1, roles=['runtime'])])
+    evidence = lifecycle.Evidence(
+        'windows', 'released', release=release, environment='vm', abi=f'windows-{arch}',
+        in_place_repair=True, data_sentinel_source='desktop-file', expected_data_sentinel_sha256=marker,
+        artifact_verification=artifact, surface=inventory,
+        surface_verdict=surface_gate.evaluate_inventory(inventory, require_v3_provider_exports=True),
+    )
+    grant = dict(generation=str(generation), epoch=str(epoch), patch_number=str(patch_number), grant_sha256='1' * 64)
+    selection = dict(grant, version=3, next_reason='ready')
+    for variant, (_, code) in lifecycle.EXPECTED.items():
+        for run in range(1, (1 if code else runs) + 1):
+            log = f'integrity check failed: {code}' if code else 'Integrity check passed (16 us)'
+            launch = evidence.add(variant, run, log, data_sentinel_sha256=marker)
+            launch.app_outcome = 'refused-before-dart' if code else 'pro'
+    receipt = evidence.to_json()
+    receipt.update(
+        engine_sha256=engine, config_sha256=config, signer_certificate_sha256=signer,
+        distribution=dict(status='verified', evidence='windows-engine-authenticode', signer_sha256=signer),
+        reinstall_artifact_verification=artifact, installed_grant=grant, post_rotation_selection=selection,
+        prior_generation=str(generation - 1), authority_generation=str(generation), pro_patch_number=str(patch_number),
+        standard_user=True, cleanup='complete',
+    )
+    for i, launch in enumerate(receipt['launches'], 1):
+        paid = launch['outcome'] == 'passed'
+        launch.update(
+            nonce=f'{i:032x}', standard_user=True, offline=True, services_stopped=True,
+            signer_certificate_sha256=signer, dart_started=paid, content='pro' if paid else None,
+            running=patch_number if paid else None, next=patch_number if paid else None,
+            selection=selection if paid else None,
+            engine_sha256='2' * 64 if launch['variant'] == 'replaced-engine' else engine,
+            config_sha256='3' * 64 if launch['variant'] == 'tampered-config' else config,
+        )
+    # Independent observations in the receipt must not alias each other in mutation tests.
+    return json.loads(json.dumps(receipt))
+
+
 def _change(document, path, value):
     *parts, key = path.split('.')
     for part in parts:
@@ -108,6 +168,174 @@ def _change(document, path, value):
         del document[key]
     else:
         document[key] = value
+
+
+class WindowsRepairGateTest(unittest.TestCase):
+    def assert_rejected(self, receipt, *, arch='x64', **kwargs):
+        target = f'windows-{arch}:hardened'
+        report = gate.evaluate_acceptance(lifecycles=[(target, receipt, False, False)], **kwargs)
+        self.assertFalse(report['valid'])
+        self.assertFalse(report['targets'][target]['lifecycle_passed'])
+        self.assertIsNone(report['targets'][target]['in_place_repair_data_preserved'])
+        self.assertIn(target, report['unadvertised_targets'])
+        self.assertEqual(report['production_ready_targets'], [])
+
+    def test_signed_repair_on_both_windows_abis(self):
+        for arch in ('x64', 'arm64'):
+            with self.subTest(arch=arch):
+                receipt = _windows_repair(arch)
+                target = f'windows-{arch}:hardened'
+                report = gate.evaluate_acceptance(
+                    lifecycles=[(target, receipt, False, False)], require_in_place_repair=True)
+                self.assertTrue(report['valid'], report['errors'])
+                entry = report['targets'][target]
+                self.assertTrue(entry['lifecycle_passed'])
+                self.assertTrue(entry['export_surface_passed'])
+                self.assertTrue(entry['in_place_repair_data_preserved'])
+                self.assertEqual(entry['tier'], 'emulator-or-vm-dev-keys')
+                self.assertEqual(report['production_ready_targets'], [])
+                receipt['launches'][-1]['selection']['epoch'] = '3'
+                self.assert_rejected(receipt, arch=arch)
+
+    def test_all_clean_runs_and_both_refusals_are_required(self):
+        for runs in (1, 4):
+            with self.subTest(runs=runs):
+                self.assert_rejected(_windows_repair(runs=runs), require_in_place_repair=True)
+        longer = _windows_repair(runs=6)
+        report = gate.evaluate_acceptance(lifecycles=[('windows-x64:hardened', longer, False, False)])
+        self.assertTrue(report['valid'], report['errors'])
+        del longer['launches'][-2:]
+        del longer['startup_cost']['samples_us'][-2:]
+        self.assert_rejected(longer)
+        missing_refusals = _windows_repair(runs=6)
+        del missing_refusals['launches'][6:8]
+        self.assert_rejected(missing_refusals)
+
+    def test_generic_windows_receipts_cannot_claim_repair(self):
+        evidence = lifecycle.Evidence('windows', 'released', release=_windows_repair()['release'])
+        for variant, (_, code) in lifecycle.EXPECTED.items():
+            log = f'integrity check failed: {code}' if code else 'Integrity check passed (5 us)'
+            evidence.add(variant, 1, log).app_outcome = 'observed'
+        target = 'windows-x64:hardened'
+        row = (target, evidence.to_json(), False, False)
+        legacy = gate.evaluate_acceptance(lifecycles=[row])
+        self.assertTrue(legacy['valid'], legacy['errors'])
+        self.assertIsNone(legacy['targets'][target]['in_place_repair_data_preserved'])
+        self.assert_rejected(row[1], require_in_place_repair=True)
+        evidence.in_place_repair = True
+        evidence.expected_data_sentinel_sha256 = 'e' * 64
+        evidence.data_sentinel_source = 'desktop-file'
+        for launch in evidence.launches:
+            launch.data_sentinel_sha256 = evidence.expected_data_sentinel_sha256
+        marker_only = evidence.to_json()
+        self.assertTrue(marker_only['accepted'])
+        self.assert_rejected(marker_only)
+        self.assert_rejected(marker_only, require_in_place_repair=True)
+
+    def test_repair_requires_matching_signed_windows_module_and_current_v3_inventory(self):
+        for key, value in (
+            ('abi', ...), ('abi', 'windows-arm64'), ('release.security_development_exceptions', 'true'),
+            ('release.modules.0.arch', 'aarch64'), ('artifact_verification', ...),
+            ('artifact_verification.stage', 'build'), ('artifact_verification.distribution_verified', False),
+            ('artifact_verification.manifests.0.manifest_sha256', 'd' * 64),
+            ('artifact_verification.modules.0.measurement', 'sha256:' + '0' * 64),
+            ('signer_certificate_sha256', ...), ('distribution.evidence', 'ad-hoc'),
+            ('distribution.signer_sha256', 'a' * 64), ('distribution.status', 'pending'),
+            ('engine_sha256', '0' * 64), ('surface', ...), ('surface_verdict', ...),
+            ('surface.inputs', ['other.exe']), ('surface.records.0.container', ['elsewhere/flutter_windows.dll']),
+            ('surface.records.0.format', 'elf'), ('surface.records.0.pe_is_dll', False),
+            ('surface.records.0.arch', 'arm64'), ('surface.records.0.sha256', 'a' * 64),
+            ('surface.unique_binaries.0.sha256', 'b' * 64), ('surface.unique_binary_count', True),
+            ('surface_verdict.binaries.0.exports_by_category', ...),
+            ('surface_verdict.binaries.0.sha256', 'c' * 64),
+        ):
+            with self.subTest(field=key):
+                receipt = _windows_repair()
+                _change(receipt, key, value)
+                self.assert_rejected(receipt)
+        receipt = _windows_repair()
+        verdict = receipt.pop('surface_verdict')
+        self.assert_rejected(receipt, surfaces=[('windows-x64:hardened', verdict)])
+        receipt = _windows_repair()
+        surface = receipt['surface']
+        surface['records'].append(dict(surface['records'][0]))
+        surface['record_count'] = 2
+        receipt['surface_verdict'] = surface_gate.evaluate_inventory(surface, require_v3_provider_exports=True)
+        self.assertTrue(receipt['surface_verdict']['accepted'])
+        self.assert_rejected(receipt)
+        receipt = _windows_repair()
+        exports = receipt['surface']['records'][0]['exports_by_category']['shorebird']
+        exports[exports.index('shorebird_set_installation_key_provider_v3')] = 'shorebird_obsolete'
+        receipt['surface_verdict'] = surface_gate.evaluate_inventory(receipt['surface'])
+        self.assertTrue(receipt['surface_verdict']['accepted'])
+        self.assert_rejected(receipt)
+
+    def test_consistent_paid_selections_must_fit_v3_wire_limits(self):
+        for field, maximum in (('patch_number', MAX_PATCH_NUMBER), ('generation', MAX_INT), ('epoch', MAX_INT)):
+            with self.subTest(field=field):
+                receipt = _windows_repair(**{field: maximum})
+                report = gate.evaluate_acceptance(lifecycles=[('windows-x64:hardened', receipt, False, False)])
+                self.assertTrue(report['valid'], report['errors'])
+                self.assert_rejected(_windows_repair(**{field: maximum + 1}))
+
+    def test_rejects_unobserved_stale_or_mismatched_paid_selection(self):
+        for key, value in (
+            ('installed_grant', ...), ('post_rotation_selection', ...), ('authority_generation', ...),
+            ('authority_generation', '2'), ('prior_generation', '3'), ('prior_generation', '1'),
+            ('pro_patch_number', '4'), ('installed_grant.patch_number', '05'),
+            ('installed_grant.generation', 3), ('installed_grant.epoch', '0'),
+            ('installed_grant.grant_sha256', 'bad'), ('post_rotation_selection.grant_sha256', 'e' * 64),
+            ('post_rotation_selection.epoch', '1'), ('post_rotation_selection.next_reason', 'refused'),
+            ('launches.0.selection.generation', '2'), ('launches.0.selection.version', 3.0),
+            ('launches.0.selection.patch_number', '6'), ('launches.0.selection', None),
+            ('launches.0.running', True), ('launches.0.content', 'free'), ('launches.0.dart_started', False),
+            ('launches.7.selection.grant_sha256', '2' * 64), ('launches.7.app_outcome', 'base'),
+            ('launches.7.next', 0), ('launches.7.nonce', '0' * 31 + '1'), ('launches.6.nonce', 'bad'),
+        ):
+            with self.subTest(field=key):
+                receipt = _windows_repair()
+                _change(receipt, key, value)
+                self.assert_rejected(receipt)
+
+    def test_rejects_privileged_online_or_incomplete_repairs(self):
+        for key, value in (
+            ('environment', ...), ('environment', 'host'), ('environment', False), ('production_keys', True),
+            ('physical_device', True), ('release.production_certified', True), ('standard_user', 1),
+            ('launches.5.standard_user', False), ('launches.6.standard_user', ...), ('launches.7.offline', False),
+            ('launches.0.services_stopped', ...), ('launches.5.services_stopped', False),
+            ('launches.6.services_stopped', 1), ('launches.7.services_stopped', False),
+            ('launches.0.service_attempts', []), ('launches.5.service_operations', []),
+            ('in_place_repair', False), ('data_preserved', ...), ('data_preserved', False),
+            ('expected_data_sentinel_sha256', ...), ('data_sentinel_source', 'android-app-private'),
+            ('launches.6.data_sentinel_sha256', 'f' * 64), ('launches.7.data_sentinel_sha256', None),
+            ('reinstall_artifact_verification', ...), ('reinstall_artifact_verification.verified', 1),
+            ('reinstall_artifact_verification.distribution_verified', False),
+            ('reinstall_artifact_verification.modules.0.measurement', 'sha256:' + '0' * 64),
+            ('cleanup', 'failed'), ('cleanup', ...),
+        ):
+            with self.subTest(field=key, value=value):
+                receipt = _windows_repair()
+                _change(receipt, key, value)
+                self.assert_rejected(receipt, require_in_place_repair=True)
+
+    def test_rejects_wrong_mutation_ambiguous_refusal_or_nonidentical_reinstall(self):
+        for key, value in (
+            ('launches.0.config_sha256', 'c' * 64), ('launches.5.config_sha256', 'e' * 64),
+            ('launches.5.engine_sha256', '0' * 64), ('launches.6.engine_sha256', '3' * 64),
+            ('launches.6.engine_sha256', 'd' * 64), ('launches.6.config_sha256', '3' * 64),
+            ('launches.6.signer_certificate_sha256', 'a' * 64),
+            ('launches.5.dart_started', True), ('launches.6.selection', {}), ('launches.6.content', 'base'),
+            ('launches.5.app_outcome', 'pro'), ('launches.5.code', 'module_mismatch'),
+            ('launches.6.lines', ['integrity check failed: module_mismatch', 'Integrity check passed (1 us)']),
+            ('launches.5.lines', ['integrity check failed: config_digest_mismatch', 'unrecognized outcome']),
+            ('launches.6.lines', ['integrity check failed: module_mismatch123']),
+            ('launches.7.engine_sha256', '2' * 64), ('launches.7.config_sha256', '3' * 64),
+            ('launches.7.signer_certificate_sha256', 'a' * 64),
+        ):
+            with self.subTest(field=key, value=value):
+                receipt = _windows_repair()
+                _change(receipt, key, value)
+                self.assert_rejected(receipt)
 
 
 class AcceptanceGateTest(unittest.TestCase):

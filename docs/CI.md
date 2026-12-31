@@ -597,6 +597,29 @@ Set `run_gclient_sync=false` only for debugging a runner image that already has
 all gclient-managed dependencies restored.
 
 
+### Windows P6 in-place repair
+
+`windows-engine` (x64) and `windows-engine-arm64` run the repair check on
+their native Windows runners. Immediately after Visual Studio setup, each job
+builds `standard_user_launcher.exe`, checks the PE architecture and launches a
+small Python child. CI requires the child's output and the launcher's stderr
+proof that the child runs under the same account at medium integrity without
+administrator privileges or elevation. A failed preflight stops the job
+before dependency sync and the engine build.
+
+The 90-minute desktop lifecycle runs `desktop_p4_e2e.py` with
+`--windows-p6-repair` and `--standard-user-launcher`. CI validates the P4
+receipt first, then runs `scripts/verify_p6_acceptance_gate.py` with
+`--require-in-place-repair` for the matching `windows-<arch>:hardened` target.
+The report must confirm the lifecycle, data preservation and export surface.
+Disposable keys qualify only for the `emulator-or-vm-dev-keys` tier.
+`production_ready_targets` must stay empty.
+
+The `windows-p4-desktop-e2e` and `windows-p4-desktop-e2e-arm64` artifacts
+retain the sanitized P4 log and `results.json`, plus `p6-lifecycle.json` and
+`p6-acceptance.json` when produced. CI removes the temporary launcher build
+and disposable trust even on failure.
+
 ### P6 Android arm64 test fixture
 
 Dispatch Open Shorebird CI with `target_filter=p6-android-arm64` alone,
@@ -656,9 +679,10 @@ builds the public `windows_flutter` target and checks the DLL, import library,
 headers, and snapshotter in `windows-x64-release/windows-x64-flutter.zip`.
 
 Intel macOS jobs default to `macos-15-intel` and accept
-`macos_x64_heavy_runner`; Windows jobs default to `windows-2022` (Visual Studio
-2022) and accept `windows_heavy_runner`. Windows explicitly selects installed Visual Studio
-2022 and Windows SDK 10.0.26100.0 with `DEPOT_TOOLS_WIN_TOOLCHAIN=0`, and uses
+`macos_x64_heavy_runner`. Windows x64 jobs default to `windows-2022` (Visual
+Studio 2022) and accept `windows_heavy_runner`. The Windows ARM64 engine job
+uses `windows-11-vs2026-arm`, Visual Studio 2026 and native ARM64 Python.
+Windows uses SDK 10.0.26100.0 with `DEPOT_TOOLS_WIN_TOOLCHAIN=0` and
 native links so gclient's Python process sees the workspace source checkouts.
 Engine jobs select stable Rust before installing target libraries.
 

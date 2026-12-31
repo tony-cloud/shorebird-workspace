@@ -367,6 +367,8 @@ jobs:
           python3 scripts/test_verify_p5_multi_seed.py -v
           python3 scripts/test_verify_p5_transport_security.py -v
           python3 scripts/test_verify_p6_acceptance_gate.py -v
+          python3 scripts/test_p6_windows_repair.py -v
+          python3 scripts/test_verify_p6_android_observations.py -v
           python3 scripts/test_p4_matrix.py -v
           python3 scripts/artifact_catalog.py check-trust
           python3 -m py_compile scripts/release_trust.py scripts/test_release_trust.py
@@ -4206,6 +4208,37 @@ jobs:
             throw 'Windows SDK 10.0.26100.0 is required by Dart/Chromium'
           }
 
+      - name: Build and verify Windows standard-user launcher
+        shell: pwsh
+        timeout-minutes: 5
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $build = Join-Path $env:RUNNER_TEMP ("shorebird-launcher-" + [guid]::NewGuid())
+          New-Item -ItemType Directory $build | Out-Null
+          "P6_LAUNCHER_DIR=$build" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+          Copy-Item testapps/license_flavor_patch_test/tool/windows_native/standard_user_launcher.cpp $build
+          Push-Location $build
+          try {
+            cl /nologo /W4 /WX /std:c++17 /EHsc /utf-8 /Fe:standard_user_launcher.exe standard_user_launcher.cpp /link Advapi32.lib
+            if ($LASTEXITCODE) { throw 'Windows standard-user launcher compilation failed' }
+          } finally {
+            Pop-Location
+          }
+          $launcher = Join-Path $build 'standard_user_launcher.exe'
+          python scripts/verify_native_desktop_arch.py --platform windows --arch x64 --require-native-host --binary $launcher
+          if ($LASTEXITCODE) { throw 'Windows standard-user launcher machine mismatch' }
+          @'
+          import os, subprocess, sys
+          env = {key: os.environ[key] for key in ('SYSTEMROOT', 'WINDIR', 'TEMP', 'TMP')}
+          child = subprocess.run([sys.argv[1], '--timeout-ms', '30000', '--', sys.executable, '-I', '-c', 'print(123)'],
+                                 stdin=subprocess.DEVNULL, capture_output=True, env=env, timeout=40, check=True)
+          proof = b'STANDARD_USER_VERIFIED same_user=1 admin=0 elevated=0 integrity=medium'
+          if child.stderr.splitlines()[:1] != [proof] or child.stdout.strip() != b'123':
+              raise SystemExit('Missing standard-user token proof or child output')
+          print(proof.decode('ascii'))
+          '@ | python - $launcher
+          if ($LASTEXITCODE) { throw 'Windows standard-user launcher smoke test failed' }
+
       - name: Set up Rust
         uses: dtolnay/rust-toolchain@stable
 
@@ -4471,10 +4504,25 @@ jobs:
           $out = Join-Path $engine 'out/windows_release_x64'
           $work = (Split-Path $env:RUNNER_TEMP -Qualifier) + "\p4-" + [guid]::NewGuid().ToString('N').Substring(0, 6)
           $results = Join-Path $env:GITHUB_WORKSPACE 'artifacts/windows-p4-desktop-e2e'
-          python3 testapps/license_flavor_patch_test/tool/desktop_p4_e2e.py run --execute --platform windows --arch x64 --engine-src $engine --host-engine windows_release_x64 --target-engine windows_release_x64 --tooling-dart "$out/dart-sdk/bin/dart.exe" --patch-tool "$env:GITHUB_WORKSPACE/updater/target/release/patch.exe" --pub-cache $env:PUB_CACHE --trust-dir $env:P4_TRUST_DIR --toolchain-security $env:P4_TOOLCHAIN_SECURITY --work $work --results $results 2>&1 | Tee-Object "$results.log"
+          python3 testapps/license_flavor_patch_test/tool/desktop_p4_e2e.py run --execute --platform windows --arch x64 --engine-src $engine --host-engine windows_release_x64 --target-engine windows_release_x64 --tooling-dart "$out/dart-sdk/bin/dart.exe" --patch-tool "$env:GITHUB_WORKSPACE/updater/target/release/patch.exe" --pub-cache $env:PUB_CACHE --trust-dir $env:P4_TRUST_DIR --toolchain-security $env:P4_TOOLCHAIN_SECURITY --windows-p6-repair --standard-user-launcher "$env:P6_LAUNCHER_DIR/standard_user_launcher.exe" --work $work --results $results 2>&1 | Tee-Object "$results.log"
           if ($LASTEXITCODE) { throw 'Windows P4 Protocol 3 desktop lifecycle failed' }
           python3 scripts/verify_native_desktop_arch.py --platform windows --arch x64 --require-native-host --lifecycle-report "$results/results.json"
           if ($LASTEXITCODE) { throw 'Windows P4 desktop lifecycle receipt validation failed' }
+          python3 scripts/verify_p6_acceptance_gate.py --require-in-place-repair --lifecycle "windows-x64:hardened=$results/p6-lifecycle.json" --output "$results/p6-acceptance.json"
+          if ($LASTEXITCODE) { throw 'Windows P6 repair receipt validation failed' }
+          @'
+          import json, sys
+          with open(sys.argv[1], encoding='utf-8') as source:
+              report = json.load(source)
+          target = report['targets']['windows-x64:hardened']
+          if (report['valid'] is not True or report['production_ready_targets'] != []
+                  or target['tier'] != 'emulator-or-vm-dev-keys'
+                  or target['lifecycle_passed'] is not True
+                  or target['in_place_repair_data_preserved'] is not True
+                  or target['export_surface_passed'] is not True):
+              raise SystemExit('Expected Windows VM repair, preservation and export evidence with disposable keys')
+          '@ | python3 - "$results/p6-acceptance.json"
+          if ($LASTEXITCODE) { throw 'Windows P6 acceptance report failed' }
 
       - name: Upload Windows native provider test evidence
         if: ${{ always() && steps.windows_native_provider.outcome != 'skipped' }}
@@ -4491,13 +4539,20 @@ jobs:
           name: windows-p4-desktop-e2e
           path: |
             artifacts/windows-p4-desktop-e2e/results.json
+            artifacts/windows-p4-desktop-e2e/p6-lifecycle.json
+            artifacts/windows-p4-desktop-e2e/p6-acceptance.json
             artifacts/windows-p4-desktop-e2e.log
           if-no-files-found: error
 
       - name: Clean up disposable P4 trust
         if: ${{ always() }}
         shell: pwsh
-        run: if ($env:P4_TRUST_DIR -and (Test-Path $env:P4_TRUST_DIR)) { Remove-Item -Recurse -Force $env:P4_TRUST_DIR }
+        run: |
+          try {
+            if ($env:P4_TRUST_DIR -and (Test-Path $env:P4_TRUST_DIR)) { Remove-Item -Recurse -Force $env:P4_TRUST_DIR }
+          } finally {
+            if ($env:P6_LAUNCHER_DIR -and (Test-Path $env:P6_LAUNCHER_DIR)) { Remove-Item -Recurse -Force $env:P6_LAUNCHER_DIR }
+          }
 
       - name: Package Windows engine artifacts
         run: |
@@ -5805,6 +5860,37 @@ jobs:
             throw 'Windows SDK 10.0.26100.0 is required by Dart/Chromium'
           }
 
+      - name: Build and verify Windows standard-user launcher
+        shell: pwsh
+        timeout-minutes: 5
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $build = Join-Path $env:RUNNER_TEMP ("shorebird-launcher-" + [guid]::NewGuid())
+          New-Item -ItemType Directory $build | Out-Null
+          "P6_LAUNCHER_DIR=$build" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+          Copy-Item testapps/license_flavor_patch_test/tool/windows_native/standard_user_launcher.cpp $build
+          Push-Location $build
+          try {
+            cl /nologo /W4 /WX /std:c++17 /EHsc /utf-8 /Fe:standard_user_launcher.exe standard_user_launcher.cpp /link Advapi32.lib
+            if ($LASTEXITCODE) { throw 'Windows standard-user launcher compilation failed' }
+          } finally {
+            Pop-Location
+          }
+          $launcher = Join-Path $build 'standard_user_launcher.exe'
+          & $env:NATIVE_PYTHON scripts/verify_native_desktop_arch.py --platform windows --arch arm64 --require-native-host --binary $launcher
+          if ($LASTEXITCODE) { throw 'Windows standard-user launcher machine mismatch' }
+          @'
+          import os, subprocess, sys
+          env = {key: os.environ[key] for key in ('SYSTEMROOT', 'WINDIR', 'TEMP', 'TMP')}
+          child = subprocess.run([sys.argv[1], '--timeout-ms', '30000', '--', sys.executable, '-I', '-c', 'print(123)'],
+                                 stdin=subprocess.DEVNULL, capture_output=True, env=env, timeout=40, check=True)
+          proof = b'STANDARD_USER_VERIFIED same_user=1 admin=0 elevated=0 integrity=medium'
+          if child.stderr.splitlines()[:1] != [proof] or child.stdout.strip() != b'123':
+              raise SystemExit('Missing standard-user token proof or child output')
+          print(proof.decode('ascii'))
+          '@ | & $env:NATIVE_PYTHON - $launcher
+          if ($LASTEXITCODE) { throw 'Windows standard-user launcher smoke test failed' }
+
       - name: Set up Rust
         uses: dtolnay/rust-toolchain@stable
 
@@ -6083,10 +6169,25 @@ jobs:
           $out = Join-Path $engine 'out/windows_release_arm64'
           $work = (Split-Path $env:RUNNER_TEMP -Qualifier) + "\p4-" + [guid]::NewGuid().ToString('N').Substring(0, 6)
           $results = Join-Path $env:GITHUB_WORKSPACE 'artifacts/windows-p4-desktop-e2e'
-          & $env:NATIVE_PYTHON testapps/license_flavor_patch_test/tool/desktop_p4_e2e.py run --execute --platform windows --arch arm64 --engine-src $engine --host-engine windows_release_arm64 --target-engine windows_release_arm64 --tooling-dart "$out/dart-sdk/bin/dart.exe" --patch-tool "$env:GITHUB_WORKSPACE/updater/target/release/patch.exe" --pub-cache $env:PUB_CACHE --trust-dir $env:P4_TRUST_DIR --toolchain-security $env:P4_TOOLCHAIN_SECURITY --work $work --results $results 2>&1 | Tee-Object "$results.log"
+          & $env:NATIVE_PYTHON testapps/license_flavor_patch_test/tool/desktop_p4_e2e.py run --execute --platform windows --arch arm64 --engine-src $engine --host-engine windows_release_arm64 --target-engine windows_release_arm64 --tooling-dart "$out/dart-sdk/bin/dart.exe" --patch-tool "$env:GITHUB_WORKSPACE/updater/target/release/patch.exe" --pub-cache $env:PUB_CACHE --trust-dir $env:P4_TRUST_DIR --toolchain-security $env:P4_TOOLCHAIN_SECURITY --windows-p6-repair --standard-user-launcher "$env:P6_LAUNCHER_DIR/standard_user_launcher.exe" --work $work --results $results 2>&1 | Tee-Object "$results.log"
           if ($LASTEXITCODE) { throw 'Windows P4 Protocol 3 desktop lifecycle failed' }
           & $env:NATIVE_PYTHON scripts/verify_native_desktop_arch.py --platform windows --arch arm64 --require-native-host --lifecycle-report "$results/results.json"
           if ($LASTEXITCODE) { throw 'Windows ARM64 P4 desktop lifecycle receipt validation failed' }
+          & $env:NATIVE_PYTHON scripts/verify_p6_acceptance_gate.py --require-in-place-repair --lifecycle "windows-arm64:hardened=$results/p6-lifecycle.json" --output "$results/p6-acceptance.json"
+          if ($LASTEXITCODE) { throw 'Windows P6 repair receipt validation failed' }
+          @'
+          import json, sys
+          with open(sys.argv[1], encoding='utf-8') as source:
+              report = json.load(source)
+          target = report['targets']['windows-arm64:hardened']
+          if (report['valid'] is not True or report['production_ready_targets'] != []
+                  or target['tier'] != 'emulator-or-vm-dev-keys'
+                  or target['lifecycle_passed'] is not True
+                  or target['in_place_repair_data_preserved'] is not True
+                  or target['export_surface_passed'] is not True):
+              raise SystemExit('Expected Windows VM repair, preservation and export evidence with disposable keys')
+          '@ | & $env:NATIVE_PYTHON - "$results/p6-acceptance.json"
+          if ($LASTEXITCODE) { throw 'Windows P6 acceptance report failed' }
 
       - name: Upload Windows native provider test evidence
         if: ${{ always() && steps.windows_native_provider_arm64.outcome != 'skipped' }}
@@ -6103,13 +6204,20 @@ jobs:
           name: windows-p4-desktop-e2e-arm64
           path: |
             artifacts/windows-p4-desktop-e2e/results.json
+            artifacts/windows-p4-desktop-e2e/p6-lifecycle.json
+            artifacts/windows-p4-desktop-e2e/p6-acceptance.json
             artifacts/windows-p4-desktop-e2e.log
           if-no-files-found: error
 
       - name: Clean up disposable P4 trust
         if: ${{ always() }}
         shell: pwsh
-        run: if ($env:P4_TRUST_DIR -and (Test-Path $env:P4_TRUST_DIR)) { Remove-Item -Recurse -Force $env:P4_TRUST_DIR }
+        run: |
+          try {
+            if ($env:P4_TRUST_DIR -and (Test-Path $env:P4_TRUST_DIR)) { Remove-Item -Recurse -Force $env:P4_TRUST_DIR }
+          } finally {
+            if ($env:P6_LAUNCHER_DIR -and (Test-Path $env:P6_LAUNCHER_DIR)) { Remove-Item -Recurse -Force $env:P6_LAUNCHER_DIR }
+          }
 
       - name: Package Windows engine artifacts
         run: |
