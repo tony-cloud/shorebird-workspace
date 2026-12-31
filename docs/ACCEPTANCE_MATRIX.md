@@ -27,12 +27,14 @@ remains evidence for its older component pins.
 All 17 [P5 transport checks](validation/hardening-p5-transport-3504-20270101.json)
 passed with `--include-native`. Six exercised Dart 3.14.4 (`e5239acff8`) over
 loopback HTTPS, four checked SPKI policy offline, five exercised the Rust
-updater (`c2b549bf`) and two exercised the Go provider (`e0c89a04`).
+updater (`12383642`) and two exercised the Go provider (`e0c89a04`).
 After loading a signed fixture, the updater test used the production
 `grant_key` path to provision and cache a native grant key through a test
 provider with a loopback trust policy.
 
-The updater library passed 581 tests with `linked_aot_host_e2e` ignored.
+The full updater library suite at `c2b549bf` passed 581 tests with
+`linked_aot_host_e2e` ignored. Only Cargo configuration line endings
+changed before the final 17-check probe at `12383642`.
 All 32 gate tests passed on each of Python 3.12.11, 3.13.7 and 3.15.1.
 The [transport-only P6 report](validation/hardening-p6-transport-3504-20270101.json)
 recorded `passed_native_and_dart` and left every target unadvertised.
