@@ -240,6 +240,8 @@ required_files = %w[
   scripts/prepare_flutter_version_tag.py
   scripts/test_prepare_flutter_version_tag.py
   scripts/test_ci_arm64_contract.py
+  scripts/p6_android_engine.py
+  scripts/test_p6_android_engine.py
   scripts/validate_release_manifest.py
   scripts/verify_assemble_artifact_mirror.sh
   scripts/verify_artifact_mirror_validator.sh
@@ -1885,6 +1887,7 @@ required_jobs = %w[
   custom-dart-sdk-windows
   linux-engine
   android-engine
+  p6-android-arm64
   web-sdk
   ios-engine
   macos-engine
@@ -1915,6 +1918,7 @@ assert!(
 )
 required_inputs = %w[
   full_sdk_build
+  p6_public_root
   run_gclient_sync
   base_flutter_engine_revision
   linux_heavy_runner
@@ -1929,6 +1933,18 @@ required_inputs = %w[
 ]
 missing_inputs = required_inputs.reject { |input| inputs.key?(input) }
 assert!(missing_inputs.empty?, "missing workflow_dispatch inputs: #{missing_inputs.join(', ')}")
+p6_job = jobs.fetch('p6-android-arm64')
+p6_checkout = p6_job.fetch('steps').find { |step| step['uses'] == 'actions/checkout@v4' }
+assert!(
+  p6_job['if'] == "${{ github.event_name == 'workflow_dispatch' && inputs.full_sdk_build && !inputs.publish_server_release && needs.source-checks.outputs.run_p6_android_arm64 == 'true' }}" &&
+    p6_job['runs-on'] == 'ubuntu-latest' && !p6_job.key?('strategy') &&
+    !jobs.fetch('artifact-mirror').fetch('needs').include?('p6-android-arm64') &&
+    p6_checkout && p6_checkout.dig('with', 'persist-credentials') == false &&
+    p6_checkout.dig('with', 'submodules') == 'recursive' && p6_checkout.dig('with', 'fetch-depth') == 1 &&
+    upload_names(p6_job).uniq == ['p6-android-arm64-fixture'] &&
+    job_runs(jobs.fetch('source-checks')).join("\n").include?('python3 scripts/test_p6_android_engine.py -v'),
+  'P6 Android must stay a manual, isolated, pinned fixture build'
+)
 assert!(
   workflow.dig('env', 'BASE_FLUTTER_ENGINE_REVISION').to_s.include?('base_flutter_engine_revision'),
   'workflow must expose base_flutter_engine_revision as BASE_FLUTTER_ENGINE_REVISION'
@@ -2558,6 +2574,14 @@ jobs.each do |job_name, job|
     # Raw native-test logs/XML are retained on failures; this narrowly named
     # diagnostic artifact is not one of the checksummed release packages.
     next if native_test_evidence_uploads.fetch(job_name, []).include?(step.dig('with', 'name'))
+
+    if job_name == 'p6-android-arm64'
+      assert!(step.dig('with', 'name') == 'p6-android-arm64-fixture' &&
+        step.dig('with', 'path') == 'artifacts/p6-android-arm64-fixture/' &&
+        job_runs(job).join("\n").include?('sha256sum --check --strict SHA256SUMS'),
+        'P6 Android must verify and upload only the checksummed test fixture')
+      next
+    end
 
     assert!(
       step.dig('with', 'path').to_s.include?('.sha256'),

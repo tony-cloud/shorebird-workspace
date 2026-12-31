@@ -597,6 +597,25 @@ Set `run_gclient_sync=false` only for debugging a runner image that already has
 all gclient-managed dependencies restored.
 
 
+### P6 Android arm64 test fixture
+
+Dispatch Open Shorebird CI with `target_filter=p6-android-arm64` alone,
+`full_sdk_build=true` and `run_gclient_sync=true`. Set `p6_public_root` to
+the canonical base64 payload of a disposable public release root. Workflow
+inputs are visible to others. Keep all private keys and signing operations
+local. Leave publishing, runtime smokes and the web build disabled.
+
+After source checks, one Ubuntu job builds the native release engine with
+the hardened profile, no development exceptions and a delegation floor of 1.
+It checks the packaged arm64 library's v3 provider exports and retains
+`p6-android-arm64-fixture` for seven days. The artifact contains the
+`arm64_v8a_release` and `flutter_embedding_release` JARs and POMs under
+`download.flutter.io/io/flutter/<module>/1.0.0-sb.<toolchain-id-hex>/`.
+It also contains the public build flags in `args.gn`, `toolchain_security.json`,
+the source revisions and `testing_only: true` in `manifest.json`, and
+`SHA256SUMS`. Verify the downloaded files with `sha256sum -c SHA256SUMS`.
+This job never publishes releases or supplies the artifact mirror.
+
 ### macOS engine job layout
 
 `macos-engine` builds and packages only the shipped artifacts

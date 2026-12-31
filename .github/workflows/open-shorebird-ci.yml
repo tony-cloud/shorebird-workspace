@@ -16,9 +16,14 @@ on:
         default: true
         type: boolean
       target_filter:
-        description: "Comma-separated manual dispatch targets or 'all' (tokens: all, desktop, linux, linux-x64, linux-arm64, windows, windows-x64, windows-arm64, android, android-host-tools, ios, macos, macos-engine, macos-tests, cli, server, sdk, sdk-linux, sdk-linux-arm64, sdk-windows, sdk-windows-arm64, sdk-macos, mirror). Non-macOS filters avoid acquiring macOS runners."
+        description: "Comma-separated manual dispatch targets or 'all' (tokens: all, desktop, linux, linux-x64, linux-arm64, windows, windows-x64, windows-arm64, android, android-host-tools, ios, macos, macos-engine, macos-tests, cli, server, sdk, sdk-linux, sdk-linux-arm64, sdk-windows, sdk-windows-arm64, sdk-macos, mirror). Use p6-android-arm64 alone for the test fixture."
         required: false
         default: all
+        type: string
+      p6_public_root:
+        description: Disposable public release-root payload in canonical base64 for p6-android-arm64 only. Never enter a private key.
+        required: false
+        default: ""
         type: string
       run_gclient_sync:
         description: Run gclient sync before heavy SDK/engine builds.
@@ -134,6 +139,7 @@ jobs:
       run_windows_x64: ${{ steps.targets.outputs.run_windows_x64 }}
       run_windows_arm64: ${{ steps.targets.outputs.run_windows_arm64 }}
       run_android: ${{ steps.targets.outputs.run_android }}
+      run_p6_android_arm64: ${{ steps.targets.outputs.run_p6_android_arm64 }}
       run_android_host_tools: ${{ steps.targets.outputs.run_android_host_tools }}
       run_ios: ${{ steps.targets.outputs.run_ios }}
       run_macos: ${{ steps.targets.outputs.run_macos }}
@@ -145,6 +151,10 @@ jobs:
         env:
           EVENT_NAME: ${{ github.event_name }}
           TARGET_FILTER: ${{ inputs.target_filter || 'all' }}
+          P6_PUBLIC_ROOT: ${{ inputs.p6_public_root }}
+          FULL_SDK_BUILD: ${{ inputs.full_sdk_build }}
+          RUN_SYNC: ${{ inputs.run_gclient_sync }}
+          EXTRA_JOBS: ${{ inputs.publish_server_release || inputs.run_runtime_smokes || inputs.run_unsupported_web_build }}
         run: |
           python3 - <<'PY'
           import os, re
@@ -168,6 +178,7 @@ jobs:
               'windows-x64': ('run_windows_x64',),
               'windows-arm64': ('run_windows_arm64',),
               'android': ('run_android',),
+              'p6-android-arm64': ('run_p6_android_arm64',),
               'android-host-tools': ('run_android_host_tools',),
               'ios': ('run_ios',),
               'macos': ('run_macos', 'run_macos_tests'),
@@ -190,6 +201,13 @@ jobs:
           event = os.environ.get('EVENT_NAME', '')
           raw = os.environ.get('TARGET_FILTER', 'all').strip().lower()
           tokens = [t for t in re.split(r'[,\s]+', raw) if t] or ['all']
+          if event == 'workflow_dispatch' and 'p6-android-arm64' in tokens:
+              if raw != 'p6-android-arm64' or not os.environ.get('P6_PUBLIC_ROOT'):
+                  raise SystemExit('Use p6-android-arm64 alone with a disposable public root.')
+              if os.environ['FULL_SDK_BUILD'] != 'true' or os.environ['RUN_SYNC'] != 'true':
+                  raise SystemExit('The P6 fixture requires full_sdk_build and run_gclient_sync.')
+              if os.environ['EXTRA_JOBS'] != 'false':
+                  raise SystemExit('Disable publishing, runtime smokes and web builds for the P6 fixture.')
           selected = set()
           if event != 'workflow_dispatch' or 'all' in tokens:
               selected.update(ALL_FLAGS)
@@ -205,7 +223,7 @@ jobs:
 
           print('Selected CI targets:', ', '.join(sorted(selected)) or '(source-checks only)')
           with open(os.environ['GITHUB_OUTPUT'], 'a', encoding='utf-8') as out:
-              for flag in ALL_FLAGS:
+              for flag in (*ALL_FLAGS, 'run_p6_android_arm64'):
                   out.write(f'{flag}={"true" if flag in selected else "false"}\n')
           PY
       - name: Checkout workspace
@@ -339,6 +357,7 @@ jobs:
           python3 scripts/dart_sdk_lock.py check flutter
           python3 -m py_compile scripts/hardened_toolchain.py scripts/test_hardened_toolchain.py scripts/hardened_lifecycle.py scripts/test_hardened_lifecycle.py
           python3 scripts/test_hardened_toolchain.py -v
+          python3 scripts/test_p6_android_engine.py -v
           python3 scripts/test_hardened_lifecycle.py -v
           python3 -m py_compile scripts/first_party_tls.py scripts/test_first_party_tls.py scripts/verify_export_surface.py scripts/test_verify_export_surface.py scripts/benchmark_p5_diversification.py scripts/test_benchmark_p5_diversification.py scripts/verify_p5_extraction_resistance.py scripts/test_verify_p5_extraction_resistance.py scripts/verify_p5_multi_seed.py scripts/test_verify_p5_multi_seed.py scripts/verify_p6_acceptance_gate.py scripts/test_verify_p6_acceptance_gate.py scripts/verify_p5_transport_security.py scripts/test_verify_p5_transport_security.py scripts/p4_matrix.py scripts/test_p4_matrix.py
           python3 scripts/test_first_party_tls.py -v
@@ -2611,6 +2630,75 @@ jobs:
             linux-engine-x64.tar.gz
             linux-engine-x64.tar.gz.sha256
           if-no-files-found: error
+
+  p6-android-arm64:
+    name: Build P6 Android arm64 test fixture
+    needs: source-checks
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.full_sdk_build && !inputs.publish_server_release && needs.source-checks.outputs.run_p6_android_arm64 == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    steps:
+      - name: Check out pinned sources
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Validate disposable public pin
+        env:
+          PIN: ${{ inputs.p6_public_root }}
+        run: |
+          python3 scripts/hardened_toolchain.py --profile hardened --production \
+            --release-root "${PIN:?}" --min-delegations-version 1 gn-args --engine native >/dev/null
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+
+      - name: Use pinned depot_tools
+        run: echo "$GITHUB_WORKSPACE/depot_tools" >> "$GITHUB_PATH"
+
+      - name: Verify depot_tools build tools
+        run: |
+          python3 --version
+          gclient help >/dev/null
+
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: ${{ env.JAVA_VERSION }}
+
+      - name: Check runner capacity
+        run: CI_MIN_FREE_DISK_GB="$ENGINE_MIN_FREE_DISK_GB" ./scripts/check_ci_capacity.sh
+
+      - name: Sync pinned Android dependencies
+        run: |
+          set -euo pipefail
+          INCLUDE_ENGINE_DEPS=1 ./scripts/write_gclient.sh linux
+          ./scripts/sync_open_sources.sh
+          gclient sync --no-history
+          (cd flutter && gclient sync --no-history)
+          (cd flutter/engine/src && ninja --version)
+          ./scripts/verify_dart_tool_sdk.sh
+
+      - name: Build and verify the hardened Android fixture
+        env:
+          PIN: ${{ inputs.p6_public_root }}
+        run: |
+          set -euo pipefail
+          python3 scripts/p6_android_engine.py
+          (cd artifacts/p6-android-arm64-fixture && sha256sum --check --strict SHA256SUMS)
+
+      - name: Retain test fixture
+        uses: actions/upload-artifact@v4
+        with:
+          name: p6-android-arm64-fixture
+          path: artifacts/p6-android-arm64-fixture/
+          if-no-files-found: error
+          retention-days: 7
 
   android-engine:
     name: Build Android engine artifacts
