@@ -127,6 +127,8 @@ STANDARD_USER_OPERATIONS = frozenset({
         b'GetTokenInformation size', b'GetTokenInformation', b'invalid integrity SID', b'account changed',
         b'expected medium integrity', b'elevated token', b'privileged group enabled',
     )),
+    b'candidate GetTokenInformation elevation', b'child GetTokenInformation elevation',
+    b'candidate invalid elevation size', b'child invalid elevation size',
     b'SaferCreateLevel', b'SaferComputeTokenFromLevel', b'refusing to raise integrity',
     b'create medium integrity SID', b'set medium integrity',
     b'invalid standard stream', b'duplicate standard stream', b'attribute list size',

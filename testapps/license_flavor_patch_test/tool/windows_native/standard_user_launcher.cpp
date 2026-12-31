@@ -99,9 +99,13 @@ void Verify(HANDLE caller, HANDLE token, const char* stage) try {
           "account changed");
   Require(Integrity(token) == SECURITY_MANDATORY_MEDIUM_RID,
           "expected medium integrity");
-  const auto elevation = TokenInfo(token, TokenElevation);
-  Require(!reinterpret_cast<const TOKEN_ELEVATION*>(elevation.data())->TokenIsElevated,
-          "elevated token");
+  TOKEN_ELEVATION elevation{};
+  DWORD returned = 0;
+  Check(GetTokenInformation(token, TokenElevation, &elevation,
+                            sizeof(elevation), &returned),
+        "GetTokenInformation elevation");
+  Require(returned == sizeof(elevation), "invalid elevation size");
+  Require(elevation.TokenIsElevated == 0, "elevated token");
   const auto data = TokenInfo(token, TokenGroups);
   const auto* groups = reinterpret_cast<const TOKEN_GROUPS*>(data.data());
   for (DWORD i = 0; i < groups->GroupCount; ++i) {
