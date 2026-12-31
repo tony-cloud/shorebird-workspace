@@ -125,11 +125,13 @@ STANDARD_USER_PROOF = b'STANDARD_USER_VERIFIED same_user=1 admin=0 elevated=0 in
 STANDARD_USER_OPERATIONS = frozenset({
     *(prefix + operation for prefix in (b'', b'candidate ', b'child ') for operation in (
         b'GetTokenInformation size', b'GetTokenInformation', b'invalid integrity SID', b'account changed',
-        b'expected medium integrity', b'elevated token', b'privileged group enabled',
+        b'expected medium integrity', b'elevated token',
     )),
-    b'candidate GetTokenInformation elevation', b'child GetTokenInformation elevation',
-    b'candidate invalid elevation size', b'child invalid elevation size',
-    b'SaferCreateLevel', b'SaferComputeTokenFromLevel', b'refusing to raise integrity',
+    *(prefix + operation for prefix in (b'candidate ', b'child ') for operation in (
+        b'GetTokenInformation elevation', b'invalid elevation size', b'privileged group not deny-only',
+        b'lookup change notify privilege', b'unexpected token privilege',
+    )),
+    b'CreateRestrictedToken', b'refusing to raise integrity',
     b'create medium integrity SID', b'set medium integrity',
     b'invalid standard stream', b'duplicate standard stream', b'attribute list size',
     b'attribute list', b'set child job', b'set child streams', b'CreateProcessAsUserW',
@@ -1058,6 +1060,32 @@ def _windows_local_app_data() -> Path:
         free.argtypes = [ctypes.c_void_p]
         free.restype = None
         free(folder)
+
+
+def _windows_system_directory() -> Path:
+    import ctypes
+    from ctypes import wintypes
+    get_system_directory = ctypes.WinDLL('kernel32').GetSystemDirectoryW
+    get_system_directory.argtypes = [wintypes.LPWSTR, wintypes.UINT]
+    get_system_directory.restype = wintypes.UINT
+    buffer = ctypes.create_unicode_buffer(32768)
+    size = get_system_directory(buffer, len(buffer))
+    require(0 < size < len(buffer), 'Windows system directory unavailable')
+    return Path(buffer.value)
+
+
+def _windows_app_env() -> dict[str, str]:
+    # The launcher passes its environment to the app unchanged. The runner's
+    # job credentials and build tool directories belong to the parent only.
+    system = _windows_system_directory()
+    require(system.is_absolute() and system.name.lower() == 'system32' and ';' not in str(system)
+            and system.is_dir() and system.resolve(strict=True) == system,
+            'Invalid Windows system directory')
+    folders = ('USERPROFILE', 'HOMEDRIVE', 'HOMEPATH', 'APPDATA', 'LOCALAPPDATA', 'PROGRAMDATA', 'TEMP', 'TMP')
+    return {
+        **{key: os.environ[key] for key in folders if key in os.environ},
+        'SYSTEMROOT': str(system.parent), 'WINDIR': str(system.parent), 'PATH': str(system),
+    }
 
 
 def _rmtree_safe(path: Path) -> None:
@@ -2357,12 +2385,15 @@ if ([Security.Cryptography.CngKey]::Exists($alias, $provider)) { exit 1 }
         if self.proxy is not None:
             self.proxy.current = traffic
         nonce = secrets.token_hex(16)
-        env = dict(os.environ)
-        for key in tuple(env):
-            if key.startswith(('SHOREBIRD_', 'PATCH_DELIVERY_', 'PATCH_SIGNING_')):
-                del env[key]
-        for key in ('HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'http_proxy', 'https_proxy', 'all_proxy'):
-            env.pop(key, None)
+        if self.args.windows_p6_repair:
+            env = _windows_app_env()
+        else:
+            env = dict(os.environ)
+            for key in tuple(env):
+                if key.startswith(('SHOREBIRD_', 'PATCH_DELIVERY_', 'PATCH_SIGNING_')):
+                    del env[key]
+            for key in ('HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'http_proxy', 'https_proxy', 'all_proxy'):
+                env.pop(key, None)
         env.update({
             'NO_PROXY': '127.0.0.1,localhost',
             'no_proxy': '127.0.0.1,localhost',

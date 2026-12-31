@@ -50,6 +50,9 @@ class WindowsRepairTest(unittest.TestCase):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         work = Path(temp.name).resolve()
+        system = work / 'Windows' / 'System32'
+        system.mkdir(parents=True)
+        self.enterContext(patch.object(desktop, '_windows_system_directory', return_value=system))
         args = desktop.build_parser().parse_args([
             'run', '--platform', 'windows', '--work', str(work), '--windows-p6-repair',
             '--standard-user-launcher', str(work / 'launcher.exe'),

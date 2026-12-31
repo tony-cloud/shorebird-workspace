@@ -6,7 +6,6 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
-#include <winsafer.h>
 
 #include <cstdio>
 #include <cwchar>
@@ -62,16 +61,25 @@ DWORD Integrity(HANDLE token) {
   return *GetSidSubAuthority(sid, 0);
 }
 
+bool IsPrivilegedGroup(PSID sid) {
+  return IsWellKnownSid(sid, WinBuiltinAdministratorsSid) ||
+         IsWellKnownSid(sid, WinBuiltinPowerUsersSid) ||
+         IsWellKnownSid(sid, WinLocalAccountAndAdministratorSid);
+}
+
 void Restrict(HANDLE caller, Handle& restricted) {
-  SAFER_LEVEL_HANDLE level = nullptr;
-  Check(SaferCreateLevel(SAFER_SCOPEID_USER, SAFER_LEVELID_NORMALUSER,
-                         SAFER_LEVEL_OPEN, &level, nullptr),
-        "SaferCreateLevel");
-  const BOOL ok = SaferComputeTokenFromLevel(level, caller, &restricted.value,
-                                             0, nullptr);
-  const DWORD error = GetLastError();
-  SaferCloseLevel(level);
-  if (!ok || !restricted.value) throw Failure{"SaferComputeTokenFromLevel", error};
+  const auto data = TokenInfo(caller, TokenGroups);
+  const auto* groups = reinterpret_cast<const TOKEN_GROUPS*>(data.data());
+  std::vector<SID_AND_ATTRIBUTES> disable;
+  for (DWORD i = 0; i < groups->GroupCount; ++i) {
+    PSID sid = groups->Groups[i].Sid;
+    if (IsPrivilegedGroup(sid)) disable.push_back({sid, 0});
+  }
+  Check(CreateRestrictedToken(caller, LUA_TOKEN | DISABLE_MAX_PRIVILEGE,
+                              static_cast<DWORD>(disable.size()),
+                              disable.empty() ? nullptr : disable.data(),
+                              0, nullptr, 0, nullptr, &restricted.value),
+        "CreateRestrictedToken");
 
   const DWORD integrity = Integrity(restricted.value);
   Require(Integrity(caller) >= SECURITY_MANDATORY_MEDIUM_RID &&
@@ -110,11 +118,24 @@ void Verify(HANDLE caller, HANDLE token, const char* stage) try {
   const auto* groups = reinterpret_cast<const TOKEN_GROUPS*>(data.data());
   for (DWORD i = 0; i < groups->GroupCount; ++i) {
     const auto& group = groups->Groups[i];
-    if (group.Attributes & SE_GROUP_ENABLED) {
-      Require(!IsWellKnownSid(group.Sid, WinBuiltinAdministratorsSid) &&
-                  !IsWellKnownSid(group.Sid, WinBuiltinPowerUsersSid),
-              "privileged group enabled");
+    if (IsPrivilegedGroup(group.Sid)) {
+      constexpr DWORD mask = SE_GROUP_USE_FOR_DENY_ONLY | SE_GROUP_ENABLED |
+                             SE_GROUP_ENABLED_BY_DEFAULT;
+      Require((group.Attributes & mask) == SE_GROUP_USE_FOR_DENY_ONLY,
+              "privileged group not deny-only");
     }
+  }
+  LUID change_notify{};
+  Check(LookupPrivilegeValueW(nullptr, L"SeChangeNotifyPrivilege", &change_notify),
+        "lookup change notify privilege");
+  const auto privilege_data = TokenInfo(token, TokenPrivileges);
+  const auto* privileges =
+      reinterpret_cast<const TOKEN_PRIVILEGES*>(privilege_data.data());
+  for (DWORD i = 0; i < privileges->PrivilegeCount; ++i) {
+    const auto& luid = privileges->Privileges[i].Luid;
+    Require(luid.LowPart == change_notify.LowPart &&
+                luid.HighPart == change_notify.HighPart,
+            "unexpected token privilege");
   }
 } catch (Failure& error) {
   error.stage = stage;

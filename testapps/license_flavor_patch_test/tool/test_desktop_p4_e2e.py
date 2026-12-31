@@ -35,6 +35,9 @@ class DesktopP4PureTests(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory(prefix='desktop-p4-test-')
         self.addCleanup(self.tmp.cleanup)
         self.work = Path(self.tmp.name)
+        self.system_dir = self.work.resolve() / 'Windows' / 'System32'
+        self.system_dir.mkdir(parents=True)
+        self.enterContext(mock.patch.object(e2e, '_windows_system_directory', return_value=self.system_dir))
 
     def test_plan_phase_is_read_only_and_covers_both_desktop_platforms(self):
         for plat, arch, expected_wire, expected_trust in (
@@ -154,6 +157,48 @@ class DesktopP4PureTests(unittest.TestCase):
         driver.cleanup()
         self.assertFalse(driver.app_cache.exists())
 
+    def test_only_opted_in_windows_launches_receive_an_isolated_environment(self):
+        driver = self.repair_driver()
+        with mock.patch.object(e2e, '_windows_local_app_data', return_value=self.work.resolve()):
+            driver._claim_windows_cache()
+        driver.data_dir = self.work
+        driver.runner = self.work / 'app.exe'
+        inherited = {
+            'PATH': 'job-tools', 'WINDIR': 'untrusted', 'SYSTEMROOT': 'untrusted',
+            'USERPROFILE': 'fixture-user', 'LOCALAPPDATA': 'local', 'APPDATA': 'roaming', 'TEMP': 'temp',
+            'UNRELATED_JOB_SECRET': 'unrelated-private-value', 'GITHUB_TOKEN': 'job-private-value',
+            'HTTPS_PROXY': 'job-proxy', 'SHOREBIRD_TOKEN': 'private-token',
+        }
+        process = subprocess.CompletedProcess([], 1, b'integrity check failed: config_digest_mismatch',
+                                              e2e.STANDARD_USER_PROOF + b'\r\n')
+        with mock.patch.dict(e2e.os.environ, inherited, clear=True), mock.patch.object(
+                subprocess, 'run', return_value=process) as invoke:
+            driver._launch_app('refused', 'probe', expect_tampered=True)
+            env = invoke.call_args.kwargs['env']
+            self.assertEqual(set(env), {
+                'USERPROFILE', 'LOCALAPPDATA', 'APPDATA', 'TEMP', 'PATH', 'SYSTEMROOT', 'WINDIR',
+                'NO_PROXY', 'no_proxy', 'SHOREBIRD_P4_NONCE', 'SHOREBIRD_P4_ACTION', 'SHOREBIRD_P4_DATA_DIR',
+                'SHOREBIRD_P4_DART_ENTRY',
+            })
+            self.assertEqual(env['PATH'], str(self.system_dir))
+            self.assertEqual(env['SYSTEMROOT'], str(self.system_dir.parent))
+            self.assertEqual(env['WINDIR'], str(self.system_dir.parent))
+            self.assertEqual(env['USERPROFILE'], 'fixture-user')
+            self.assertEqual(dict(e2e.os.environ), inherited)
+            with mock.patch.object(driver.args, 'windows_p6_repair', False):
+                driver._launch_app('unflagged', 'probe', expect_tampered=True)
+            original = invoke.call_args.kwargs['env']
+            self.assertEqual(original['PATH'], inherited['PATH'])
+            self.assertEqual(original['UNRELATED_JOB_SECRET'], inherited['UNRELATED_JOB_SECRET'])
+            self.assertNotIn('SHOREBIRD_TOKEN', original)
+        driver.cleanup()
+
+    def test_windows_repair_rejects_invalid_system_path(self):
+        for path in (self.work, Path('System32'), self.work / 'injected;path' / 'System32'):
+            with self.subTest(path=path), mock.patch.object(e2e, '_windows_system_directory', return_value=path):
+                with self.assertRaises(e2e.FixtureError):
+                    e2e._windows_app_env()
+
     def test_windows_certificate_failure_still_cleans_owned_work_and_cache(self):
         driver = self.repair_driver()
         driver.work.mkdir()
@@ -175,7 +220,17 @@ class DesktopP4PureTests(unittest.TestCase):
         private = b'child-private-output'
         fallback = 'STANDARD_USER_ERROR unexpected launcher failure'
         for index, (code, last, expected) in enumerate((
-            (125, b'STANDARD_USER_ERROR SaferComputeTokenFromLevel (win32=5)', 'SaferComputeTokenFromLevel (win32=5)'),
+            (125, b'STANDARD_USER_ERROR CreateRestrictedToken (win32=5)', 'CreateRestrictedToken (win32=5)'),
+            (125, b'STANDARD_USER_ERROR candidate privileged group not deny-only (win32=0)',
+             'candidate privileged group not deny-only (win32=0)'),
+            (125, b'STANDARD_USER_ERROR child lookup change notify privilege (win32=1313)',
+             'child lookup change notify privilege (win32=1313)'),
+            (125, b'STANDARD_USER_ERROR child unexpected token privilege (win32=0)',
+             'child unexpected token privilege (win32=0)'),
+            (125, b'STANDARD_USER_ERROR unexpected token privilege (win32=0)', fallback),
+            (125, b'STANDARD_USER_ERROR candidate privileged group enabled (win32=0)', fallback),
+            (125, b'STANDARD_USER_ERROR SaferComputeTokenFromLevel (win32=5)', fallback),
+            (125, b'STANDARD_USER_ERROR SaferCreateLevel (win32=5)', fallback),
             (125, b'STANDARD_USER_ERROR candidate elevated token (win32=0)', 'candidate elevated token (win32=0)'),
             (125, b'STANDARD_USER_ERROR candidate GetTokenInformation elevation (win32=87)',
              'candidate GetTokenInformation elevation (win32=87)'),
@@ -190,7 +245,7 @@ class DesktopP4PureTests(unittest.TestCase):
              'child GetTokenInformation size (win32=87)'),
             (125, b'STANDARD_USER_ERROR open suspended child token (win32=0)', 'open suspended child token (win32=0)'),
             (125, b'STANDARD_USER_ERROR child-private-output (win32=5)', fallback),
-            (125, b'STANDARD_USER_ERROR SaferCreateLevel (win32=5) child-private-output', fallback),
+            (125, b'STANDARD_USER_ERROR CreateRestrictedToken (win32=5) child-private-output', fallback),
             (125, b'STANDARD_USER_ERROR ResumeThread (win32=9999999999)', fallback),
             (125, b'STANDARD_USER_ERROR CreateProcessAsUserW (win32=5)\nchild-private-output', fallback),
             (124, b'STANDARD_USER_TIMEOUT', 'STANDARD_USER_TIMEOUT'),
