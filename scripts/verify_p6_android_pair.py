@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Replay unsigned direct Android paid-repair fixtures for SQLite and PostgreSQL."""
+"""Replay unsigned Android paid-transition and repair receipts for SQLite and PostgreSQL."""
 
 import argparse
 from hashlib import sha256
@@ -10,6 +10,7 @@ import sys
 import uuid
 
 from p4_matrix import SOURCES, InvalidEvidence, decode, digest, positive, require
+from p6_android_transition_evidence import check_transitions
 from verify_p6_acceptance_gate import evaluate_acceptance
 
 
@@ -23,13 +24,18 @@ FIELDS = {*SHARED, *SEPARATE, 'schema', 'version', 'scope', 'cleanup', 'database
           'base_sha256', 'paid_sha256', 'app_uid', 'process_ids', 'distinct_processes',
           'offline_paid_launch', 'grant_observations', 'installed_grant', 'enrollment_operations',
           'paid_operations'}
+TRANSITION_FIELDS = (FIELDS - {'offline_paid_launch', 'grant_observations', 'enrollment_operations',
+                               'paid_operations'}) | {
+    'apk_size', 'manifest_sha256', 'paid_second_sha256', 'publications', 'transitions'}
 
 
 def check_inputs(driver, fixture, repair):
-    require(set(fixture) == FIELDS and fixture['schema'] == 'open-shorebird.p6-android-fixture'
-            and positive(fixture['version']) and fixture['version'] == 1 and fixture['scope'] == SCOPE
+    version = fixture.get('version')
+    fields = TRANSITION_FIELDS if version == 2 else FIELDS
+    require(positive(version) and version in (1, 2) and set(fixture) == fields
+            and fixture['schema'] == 'open-shorebird.p6-android-fixture' and fixture['scope'] == SCOPE
             and fixture['cleanup'] == repair['cleanup'] == 'complete', 'unexpected fixture schema, scope or cleanup')
-    require(all(digest(fixture[k]) for k in FIELDS if k.endswith('_sha256'))
+    require(all(digest(fixture[k]) for k in fields if k.endswith('_sha256'))
             and fixture['base_sha256'] != fixture['paid_sha256']
             and fixture['apk_sha256'] == repair['artifact_sha256']
             and fixture['packaged_engine_sha256'] == repair['engine_sha256']
@@ -97,33 +103,57 @@ def replay(driver, directory):
             and target['export_surface_passed'] and target['in_place_repair_data_preserved'],
             'saved gate differs from replay or Android repair failed')
     check_inputs(driver, fixture, repair)
-    check_delivery(fixture, repair)
+    if fixture['version'] == 2:
+        check_transitions(fixture, repair)
+    else:
+        check_delivery(fixture, repair)
     return {**fixture, 'signer_certificate_sha256': repair['signer_certificate_sha256'],
             'grant_sha256': repair['installed_grant']['grant_sha256']}
 
 
-def verify_pair(sqlite, postgres):
+def check_independent_transitions(first, second):
+    def identities(run, field):
+        return {row['signed_check'][field] for row in run['transitions']
+                if row['signed_check'] and row['signed_check'][field]}
+
+    for field in ('target_id', 'delegation_sha256', 'client_id_hash', 'binding_sha256'):
+        require(first['transitions'][1]['scope'][field] != second['transitions'][1]['scope'][field],
+                f'reused {field} across databases')
+    for field in ('statement_sha256', 'transport_sha256', 'grant_sha256'):
+        require(identities(first, field).isdisjoint(identities(second, field)), f'reused {field} across databases')
+
+
+def verify_pair(sqlite, postgres, *, require_transitions=False):
     first, second = replay('sqlite', sqlite), replay('postgres', postgres)
+    version = first['version']
+    require(version == second['version'], 'mixed Android fixture versions')
+    require(not require_transitions or version == 2, 'paid transitions require two v2 Android fixtures')
     for field in SHARED:
         require(first[field] == second[field], f'different {field} across databases')
     separate = (*SEPARATE, 'signer_certificate_sha256', 'grant_sha256')
     for field in separate:
         require(first[field] != second[field], f'reused {field} across databases')
-    return {'schema': 'open-shorebird.p6-android-pair', 'version': 1, 'valid': True, 'scope': SCOPE,
+    run_fields = ('database', *separate, 'base_sha256', 'paid_sha256')
+    if version == 2:
+        run_fields += ('paid_second_sha256', 'publications', 'distinct_processes', 'installed_grant')
+        check_independent_transitions(first, second)
+    return {'schema': 'open-shorebird.p6-android-pair', 'version': version, 'valid': True, 'scope': SCOPE,
             'tier': 'emulator-or-vm-dev-keys', 'production_ready_targets': [], 'p4_matrix_status': 'missing',
             'shared': {key: first[key] for key in SHARED},
-            'runs': [{key: run[key] for key in ('database', *separate, 'base_sha256', 'paid_sha256')}
-                     for run in (first, second)]}
+            'runs': [{key: run[key] for key in run_fields} for run in (first, second)]}
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument('--sqlite', type=Path, required=True)
     parser.add_argument('--postgres', type=Path, required=True)
+    parser.add_argument('--require-transitions', action='store_true',
+                        help='require both fixtures to contain v2 paid-transition evidence')
     parser.add_argument('--output', type=Path)
     args = parser.parse_args(argv)
     try:
-        rendered = json.dumps(verify_pair(args.sqlite, args.postgres), indent=2, sort_keys=True) + '\n'
+        report = verify_pair(args.sqlite, args.postgres, require_transitions=args.require_transitions)
+        rendered = json.dumps(report, indent=2, sort_keys=True) + '\n'
         if args.output:
             args.output.parent.mkdir(parents=True, exist_ok=True)
             args.output.write_text(rendered, encoding='utf-8')

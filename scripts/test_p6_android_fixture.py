@@ -17,6 +17,8 @@ import zipfile
 import p4_lifecycle as p4
 import p6_android_apk as apk
 import p6_android_fixture as fixture
+import p6_android_publisher as publisher
+import p6_android_transition_evidence as transitions
 
 
 class FixtureTest(unittest.TestCase):
@@ -111,11 +113,15 @@ class FixtureTest(unittest.TestCase):
             run.tls[name].write_text(name)
         artifact = self.root / 'input'
         artifact.write_bytes(b'placeholder')
-        result = apk.Apk(artifact, artifact, artifact, artifact, artifact, 'c' * 64,
-                         artifact, artifact, 'b' * 64, artifact)
+        second = self.root / 'second'
+        second.write_bytes(b'second')
+        result = apk.Apk(apk=artifact, base=artifact, paid=artifact, paid_second=second, engine=artifact,
+                         yaml=artifact, manifest_sha256='c' * 64, keystore=artifact, password=artifact,
+                         signer_sha256='b' * 64, verifier=artifact)
         # Test roots and tracked sources can live on different volumes in CI.
         with patch.object(apk, 'build', return_value=result), patch.object(fixture, 'direct', side_effect=lambda p: p):
             self.assertEqual(run.prepare_app(), result)
+        self.assertEqual(run.payload_hashes['paid_second_sha256'], p4.digest(second))
         with patch.object(apk, 'local', side_effect=lambda p: p):
             self.assertEqual(p4.wire._compiled_yaml(apk.validate_source(run))['selection_protocol'], 3)
         self.assertEqual(run.verifier_env, {'SHOREBIRD_ANDROID_SIGNING_CERT_SHA256': 'b' * 64})
@@ -143,11 +149,11 @@ class FixtureTest(unittest.TestCase):
 
     def test_cold_starts_require_new_pid_and_same_ordinary_package_uid(self):
         android = fixture.Android.__new__(fixture.Android)
-        android.app_uid, android.pids = None, []
+        android.app_uid, android.pids, android.nonces = None, [], set()
         start = self.enterContext(patch.object(p4.Android, 'start'))
 
-        def launch(pid, uid, package_uid=None):
-            start.return_value = ('nonce', str(pid))
+        def launch(pid, uid, package_uid=None, nonce=None):
+            start.return_value = (nonce or f'{pid:032x}', str(pid))
             android.command = Mock(side_effect=[
                 f'   PID    UID\n {pid} {uid}\n'.encode(),
                 f'package:{p4.PACKAGE} uid:{uid if package_uid is None else package_uid}\n'.encode(),
@@ -159,7 +165,9 @@ class FixtureTest(unittest.TestCase):
                 launch(1234, uid)
         with self.assertRaisesRegex(p4.LifecycleError, 'ordinary'):
             launch(1234, 10100, 10101)
-        self.assertEqual(launch(1234, 10100), ('nonce', '1234'))
+        self.assertEqual(launch(1234, 10100), (f'{1234:032x}', '1234'))
+        with self.assertRaisesRegex(p4.LifecycleError, 'nonce'):
+            launch(1235, 10100, nonce=f'{1234:032x}')
         with self.assertRaisesRegex(p4.LifecycleError, 'ordinary'):
             launch(1234, 10100)
         with self.assertRaisesRegex(p4.LifecycleError, 'ordinary'):
@@ -180,7 +188,9 @@ class FixtureTest(unittest.TestCase):
         run.android.command.side_effect = times
         run.launch = Mock(return_value=({}, None))
         run.check_paid_update = Mock()
-        run.check_installed_grant = Mock()
+        run.record_transition = Mock()
+        run.assert_storage_credentials = Mock()
+        run.offline_boot = Mock()
         sleep = self.enterContext(patch.object(fixture.time, 'sleep'))
         return run, assign, sleep
 
@@ -191,11 +201,12 @@ class FixtureTest(unittest.TestCase):
             return {}, None
 
         run.launch.side_effect = launch
-        result = run.apply_paid('paid-first', 'base')
-        self.assertEqual(result[0]['descriptor']['not_before'], '100')
+        run.paid_step('assign-first', 'paid-first', 'base', 'offline-first')
+        self.assertEqual(run.current_grant[0]['descriptor']['not_before'], '100')
         assign.assert_called_once()
         self.assertEqual(sleep.call_count, 2)
-        self.assertEqual([c.args[0] for c in run.launch.call_args_list], ['update', 'probe'])
+        run.launch.assert_called_once_with('update', 'base', ui=True)
+        run.offline_boot.assert_called_once_with('offline-first', 'paid-first')
         for call in run.android.command.call_args_list:
             self.assertEqual(call.args, ('grant-device-time', 'shell', 'date', '+%s'))
 
@@ -206,11 +217,37 @@ class FixtureTest(unittest.TestCase):
         run.android.command.assert_called_once()
         sleep.assert_not_called()
 
+    def test_initial_base_waits_for_the_verified_grant_before_forwarding_and_removes_hook(self):
+        run, _, sleep = self.grant_clock([b'98\n', b'100\n'])
+        traffic = p4.DeviceTraffic(query={'request': {}}, selection={'signed': 'original'})
+        run.proxy = SimpleNamespace(current=traffic, authorize_delivery=None)
+        run.check = Mock(return_value=({'descriptor': {'not_before': '100'}}, 'digest', {'client_id_hash': 'id'}))
+        event = dict(result=0, integrity={'outcome': 'passed'},
+                     provider={'signing': [], 'wrapping': [], 'wrapped_entries': 0})
+
+        def launch(*args, **kwargs):
+            run.proxy.authorize_delivery(traffic.query, traffic.selection)
+            self.assertEqual(run.android.command.call_count, 2)
+            self.assertEqual(traffic.selection, {'signed': 'original'})
+            return event, traffic
+
+        run.launch.side_effect = launch
+        run.initial_base()
+        run.check.assert_called_once_with(traffic, 'base')
+        run.launch.assert_called_once_with('update', 'base', ui=True)
+        sleep.assert_called_once()
+        self.assertIsNone(run.proxy.authorize_delivery)
+        run.check.side_effect = p4.LifecycleError('invalid signature')
+        with self.assertRaisesRegex(p4.LifecycleError, 'invalid signature'):
+            run.initial_base()
+        self.assertEqual(run.android.command.call_count, 2)
+        self.assertIsNone(run.proxy.authorize_delivery)
+
     def test_invalid_device_clock_fails_before_update(self):
         run, _, sleep = self.grant_clock([b'', b'99\n100\n', b'-1', b'253402300800', b'100 private'])
         for _ in range(5):
             with self.assertRaisesRegex(p4.LifecycleError, 'invalid UTC'):
-                run.apply_paid('paid-first', 'base')
+                run.paid_step('assign-first', 'paid-first', 'base', 'offline-first')
             self.assertEqual(run.clock_issue, 'invalid-device-time')
         run.launch.assert_not_called()
         sleep.assert_not_called()
@@ -219,7 +256,7 @@ class FixtureTest(unittest.TestCase):
         run, assign, _ = self.grant_clock([b'99\n'])
         with patch.object(fixture.time, 'monotonic', side_effect=[0, 1, 16]), \
                 self.assertRaisesRegex(p4.LifecycleError, 'did not reach'):
-            run.apply_paid('paid-first', 'base')
+            run.paid_step('assign-first', 'paid-first', 'base', 'offline-first')
         self.assertEqual(run.clock_issue, 'grant-not-yet-valid-on-device')
         assign.assert_called_once()
         run.launch.assert_not_called()
@@ -228,34 +265,193 @@ class FixtureTest(unittest.TestCase):
         run = self.make_run()
         run.authority = Mock()
         run.patch_key = ({'key_id': 'key'}, [])
-        run.payload_hashes = {'paid_sha256': '3' * 64}
+        run.publications = {'paid-first': {'artifact_sha256': '3' * 64, 'statement_sha256': '1' * 64,
+                                           'transport_sha256': '4' * 64}}
         run.patches = {'paid-first': {'patch_number': 1}}
         grant = {'generation': '2', 'statement_sha256': '1' * 64,
                  'descriptor': {'epoch': '1', 'offline_valid_until': None, 'target': {'patch_number': '1'}}}
         assigned = run.current_grant = (grant, '2' * 64)
         run.synchronize = Mock(return_value=grant)
         event = {'next': 1, 'result': 1, 'provider': {'wrapping': ['software'], 'wrapped_entries': 1},
-                 'selection': {'generation': '2', 'epoch': '1', 'grant_sha256': assigned[1], 'patch_number': '1'}}
+                 'selection': {'generation': '2', 'epoch': '1', 'grant_sha256': assigned[1], 'patch_number': '1',
+                               'next_reason': 'ready'}}
         signed = SimpleNamespace(digest=grant['statement_sha256'], payload={
             'artifact': {'sha256': '3' * 64}, 'license_type': 'paid', 'variant_id': 'paid-first',
-            'signer_key_id': 'key'})
+            'signer_key_id': 'key', 'transport': {'sha256': '4' * 64}})
         self.enterContext(patch.object(p4.wire, 'verify_statement', return_value=signed))
 
         def check(ops):
             traffic = p4.DeviceTraffic(selection={'statement': {}}, attempts=ops,
                                        operations=[(operation, 200) for operation in ops])
-            run.check_paid_update('paid-first', assigned, event, traffic, None)
+            return run.check_paid_update('paid-first', assigned, event, traffic, None)
 
         operations = ['authority', 'check', 'delivery', 'challenge', 'redeem']
-        check(operations)
-        expected = {'generation': '2', 'epoch': '1', 'grant_sha256': assigned[1], 'patch_number': '1'}
-        self.assertEqual(run.grants, {'assignment': expected, 'signed_check': expected})
+        self.assertEqual(check(operations), signed.payload)
+        for bad in (operations[::-1], operations + ['challenge'], operations + ['events']):
+            with self.subTest(ops=bad), self.assertRaises(p4.LifecycleError):
+                check(bad)
+        for field, value in (('next_reason', 'not_yet_valid'), ('result', True)):
+            with self.subTest(field=field), patch.dict(event if field == 'result' else event['selection'],
+                                                       {field: value}), self.assertRaises(p4.LifecycleError):
+                check(operations)
         for missing in operations:
             with self.subTest(missing=missing), self.assertRaises(p4.LifecycleError):
                 check([name for name in operations if name != missing])
         signed.payload['artifact']['sha256'] = 'x' * 64
         with self.assertRaisesRegex(p4.LifecycleError, 'signed paid image'):
             check(operations)
+
+    def test_check_requires_accepted_prior_and_enrolled_key_even_on_a_valid_signed_response(self):
+        run = self.make_run()
+        run.authority = SimpleNamespace(generation='1', signed=SimpleNamespace(digest='d' * 64))
+        run.target_id = 'a' * 64
+        run.binding = {'installation_key_id': 'bound-key'}
+        previous = {'epoch': '4', 'grant_sha256': 'b' * 64}
+        run.transitions.append({'selection': previous})
+        prior = dict(previous, generation='1', delegation_sha256='d' * 64)
+        query = {'channel': 'stable', 'prior': prior}
+        grant = {'target_id': run.target_id, 'installation_key_id': 'bound-key',
+                 'descriptor': {'target': {'kind': 'patch'}, 'offline_valid_until': None}}
+        checked = grant, 'c' * 64, query
+        self.enterContext(patch.object(p4.Lifecycle, 'check', return_value=checked))
+        self.assertEqual(run.check(None, 'patch'), checked)
+        for document, field, value in ((prior, 'epoch', '3'), (prior, 'grant_sha256', None),
+                                       (prior, 'delegation_sha256', 'e' * 64), (query, 'channel', 'beta'),
+                                       (grant, 'installation_key_id', 'other'), (grant, 'target_id', 'f' * 64)):
+            with self.subTest(field=field), patch.dict(document, {field: value}), self.assertRaises(p4.LifecycleError):
+                run.check(None, 'patch')
+
+    def test_rollforward_cannot_change_the_base_grant_or_request_paid_delivery(self):
+        run = self.make_run()
+        run.current_grant = ({'descriptor': {'epoch': '5'}}, 'original')
+        run.launch = Mock(return_value=({'result': 0}, p4.DeviceTraffic(attempts=['authority', 'check', 'delivery'])))
+        run.synchronize = Mock()
+        self.enterContext(patch.object(publisher, 'eligibility'))
+        with self.assertRaisesRegex(p4.LifecycleError, 'exchange'):
+            run.change_eligibility('rollforward')
+
+        def changed(*args):
+            run.current_grant = ({'descriptor': {'epoch': '6'}}, 'replacement')
+
+        run.synchronize.side_effect = changed
+        with self.assertRaisesRegex(p4.LifecycleError, 'preserve'):
+            run.change_eligibility('rollforward')
+
+    def test_direct_run_records_all_transitions_and_replays_against_the_final_repair(self):
+        run = self.make_run()
+        sample = p4.ROOT / 'docs/validation/android-paid-3504-20270101/sqlite'
+        evidence = p4.json_file(sample / fixture.REPAIR)
+        summary = p4.json_file(sample / fixture.RECEIPT)
+        summary.update(version=2, paid_second_sha256='a' * 64, apk_size='1024',
+                       manifest_sha256=evidence['artifact_verification']['manifests'][0]['manifest_sha256'])
+        run.patch_key = ({'key_id': summary['patch_signer_key_id']}, [])
+        run.payload_hashes = {'packaged_engine_sha256': evidence['engine_sha256']}
+        run.target_id = transitions.target_id(summary)
+        run.authority = SimpleNamespace(generation='1', signed=SimpleNamespace(digest='d' * 64))
+        authority = dict(generation='1', delegation_sha256='d' * 64)
+        run.port, run.distribution = 1234, 'local.apk'
+        run.proxy = SimpleNamespace(storage_authorization=[False], authorize_delivery=None)
+        run.preflight = run.start_database = run.bootstrap_service = run.verify_android_yaml = Mock()
+        run.prepare_app = Mock()
+        android = Mock(app_uid=summary['app_uid'], pids=[])
+        self.enterContext(patch.object(fixture, 'Android', return_value=android))
+        self.enterContext(patch.object(publisher, 'release'))
+        run.wait_device_time = Mock()
+
+        def publish(owner, _artifacts, variant):
+            first = variant == 'paid-first'
+            owner.patches[variant] = dict(patch_id=10 if first else 11, patch_number=1 if first else 2)
+            return dict(**owner.patches[variant], variant=variant, transport_sha256=('b' if first else 'c') * 64,
+                        statement_sha256=summary['statement_sha256'] if first else 'e' * 64,
+                        artifact_sha256=summary['paid_sha256'] if first else summary['paid_second_sha256'])
+
+        def grant(epoch, variant):
+            paid = run.publications.get(variant, {})
+            target = dict(kind='patch' if paid else 'base', artifact_hash=paid.get('artifact_sha256'),
+                          patch_number=str(paid['patch_number']) if paid else None)
+            descriptor = dict(epoch=str(epoch), variant_id=variant if paid else 'free', not_before=str(epoch),
+                              target=target, license_type='paid' if paid else 'free', offline_valid_until=None)
+            return (dict(**authority, descriptor=descriptor, target_id=run.target_id,
+                         installation_key_id='private-id' if paid else None, statement_sha256=paid.get('statement_sha256')),
+                    f'{epoch:064x}')
+
+        def assign(variant, **_):
+            run.current_grant = grant(int(run.current_grant[0]['descriptor']['epoch']) + 1, variant)
+
+        def eligibility(owner, variant, action):
+            self.assertEqual(variant, 'paid-first')
+            self.assertEqual(owner.transitions[-1]['stage'], 'offline-lower' if action == 'rollback' else 'offline-base')
+            return dict(**authority, version=3, action=action, patch_id='10',
+                        request_id='12345678-1234-4123-8123-12345678900' + ('1' if action == 'rollback' else '2'))
+
+        self.enterContext(patch.object(publisher, 'publish', side_effect=publish))
+        self.enterContext(patch.object(publisher, 'eligibility', side_effect=eligibility))
+        assign_api = self.enterContext(patch.object(p4.Lifecycle, 'assign', side_effect=assign))
+        check = self.enterContext(patch.object(p4.Lifecycle, 'check'))
+        statement = self.enterContext(patch.object(p4.wire, 'verify_statement'))
+        provider = evidence['launches'][0]['provider']
+        numbers = {'base': 0, 'paid-first': 1, 'paid-second': 2}
+
+        def launch(action, content, *, ui):
+            index = len(run.transitions)
+            stage, before, after, result, attempts = transitions.STAGES[index]
+            expected = 'enroll' if stage == 'enroll' else 'update' if attempts else 'probe'
+            self.assertEqual((action, content, ui), (expected, before, True))
+            if stage == 'enroll':
+                run.binding = {'binding_revision': '1', 'installation_key_id': 'private-id'}
+            if stage == 'clean-base':
+                accepted = grant(1, 'base')
+            elif stage == 'rollback':
+                accepted = grant(5, 'base')
+            else:
+                accepted = run.current_grant
+            previous = run.transitions[-1]['selection'] if index else dict(epoch='0', grant_sha256=None)
+            prior = dict(**authority, epoch=previous['epoch'], grant_sha256=previous['grant_sha256'])
+            request = dict(prior=prior, client_id_hash='7' * 64, channel='stable')
+            traffic = run.proxy.current = p4.DeviceTraffic(
+                attempts=list(attempts), operations=[(op, 200) for op in attempts],
+                query={'request': request}, selection={'statement': 'private-response'})
+            check.return_value = (*accepted, request)
+            if stage == 'clean-base':
+                run.proxy.authorize_delivery(traffic.query, traffic.selection)
+            else:
+                self.assertIsNone(run.proxy.authorize_delivery)
+            if after != 'base':
+                paid = run.publications[after]
+                statement.return_value = SimpleNamespace(digest=paid['statement_sha256'], payload=dict(
+                    artifact={'sha256': paid['artifact_sha256']}, transport={'sha256': paid['transport_sha256']},
+                    variant_id=after, license_type='paid', signer_key_id=run.patch_key[0]['key_id']))
+            selection = dict(**run.grant_identity(accepted), version=3,
+                             next_reason='selected_base' if after == 'base' else 'ready')
+            keys = provider if index > 1 else dict(provider, wrapping=[], wrapped_entries=0,
+                                                    signing=provider['signing'] if index else [])
+            android.pids.append(30000 + index)
+            return dict(content=before, rendered_content=before, running=numbers[before], next=numbers[after],
+                        selection=selection, result=result, provider=keys, integrity={'outcome': 'passed'},
+                        app_data_sha256=evidence['expected_data_sentinel_sha256'], nonce=f'{index:032x}',
+                        process_id=android.pids[-1]), traffic
+
+        def repair(owner, recovered, _mutator):
+            self.assertEqual(owner.transitions[-1]['stage'], 'offline-regrant')
+            self.assertEqual(recovered['selection']['epoch'], '6')
+            evidence['installed_grant'] = run.grant_identity(owner.current_grant)
+            probe = evidence['unsigned_statement_probe']
+            probe['grant_sha256'] = owner.current_grant[1]
+            android.pids.extend(row['process_id'] for row in (probe, *evidence['launches']))
+            return evidence
+
+        run.launch = launch
+        self.enterContext(patch.object(fixture.repair, 'exercise', side_effect=repair))
+        result = run.run()
+        self.assertEqual([call.args[0] for call in assign_api.call_args_list],
+                         ['paid-first', 'paid-second', 'paid-first', 'paid-first'])
+        self.assertEqual(android.offline.call_count, 5)
+        self.assertEqual(run.wait_device_time.call_count, 6)
+        summary.update(transitions=run.transitions, publications=list(run.publications.values()),
+                       installed_grant=result['installed_grant'], process_ids=android.pids, distinct_processes=18)
+        serialized = json.dumps(summary)
+        self.assertNotIn('private-', serialized)
+        transitions.check_transitions(json.loads(serialized), result)
 
     def test_owned_cleanup_and_gate_precede_any_evidence(self):
         self.enterContext(patch.object(fixture, 'validate_paths', return_value=self.root))
@@ -271,11 +467,17 @@ class FixtureTest(unittest.TestCase):
         run.summary.assert_not_called()
         run.cleanup.side_effect = None
         run.summary.return_value = {'schema': 'fixture'}
+        replay = self.enterContext(patch.object(transitions, 'check_transitions'))
         record['unsigned_statement_probe']['statement_signatures_sent'] = 1
         with self.assertRaisesRegex(p4.LifecycleError, 'replay'):
             fixture.execute(None)
         self.assertEqual(list(self.root.iterdir()), [])
         record['unsigned_statement_probe']['statement_signatures_sent'] = 0
+        replay.side_effect = ValueError('invalid transitions')
+        with self.assertRaisesRegex(ValueError, 'invalid transitions'):
+            fixture.execute(None)
+        self.assertEqual(list(self.root.iterdir()), [])
+        replay.side_effect = None
         fixture.execute(None)
         self.assertEqual({p.name for p in self.root.iterdir()}, {fixture.REPAIR, fixture.RECEIPT, fixture.REPORT})
         self.assertTrue(p4.json_file(self.root / fixture.REPORT)['valid'])
@@ -388,9 +590,9 @@ class FixtureTest(unittest.TestCase):
         run.app_id = 'fixture-app'
         run.patch_key = ({'key_id': 'sha256:' + 'b' * 64}, ['private'])
         run.manifest = {'workspace_revision': 'd' * 40, 'libflutter_sha256': 'e' * 64}
-        run.enrollment, run.delivery, run.payload_hashes = [], [], {}
+        run.payload_hashes = {}
         run.android = SimpleNamespace(app_uid=10100, pids=[100, 101])
-        run.grants, run.offline = {}, {}
+        run.target = {'primary': {'size': '123'}, 'manifest_sha256': '8' * 64}
         run.receipt.update(database_runtime={'driver': 'sqlite', 'path': str(self.root)},
                            service_origin='https://127.0.0.1:1234', workspace_source={},
                            inputs={'server_build': {}, 'server_sha256': 'f' * 64, 'password': 'private'})
@@ -398,6 +600,7 @@ class FixtureTest(unittest.TestCase):
                     'unsigned_statement_probe': {'statement_sha256': 'a' * 64}}
         receipt = run.summary(evidence)
         self.assertEqual(receipt['schema'], 'open-shorebird.p6-android-fixture')
+        self.assertEqual(receipt['version'], 2)
         for forbidden in (str(self.root), '127.0.0.1', 'private', 'p4-lifecycle', 'stock-publisher'):
             self.assertNotIn(forbidden, json.dumps(receipt))
 

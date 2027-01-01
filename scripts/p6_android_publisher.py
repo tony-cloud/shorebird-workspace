@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Publish a disposable Android APK and paid native patch to the P4 loopback service."""
+"""Publish a disposable Android APK and paid native patches to the P4 loopback service."""
 
 from __future__ import annotations
 
@@ -22,6 +22,7 @@ from p4_lifecycle import ARCH, VERSION, digest, require
 import selection_v3 as wire
 
 VARIANT = 'paid-first'
+SECOND = 'paid-second'
 ISSUER = Path(__file__).with_name('selection_v3_issue.py').resolve()
 
 
@@ -234,13 +235,13 @@ def release(run, artifacts):
     run.receipt.setdefault('apk', {}).update(path=str(artifacts.apk), sha256=blob['sha256'], bytes=int(blob['size']))
 
 
-def _statement(run, artifacts, number, directory, diff):
+def _statement(run, variant, image, number, directory, diff):
     payload = wire.validate('patch-artifact', {
         'schema': 'open-shorebird.patch-artifact', 'version': 3, 'release': run.authority.release,
         'target_id': run.target_id, **{name: run.target[name] for name in wire.TARGET_SCOPE},
-        'patch_number': number, 'variant_id': VARIANT, 'license_type': 'paid',
+        'patch_number': number, 'variant_id': variant, 'license_type': 'paid',
         'format': wire.NATIVE_FORMATS['native-aot'], 'encryption': wire.NATIVE_ENCRYPTION,
-        'artifact_key_id': None, 'offline_expires_at': None, 'artifact': _blob(artifacts.paid),
+        'artifact_key_id': None, 'offline_expires_at': None, 'artifact': _blob(image),
         'transport': _blob(diff), 'issued_at': str(int(time.time())), 'signer_key_id': run.patch_key[0]['key_id'],
     })
     p4.write_json(directory / 'payload.json', payload)
@@ -249,7 +250,7 @@ def _statement(run, artifacts, number, directory, diff):
     output = directory / 'statement.json'
     command = _issuer(run, 'sign-artifact', output, '--delegation', directory / 'delegation.json',
                       '--payload', directory / 'payload.json', '--package-yaml', directory / 'package.yaml',
-                      '--artifact', artifacts.paid, '--transport', diff,
+                      '--artifact', image, '--transport', diff,
                       '--signer', payload['signer_key_id'] + '=' + json.dumps(run.patch_key[1]))
     run.command('approve-native-patch', command)
     envelope = p4.json_file(output)
@@ -258,21 +259,69 @@ def _statement(run, artifacts, number, directory, diff):
     return envelope, signed
 
 
-def publish(run, artifacts):
+def _check_patches(run, expected):
+    rows = run.api.send('GET', run.release_route + '/patches')['patches']
+    require(len(rows) == len(expected), 'Unexpected number of Android patches')
+    for patch in expected.values():
+        matches = [row for row in rows if row['patch_id'] == patch['patch_id']]
+        require(len(matches) == 1, 'Missing or duplicate Android patch')
+        row = matches[0]
+        require(type(row['patch_id']) is int and type(row['patch_number']) is int and
+                row['patch_number'] == patch['patch_number'] and row['release_id'] == run.receipt['release_id'] and
+                row['is_rolled_back'] is patch['is_rolled_back'] and len(row['artifacts']) == 1,
+                'Go service recorded a different patch or eligibility')
+        artifact = row['artifacts'][0]
+        require(artifact['id'] == patch['artifact_id'] and artifact['patch_id'] == patch['patch_id'] and
+                artifact['arch'] == ARCH and artifact['platform'] == 'android' and
+                artifact['hash'] == patch['artifact_sha256'] and artifact['size'] == patch['transport_size'],
+                'Go service recorded a different native artifact')
+
+
+def eligibility(run, variant, action):
     _service(run)
+    require(variant in run.patches and action in ('rollback', 'rollforward'), 'Unexpected patch action or variant')
+    patch = run.patches[variant]
+    require(patch['is_rolled_back'] is (action == 'rollforward'), 'Unexpected initial patch eligibility')
+    patch_id = str(patch['patch_id'])
+    receipt = _mutation(run, 'patch-eligibility', run.release_route + '/patches/' + patch_id + '/' + action,
+                        action=action, expected={'patch_id': patch_id, 'action': action})
+    updated = {**patch, 'is_rolled_back': action == 'rollback'}
+    _check_patches(run, {**run.patches, variant: updated})
+    run.patches[variant] = updated
+    run.event('patch-eligibility', variant=variant, **receipt)
+    return receipt
+
+
+def publish(run, artifacts, variant=VARIANT):
+    _service(run)
+    require((variant == VARIANT and not run.patches) or (variant == SECOND and set(run.patches) == {VARIANT}),
+            'Expected paid-first followed by paid-second')
+    image, hash_key = ((artifacts.paid, 'paid_sha256') if variant == VARIANT else
+                       (artifacts.paid_second, 'paid_second_sha256'))
+    image_hash = run.payload_hashes[hash_key]
     require(run.distribution == artifacts.apk and
             _scope(run, artifacts) == {'release': run.authority.release, 'target': run.target} and
-            digest(artifacts.paid) == run.payload_hashes['paid_sha256'] != run.target['base_artifact_hash'],
+            digest(image) == image_hash != run.target['base_artifact_hash'] and
+            all(item['artifact_sha256'] != image_hash for item in run.patches.values()),
             'Built APK or native images changed, or paid image is identical')
     run.verify_android_yaml(artifacts.apk, expected=run.installed_yaml)
-    directory = run.work / ('publish-' + VARIANT)
+    directory = run.work / ('publish-' + variant)
     directory.mkdir(mode=0o700)
     diff = directory / 'native.patch'
-    run.command('rust-native-diff', [run.patch_tool, artifacts.base, artifacts.paid, diff])
+    run.command('rust-native-diff', [run.patch_tool, artifacts.base, image, diff])
     reserved = _mutation(run, 'reserve', run.release_route + '/patches')
     patch_id, number = reserved['patch_id'], reserved['patch_number']
-    envelope, signed = _statement(run, artifacts, number, directory, diff)
+    require(all(int(patch_id) > item['patch_id'] and int(number) > item['patch_number']
+                for item in run.patches.values()), 'Expected increasing patch IDs and numbers')
+    envelope, signed = _statement(run, variant, image, number, directory, diff)
     payload = signed.payload
+    publication = dict(variant=variant, patch_id=int(patch_id), patch_number=int(number),
+                       statement_sha256=signed.digest, artifact_sha256=payload['artifact']['sha256'],
+                       transport_sha256=payload['transport']['sha256'])
+    require(publication['artifact_sha256'] == image_hash and digest(artifacts.base) == run.target['base_artifact_hash']
+            and all(item['statement_sha256'] != signed.digest and
+                    item['transport_sha256'] != publication['transport_sha256'] for item in run.patches.values()),
+            'Native patch inputs changed or a previous statement or transport was reused')
     route = run.app_route + '/patches/' + patch_id + '/artifacts'
     record = _mutation(run, 'artifact-create', route, statement=envelope,
                        expected={'statement_sha256': signed.digest})
@@ -281,22 +330,17 @@ def publish(run, artifacts):
               expected={'statement_sha256': signed.digest, 'artifact_id': record['artifact_id']})
     _mutation(run, 'patch-eligibility', run.release_route + '/patches/' + patch_id + '/promote',
               action='promote', expected={'patch_id': patch_id, 'action': 'promote'})
-    _mutation(run, 'mapping', run.release_route + '/variants/' + VARIANT, method='PUT',
+    _mutation(run, 'mapping', run.release_route + '/variants/' + variant, method='PUT',
               platform='android', arch=ARCH, channel='stable', license_type='paid', expected_mapping_revision='0',
               target={'kind': 'patch', 'patch_number': number, 'artifact_hash': payload['artifact']['sha256'],
                       'encryption': payload['encryption'], 'artifact_key_id': None},
               expected={'mapping_revision': '1'})
-    patches = run.api.send('GET', run.release_route + '/patches')['patches']
-    require(len(patches) == 1 and patches[0]['patch_id'] == int(patch_id) and
-            patches[0]['patch_number'] == int(number) and len(patches[0]['artifacts']) == 1,
-            'Go service recorded a different patch')
-    artifact = patches[0]['artifacts'][0]
-    require(artifact['id'] == int(record['artifact_id']) and artifact['arch'] == ARCH and
-            artifact['platform'] == 'android' and artifact['hash'] == payload['artifact']['sha256'] and
-            artifact['size'] == int(payload['transport']['size']), 'Go service recorded a different native artifact')
-    run.patches[VARIANT] = {'patch_id': int(patch_id), 'patch_number': int(number)}
-    run.event('published-patch', variant=VARIANT, **run.patches[VARIANT], statement_sha256=signed.digest,
-              artifact_sha256=payload['artifact']['sha256'], transport_sha256=payload['transport']['sha256'])
+    patch = dict(publication, artifact_id=int(record['artifact_id']), transport_size=int(payload['transport']['size']),
+                 is_rolled_back=False)
+    _check_patches(run, {**run.patches, variant: patch})
+    run.patches[variant] = patch
+    run.event('published-patch', **publication)
+    return publication
 
 
 if __name__ == '__main__':

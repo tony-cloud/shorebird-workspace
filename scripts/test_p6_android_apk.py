@@ -122,7 +122,7 @@ class AndroidApkTest(unittest.TestCase):
             with self.assertRaisesRegex(p4.LifecycleError, 'Account configuration'):
                 builder.validate_source(run)
 
-    def test_both_variants_use_real_aot_entry_and_distinct_defines(self):
+    def test_three_images_use_real_aot_entry_and_distinct_arm64_outputs(self):
         run = SimpleNamespace(dart_sdk=self.work, payload=self.work, project=self.work, app_packages='config')
         self.file('bin/dartaotruntime')
         frontend = self.file('bin/snapshots/frontend_server_aot.dart.snapshot')
@@ -134,6 +134,8 @@ class AndroidApkTest(unittest.TestCase):
         defines = []
         header = b'\x7fELF\x02\x01' + bytes(10) + b'\x03\x00\xb7\x00'
 
+        second_override = None
+
         def command(step, *args):
             if step.startswith('compile-'):
                 self.assertEqual(args[-1], self.work / 'lib/main.dart')
@@ -144,21 +146,28 @@ class AndroidApkTest(unittest.TestCase):
             else:
                 self.assertEqual(args[0], snapshot)
                 self.assertIn('--strip', args)
-                Path(args[3].removeprefix('--elf=')).write_bytes(header + args[-1].read_bytes())
+                image = header + args[-1].read_bytes()
+                if step == 'snapshot-paid-second' and second_override is not None:
+                    image = second_override
+                Path(args[3].removeprefix('--elf=')).write_bytes(image)
 
-        base, paid = builder.compile_aot(run, self.work, command)
-        self.assertEqual(defines, ['-DP4_CONTENT=base', '-DP4_CONTENT=paid-first'])
-        self.assertNotEqual(base.read_bytes(), paid.read_bytes())
-        paid.write_bytes(header[:-2] + b'\x3e\x00')
-        with self.assertRaisesRegex(p4.LifecycleError, 'ARM64'):
-            builder.arm64(paid)
+        images = builder.compile_aot(run, self.work, command)
+        self.assertEqual(defines, ['-DP4_CONTENT=base', '-DP4_CONTENT=paid-first', '-DP4_CONTENT=paid-second'])
+        self.assertEqual([p.read_bytes() for p in images], [header + define.encode() for define in defines])
+        for name, second_override, error in (('base-copy', images[0].read_bytes(), 'distinct'),
+                                             ('first-copy', images[1].read_bytes(), 'distinct'),
+                                             ('wrong-abi', header[:-2] + b'\x3e\x00', 'ARM64')):
+            work = self.work / name
+            work.mkdir()
+            with self.subTest(name=name), self.assertRaisesRegex(p4.LifecycleError, error):
+                builder.compile_aot(run, work, command)
 
     def test_package_rejects_changed_baseline_engine_assets_and_other_abis(self):
         contents = {builder.BASE: self.file('libapp.so', b'base'),
                     builder.ENGINE: self.file('libflutter.so', b'engine'),
                     builder.ASSETS + 'shorebird.yaml': self.file('shorebird.yaml', b'signed')}
         path = self.work / 'release.apk'
-        for changed in (None, *contents, 'lib/x86_64/libapp.so'):
+        for changed in (None, *contents, 'lib/x86_64/libapp.so', 'lib/arm64-v8a/paid-second.so'):
             with self.subTest(changed=changed), zipfile.ZipFile(path, 'w') as package:
                 for name, source in contents.items():
                     if name != changed:

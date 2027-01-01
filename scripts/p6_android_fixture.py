@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Exercise paid Android repair with a disposable direct APK build and loopback Go API."""
+"""Exercise paid Android transitions and repair with a direct APK and loopback Go API."""
 
 from __future__ import annotations
 
@@ -35,6 +35,7 @@ REPAIR = 'p6-android-repair.json'
 RECEIPT = 'p6-android-fixture.json'
 REPORT = 'p6-android-gate.json'
 OPERATIONS = ('authority', 'check', 'delivery', 'challenge', 'redeem')
+ENROLL_OPERATIONS = ('authority', 'authority', 'challenge', 'redeem')
 NEXT_REASONS = ('ready', 'not_yet_valid', 'no_authorization', 'expired', 'selected_base',
                 'quarantined', 'key_unavailable', 'content_unavailable')
 
@@ -187,6 +188,7 @@ class Android(p4.Android):
         super().__init__(run)
         self.app_uid = None
         self.pids = []
+        self.nonces = set()
 
     def transport_owned(self, process):
         require(process.poll() is None, 'Owned emulator exited')
@@ -231,6 +233,9 @@ class Android(p4.Android):
                 and packages.strip() == f'package:{p4.PACKAGE} uid:{uid}'.encode(),
                 'Expected a fresh process under the same ordinary Android application UID')
         self.app_uid = uid
+        require(re.fullmatch('[0-9a-f]{32}', nonce) and nonce not in self.nonces,
+                'Expected a unique Android launch nonce')
+        self.nonces.add(nonce)
         self.pids.append(int(pid))
         return nonce, pid
 
@@ -254,6 +259,8 @@ class Fixture(p4.Lifecycle):
     def __init__(self, args, work):
         super().__init__(args, work)
         self.receipt = {'inputs': {}, 'stages': []}
+        self.transitions = []
+        self.publications = {}
         self.installed_evidence = 'direct-android-fixture'
         self.fixture_name = 'Android repair'
         for name in (*INPUTS, 'llvm_strip'):
@@ -367,8 +374,36 @@ class Fixture(p4.Lifecycle):
         self.receipt['inputs']['apk_signer_certificate_sha256'] = self.signer_cert
         self.receipt['apk'] = {'sha256': p4.digest(self.distribution)}
         self.payload_hashes = {'base_sha256': p4.digest(artifacts.base), 'paid_sha256': p4.digest(artifacts.paid),
+                               'paid_second_sha256': p4.digest(artifacts.paid_second),
                                'packaged_engine_sha256': p4.digest(artifacts.engine)}
         return artifacts
+
+    def initial_base(self):
+        # Go creates this grant during the first check. Wait for its signed start time
+        # before the recorder forwards the original response to the updater.
+        checked = None
+
+        def wait_for_grant(query, response):
+            nonlocal checked
+            traffic = self.proxy.current
+            require(checked is None and traffic.query is query and traffic.selection is response,
+                    'Unexpected initial BASE check')
+            grant, digest, request = self.check(traffic, 'base')
+            self.wait_device_time(int(grant['descriptor']['not_before']))
+            checked = grant, digest, request
+
+        require(self.proxy.authorize_delivery is None, 'Initial BASE requires an unused recorder callback')
+        self.proxy.authorize_delivery = wait_for_grant
+        try:
+            event, traffic = self.launch('update', 'base', ui=True)
+        finally:
+            self.proxy.authorize_delivery = None
+        require(checked is not None, 'Initial BASE grant was not verified and ready on the device')
+        grant, digest, query = checked
+        self.installation = query['client_id_hash']
+        self.current_grant = grant, digest
+        p4.check_clean_base(event, traffic)
+        self.record_transition('clean-base', event, traffic)
 
     def enroll(self):
         self.proxy.bind_installation = self.bind
@@ -380,14 +415,16 @@ class Fixture(p4.Lifecycle):
                 event['provider']['signing'] and not event['provider']['wrapping'] and
                 traffic.statuses('challenge') == [200] and traffic.statuses('redeem') == [200],
                 'Provider enrollment did not prove the authorized binding')
-        self.enrollment = traffic.operations
+        return event, traffic
 
     def assign(self, variant, *, until=None, denied=False):
         super().assign(variant, until=until, denied=denied)
         if denied:
             return
-        # The service and the emulator read separate clocks. Only poll the emulator before the single update.
-        not_before = int(self.current_grant[0]['descriptor']['not_before'])
+        self.wait_device_time(int(self.current_grant[0]['descriptor']['not_before']))
+
+    def wait_device_time(self, not_before):
+        # The service and emulator read separate clocks. Poll the clock without retrying a mutation or update.
         deadline = time.monotonic() + 15
         while time.monotonic() < deadline:
             self.clock_issue = 'device-time-unavailable'
@@ -408,6 +445,11 @@ class Fixture(p4.Lifecycle):
         return {'generation': grant['generation'], 'epoch': grant['descriptor']['epoch'],
                 'grant_sha256': digest, 'patch_number': grant['descriptor']['target']['patch_number']}
 
+    @staticmethod
+    def check_exchange(traffic, operations):
+        require(traffic.attempts == list(operations) and traffic.operations == [(op, 200) for op in operations],
+                'Unexpected device exchange, order or HTTP status')
+
     def failure_diagnostic(self):
         allowed = p4.ANDROID_UPDATE_FAILURES.union(p4.ANDROID_FAILURES, {
             'app-pid-unavailable', 'fixture-api-failed', 'enrollment-failed', 'update-failed'})
@@ -425,6 +467,20 @@ class Fixture(p4.Lifecycle):
             details['paid'] = self.paid_checks
         print('Android fixture diagnostic ' + json.dumps(details, sort_keys=True), file=sys.stderr, flush=True)
 
+    def check(self, traffic, expected=None):
+        grant, digest, query = super().check(traffic, expected)
+        previous = self.transitions[-1]['selection'] if self.transitions else None
+        prior = {'generation': self.authority.generation, 'delegation_sha256': self.authority.signed.digest,
+                 'epoch': previous['epoch'] if previous else '0',
+                 'grant_sha256': previous['grant_sha256'] if previous else None}
+        require(query['prior'] == prior and query['channel'] == 'stable' and
+                grant['target_id'] == self.target_id and grant['descriptor']['offline_valid_until'] is None,
+                'Device request lost the preceding grant or changed the published target')
+        if grant['descriptor']['target']['kind'] == 'patch':
+            require(grant['installation_key_id'] == self.binding['installation_key_id'],
+                    'Signed selection changed the enrolled installation key')
+        return grant, digest, query
+
     def synchronize(self, traffic, expected=None):
         assigned = self.current_grant
         grant = super().synchronize(traffic, expected)
@@ -433,10 +489,11 @@ class Fixture(p4.Lifecycle):
                 verified_check=True, assignment_matches=self.current_grant == assigned,
                 unbounded=grant['descriptor']['offline_valid_until'] is None,
                 checked_patch_matches=grant['descriptor']['target']['patch_number']
-                == str(self.patches['paid-first']['patch_number']))
+                == str(self.patches[self.paid_variant]['patch_number']))
         return grant
 
     def check_paid_update(self, variant, assigned, event, traffic, key_checks, *, activated=None):
+        self.paid_variant = variant
         provider = event.get('provider') or {}
         selection = event.get('selection') or {}
         reason = selection.get('next_reason')
@@ -451,18 +508,100 @@ class Fixture(p4.Lifecycle):
         }
         super().check_paid_update(variant, assigned, event, traffic, key_checks, activated=activated)
         statement = p4.wire.verify_statement(traffic.selection['statement'], self.authority, int(time.time()))
-        require(statement.digest == assigned[0]['statement_sha256'] and
-                statement.payload['artifact']['sha256'] == self.payload_hashes['paid_sha256'] and
+        published = self.publications[variant]
+        require(statement.digest == assigned[0]['statement_sha256'] == published['statement_sha256'] and
+                statement.payload['artifact']['sha256'] == published['artifact_sha256'] and
+                statement.payload['transport']['sha256'] == published['transport_sha256'] and
                 statement.payload['license_type'] == 'paid' and statement.payload['variant_id'] == variant and
                 statement.payload['signer_key_id'] == self.patch_key[0]['key_id'],
                 'Device check differs from the signed paid image')
-        require(all(traffic.statuses(op) == [200] and traffic.attempts.count(op) == 1
-                    for op in OPERATIONS) and
-                type(event['result']) is int and event['result'] == 1,
-                'Expected one paid delivery and a fresh key exchange')
-        self.delivery = traffic.operations
-        self.grants = {'assignment': self.grant_identity(assigned),
-                       'signed_check': self.grant_identity(self.current_grant)}
+        require(type(event['result']) is int and event['result'] == 1 and reason == 'ready',
+                'Paid update did not install the assigned image')
+        self.check_exchange(traffic, OPERATIONS)
+        return statement.payload
+
+    def record_transition(self, stage, event, traffic, *, assigned=None, statement=None, eligibility=None):
+        offline = stage.startswith('offline-')
+        if offline:
+            self.check_exchange(traffic, ())
+        elif stage == 'enroll':
+            self.check_exchange(traffic, ENROLL_OPERATIONS)
+        elif not assigned:
+            self.check_exchange(traffic, OPERATIONS[:2])
+        grant, digest = self.current_grant
+        descriptor = grant['descriptor']
+        self.check_installed_grant(event, self.current_grant)
+        number = descriptor['target']['patch_number']
+        require(event['integrity']['outcome'] == 'passed' and event['rendered_content'] == event['content']
+                and event['next'] == int(number or 0) and
+                event['selection']['next_reason'] == ('ready' if number else 'selected_base'),
+                'Android admission, UI or next selection differs from the verified grant')
+        previous = self.transitions[-1] if self.transitions else None
+        if offline or stage == 'rollforward':
+            require(event['selection'] == previous['selection'] and event['provider'] == previous['provider'],
+                    'Installed selection or provider metadata changed without an assignment')
+        if offline:
+            require(event['result'] is None and event['running'] == event['next'],
+                    'Expected an offline cold boot of the selected image')
+        if assigned or stage == 'rollback':
+            require(int(descriptor['epoch']) > int(previous['selection']['epoch']) and
+                    digest != previous['selection']['grant_sha256'], 'Expected a fresh higher-epoch grant')
+        binding = getattr(self, 'binding', None)
+        scope = {'target_id': grant['target_id'], 'generation': grant['generation'],
+                 'delegation_sha256': grant['delegation_sha256'], 'client_id_hash': self.installation,
+                 'binding_revision': binding['binding_revision'] if binding else None,
+                 'binding_sha256': p4.wire.H(p4.wire.canonical_json(binding['installation_key_id'])) if binding else None}
+        if stage not in ('clean-base', 'enroll'):
+            require(scope == previous['scope'] and event['provider']['signing'] == previous['provider']['signing'],
+                    'Authority, installation or enrolled signing metadata changed')
+        signed = prior = None
+        if 'check' in traffic.attempts:
+            prior = traffic.query['request']['prior']
+            signed = {**self.grant_identity(self.current_grant), 'variant_id': descriptor['variant_id'],
+                      'license_type': descriptor['license_type'], 'statement_sha256': grant['statement_sha256'],
+                      'artifact_sha256': descriptor['target']['artifact_hash'],
+                      'transport_sha256': statement['transport']['sha256'] if statement else None,
+                      'patch_signer_key_id': statement['signer_key_id'] if statement else None}
+        self.transitions.append({
+            'stage': stage, 'offline': offline, 'scope': scope, 'app_uid': self.android.app_uid,
+            **{name: event[name] for name in ('content', 'rendered_content', 'running', 'next', 'result',
+                                              'selection', 'provider', 'nonce', 'process_id', 'app_data_sha256')},
+            'integrity': event['integrity']['outcome'], 'service_attempts': traffic.attempts,
+            'service_operations': traffic.operations, 'prior': prior, 'signed_check': signed,
+            'assignment': self.grant_identity(assigned) if assigned else None, 'eligibility': eligibility,
+        })
+
+    def offline_boot(self, stage, content):
+        event = self.cold_offline(content)
+        self.record_transition(stage, event, self.proxy.current)
+        return event
+
+    def paid_step(self, stage, variant, from_content, offline_stage):
+        self.assign(variant)
+        assigned = self.current_grant
+        event, traffic = self.launch('update', from_content, ui=True)
+        statement = self.check_paid_update(variant, assigned, event, traffic, None)
+        self.record_transition(stage, event, traffic, assigned=assigned, statement=statement)
+        self.assert_storage_credentials()
+        return self.offline_boot(offline_stage, variant)
+
+    def change_eligibility(self, action):
+        import p6_android_publisher as publisher
+
+        previous = self.current_grant
+        receipt = publisher.eligibility(self, 'paid-first', action)
+        rollback = action == 'rollback'
+        if rollback:
+            # The server stamps its replacement BASE grant inside the rollback transaction.
+            self.wait_device_time(int(time.time()))
+        event, traffic = self.launch('update', 'paid-first' if rollback else 'base', ui=True)
+        self.synchronize(traffic, 'base')
+        require(type(event['result']) is int and event['result'] == (1 if rollback else 0) and
+                (rollback or self.current_grant == previous),
+                'Rollback must select BASE and rollforward must preserve that same BASE grant')
+        self.record_transition(action, event, traffic, eligibility=receipt)
+        if rollback:
+            self.offline_boot('offline-base', 'base')
 
     def run(self):
         import p6_android_publisher as publisher
@@ -480,34 +619,38 @@ class Fixture(p4.Lifecycle):
             self.android.open()
             self.android.reverse(self.port)
             self.host.install(self.distribution, initial=True)
-            event, traffic = self.launch('update', 'base', ui=True)
-            grant, digest, query = self.check(traffic, 'base')
-            self.installation = query['client_id_hash']
-            self.current_grant = grant, digest
-            p4.check_clean_base(event, traffic)
+            self.initial_base()
         with self.stage('paid-api-publication'):
-            publisher.publish(self, artifacts)
+            for variant in ('paid-first', 'paid-second'):
+                self.publications[variant] = publisher.publish(self, artifacts, variant)
+            require(self.patches['paid-first']['patch_number'] < self.patches['paid-second']['patch_number'],
+                    'Expected the second paid image to have a higher patch number')
         with self.stage('account-binding'):
-            self.enroll()
-        with self.stage('paid-delivery-and-offline-recovery'):
-            assigned = self.apply_paid('paid-first', 'base')
-            recovered = self.cold_offline('paid-first')
-            self.check_installed_grant(recovered, assigned)
-            self.grants['offline_recovery'] = {k: recovered['selection'][k] for k in self.grants['assignment']}
-            self.offline = {k: recovered[k] for k in ('running', 'next', 'rendered_content', 'process_id')}
-            self.assert_storage_credentials()
+            self.record_transition('enroll', *self.enroll())
+        with self.stage('assign-first'):
+            self.paid_step('assign-first', 'paid-first', 'base', 'offline-first')
+        with self.stage('assign-second'):
+            self.paid_step('assign-second', 'paid-second', 'paid-first', 'offline-second')
+        with self.stage('assign-lower'):
+            self.paid_step('assign-lower', 'paid-first', 'paid-second', 'offline-lower')
+        with self.stage('rollback'):
+            self.change_eligibility('rollback')
+        with self.stage('rollforward'):
+            self.change_eligibility('rollforward')
+        with self.stage('reassign-first'):
+            recovered = self.paid_step('reassign-first', 'paid-first', 'base', 'offline-regrant')
         with self.stage('paid-repair'):
             result = repair.exercise(self, recovered, p4.tamper_auto_update)
             require(result['engine_sha256'] == self.payload_hashes['packaged_engine_sha256'],
                     'Repair measured a different engine')
-            require(all(value == result['installed_grant'] for value in self.grants.values()),
+            require(self.grant_identity(self.current_grant) == result['installed_grant'],
                     'Repair used a different grant from the authenticated delivery')
             return result
 
     def summary(self, evidence):
         database = self.receipt['database_runtime']
         return {
-            'schema': 'open-shorebird.p6-android-fixture', 'version': 1,
+            'schema': 'open-shorebird.p6-android-fixture', 'version': 2,
             'scope': 'Direct test APK, local Go API, disposable keys and ARM64 emulator only.',
             'cleanup': evidence['cleanup'], 'database': {k: v for k, v in database.items() if k != 'path'},
             'source': self.receipt['workspace_source'], 'fixture_revision': self.manifest['workspace_revision'],
@@ -518,10 +661,10 @@ class Fixture(p4.Lifecycle):
             'app_id': self.app_id, 'patch_signer_key_id': self.patch_key[0]['key_id'],
             'root_sha256': p4.wire.H(self.release_pin()), 'patch_tool_sha256': p4.digest(self.patch_tool),
             'apk_sha256': evidence['artifact_sha256'], **self.payload_hashes,
-            'enrollment_operations': self.enrollment, 'paid_operations': self.delivery,
+            'apk_size': self.target['primary']['size'], 'manifest_sha256': self.target['manifest_sha256'],
+            'publications': list(self.publications.values()), 'transitions': self.transitions,
             'app_uid': self.android.app_uid, 'process_ids': self.android.pids,
-            'distinct_processes': len(self.android.pids), 'grant_observations': self.grants,
-            'offline_paid_launch': self.offline,
+            'distinct_processes': len(set(self.android.pids)),
             'installed_grant': evidence['installed_grant'],
             'statement_sha256': evidence['unsigned_statement_probe']['statement_sha256'],
             'repair_sha256': p4.wire.H(p4.wire.canonical_json(evidence) + b'\n'),
@@ -544,6 +687,8 @@ def isolated(env):
 
 
 def execute(args):
+    from p6_android_transition_evidence import check_transitions
+
     output = validate_paths(args)
     with tempfile.TemporaryDirectory(dir=output, prefix='r-') as scratch:
         run = Fixture(args, Path(scratch))
@@ -569,6 +714,7 @@ def execute(args):
                 and target['in_place_repair_data_preserved'] and target['tier'] == 'emulator-or-vm-dev-keys',
                 'P6 Android repair replay failed')
         p4.write_json(path / RECEIPT, summary)
+        check_transitions(p4.json_file(path / RECEIPT), p4.json_file(path / REPAIR))
         for name in (REPORT, RECEIPT, REPAIR):
             os.link(path / name, output / name)
 

@@ -1,4 +1,4 @@
-"""Build and verify the disposable P4 Android host and paid AOT image offline."""
+"""Build and verify the disposable P4 Android host and paid AOT images offline."""
 
 from __future__ import annotations
 
@@ -34,6 +34,7 @@ class Apk:
     apk: Path
     base: Path
     paid: Path
+    paid_second: Path
     engine: Path
     yaml: Path
     manifest_sha256: str
@@ -167,9 +168,9 @@ def compile_aot(run, work, command):
         dill.unlink()
         return output
 
-    base, paid = compile_content('base'), compile_content('paid-first')
-    require(digest(base) != digest(paid), 'Paid AOT image matches the baseline')
-    return base, paid
+    images = tuple(compile_content(content) for content in ('base', 'paid-first', 'paid-second'))
+    require(len({digest(path) for path in images}) == 3, 'Expected three distinct Android AOT images')
+    return images
 
 
 def compiler_classpath(cache):
@@ -376,11 +377,11 @@ def build(run):
     arm64(engine)
     raw.unlink()
     host = android_host(run, work, embedding, command)
-    base, paid = compile_aot(run, work, command)
+    base, paid, paid_second = compile_aot(run, work, command)
     keystore, password, certificate = signer(run, work, command)
     argv, verifier = offline_flutter(run, work, env)
     assets, scope, manifest = sign_policy(run, work, command, argv, source, engine_jar, base, certificate)
-    result = Apk(work / 'p4-live.apk', base, paid, engine, assets / 'shorebird.yaml',
+    result = Apk(work / 'p4-live.apk', base, paid, paid_second, engine, assets / 'shorebird.yaml',
                  manifest['manifest_sha256'], keystore, password, certificate, verifier)
     package_host(run, work, command, host, result)
     before = digest(result.apk)
