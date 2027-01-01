@@ -146,6 +146,25 @@ def required_git_repos(paths)
 end
 
 source_steps = jobs.fetch('source-checks').fetch('steps')
+android_fixtures = source_steps.find { |step| step['name'] == 'Test offline P6 Android fixtures, signed iOS installation and selection v3' }
+fixture_setup = [
+  'set -euo pipefail',
+  'python3 -m venv "$RUNNER_TEMP/selection-tests"',
+  'source "$RUNNER_TEMP/selection-tests/bin/activate"',
+  %q{python3 -c 'import sys; sys.version_info >= (3, 11) or sys.exit("P6 Android tests require Python 3.11 or later")'},
+  %q{python3 -m pip install 'cryptography>=43' PyYAML 'jsonschema>=4.18'},
+]
+assert!(
+  android_fixtures && android_fixtures['if'].nil? && !android_fixtures['continue-on-error'] &&
+    android_fixtures['run'].to_s.lines.map(&:strip).first(fixture_setup.length) == fixture_setup,
+  'source-checks must require offline P6 Android tests with Python 3.11 or later, cryptography and PyYAML'
+)
+fixture_lines = android_fixtures.fetch('run').lines.map(&:strip).drop(fixture_setup.length)
+%w[test_p6_android_apk test_p6_android_fixture test_p6_android_publisher test_verify_p6_android_pair].each_with_index do |test, index|
+  assert!(File.file?(repo_path(repo_root, "scripts/#{test}.py")) && fixture_lines[index] == "python3 scripts/#{test}.py -v",
+          "source-checks must run scripts/#{test}.py")
+end
+
 transport_setup, transport_check, transport_upload = [
   'Set up Dart for P5 transport', 'Verify P5 transport and replay through P6', 'Upload P5 transport receipts',
 ].map { |name| source_steps.find { |step| step['name'] == name } }

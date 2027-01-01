@@ -53,7 +53,7 @@ def _benchmark(*, load=1.0, candidate_cpu=5):
                                  load_avg_1m_after=load, host='linux-x86_64')
 
 
-def _repair():
+def _repair(*, generation=3, epoch=4, patch_number=5):
     old = _read(HISTORY)
     release = dict(old['release'], manifest_sha256='1' * 64)
     inventory = old['surface']
@@ -75,7 +75,7 @@ def _repair():
         launch = evidence.add(variant, 1, log, data_sentinel_sha256='b' * 64)
         launch.app_outcome = 'base' if code else 'paid-first'
     receipt = evidence.to_json()
-    grant = dict(generation='3', epoch='4', patch_number='5', grant_sha256='d' * 64)
+    grant = dict(generation=str(generation), epoch=str(epoch), patch_number=str(patch_number), grant_sha256='d' * 64)
     receipt.update(
         installed_grant=grant, signer_certificate_sha256='e' * 64, cleanup='complete', api_level=34,
         source=dict(head='c' * 40, dirty=True),
@@ -91,7 +91,7 @@ def _repair():
         paid = launch['outcome'] == 'passed'
         launch.update(
             content=launch['app_outcome'], rendered_content=launch['app_outcome'],
-            running=5 if paid else 0, next=5 if paid else 0, result=None if paid else -1,
+            running=patch_number if paid else 0, next=patch_number if paid else 0, result=None if paid else -1,
             selection=dict(grant, version=3, next_reason='ready') if paid else None,
             provider=dict(store='AndroidKeyStore', signing=['software'], wrapping=['software'],
                           wrapped_entries=9) if paid else None,
@@ -392,6 +392,39 @@ class AcceptanceGateTest(unittest.TestCase):
             self.assertFalse(bad['valid'])
             self.assertEqual(bad['production_ready_targets'], [])
             self.assertIn(ANDROID, bad['unadvertised_targets'])
+
+    def test_android_consistent_selections_must_fit_v3_wire_limits(self):
+        for field, maximum in (('patch_number', MAX_PATCH_NUMBER), ('generation', MAX_INT), ('epoch', MAX_INT)):
+            for value, valid in ((1, True), (maximum, True), (maximum + 1, False), (0, False)):
+                with self.subTest(field=field, value=value):
+                    receipt = _repair(**{field: value})
+                    report = gate.evaluate_acceptance(lifecycles=[(ANDROID, receipt, False, False)])
+                    self.assertEqual(report['valid'], valid, report['errors'])
+                    self.assertEqual(report['targets'][ANDROID]['lifecycle_passed'], valid)
+                    self.assertEqual(report['production_ready_targets'], [])
+
+    def test_android_grant_requires_typed_launch_and_probe_fields(self):
+        for key, value in (
+            ('launches.0.selection.version', 3.0), ('launches.3.selection.version', True),
+            ('launches.0.running', True), ('launches.3.next', True),
+            ('launches.1.running', False), ('launches.2.next', False),
+            ('launches.0.result', False), ('launches.1.result', -1.0), ('launches.2.result', True),
+            ('launches.0.offline', 1), ('launches.2.offline', 0), ('source.dirty', 1),
+            ('launches.3.provider.wrapped_entries', True), ('launches.0.process_id', True),
+            ('unsigned_statement_probe.statement_signatures_sent', False),
+            ('unsigned_statement_probe.result', -1.0), ('unsigned_statement_probe.provider_metadata_unchanged', 1),
+            ('unsigned_statement_probe.original_selection_verified', 1),
+            ('unsigned_statement_probe.service_operations', [['authority', 200.0], ['check', 200]]),
+        ):
+            with self.subTest(field=key, value=value):
+                receipt = _repair(patch_number=1)
+                receipt['launches'][0]['provider']['wrapped_entries'] = 1
+                receipt['launches'][3]['provider']['wrapped_entries'] = 1
+                _change(receipt, key, value)
+                report = gate.evaluate_acceptance(lifecycles=[(ANDROID, receipt, False, False)])
+                self.assertFalse(report['valid'])
+                self.assertFalse(report['targets'][ANDROID]['lifecycle_passed'])
+                self.assertEqual(report['production_ready_targets'], [])
 
     def test_repair_cannot_omit_the_grant_or_zero_the_gate_time(self):
         stripped = _repair()

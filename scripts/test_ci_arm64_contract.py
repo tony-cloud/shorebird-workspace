@@ -21,6 +21,25 @@ def edit_job(source, name, before, after):
 
 
 class Arm64WorkflowContractTest(unittest.TestCase):
+    def test_offline_android_fixtures(self):
+        source = WORKFLOW.read_text()
+        required = 'source-checks must require offline P6 Android tests'
+        step = 'Test offline P6 Android fixtures, signed iOS installation and selection v3\n'
+        mutations = [
+            ('optional', step, step + '        continue-on-error: true\n', required),
+            ('conditional', step, step + '        if: false\n', required),
+            ('venv', 'source "$RUNNER_TEMP/selection-tests/bin/activate"', 'echo skipped', required),
+            ('python', 'sys.version_info >= (3, 11)', 'sys.version_info >= (3, 10)', required),
+            ('cryptography', "'cryptography>=43' PyYAML", 'PyYAML', required),
+            ('yaml', "'cryptography>=43' PyYAML", "'cryptography>=43'", required),
+        ]
+        for suite in ('test_p6_android_apk', 'test_p6_android_fixture',
+                      'test_p6_android_publisher', 'test_verify_p6_android_pair'):
+            command = f'python3 scripts/{suite}.py -v'
+            mutations.append((suite, command, command + ' || true', f'source-checks must run scripts/{suite}.py'))
+        self.check_controls((label, edit_job(source, 'source-checks', before, after), error)
+                            for label, before, after, error in mutations)
+
     def test_transport_contract(self):
         source = WORKFLOW.read_text()
         dispatch = 'P5 transport must follow source tests'

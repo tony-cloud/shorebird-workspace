@@ -237,12 +237,17 @@ jobs:
           python3 scripts/verify_aot_tools.py
           python3 scripts/test_verify_aot_tools.py
 
-      - name: Test signed iOS installation fixtures and selection v3
+      - name: Test offline P6 Android fixtures, signed iOS installation and selection v3
         run: |
           set -euo pipefail
           python3 -m venv "$RUNNER_TEMP/selection-tests"
           source "$RUNNER_TEMP/selection-tests/bin/activate"
+          python3 -c 'import sys; sys.version_info >= (3, 11) or sys.exit("P6 Android tests require Python 3.11 or later")'
           python3 -m pip install 'cryptography>=43' PyYAML 'jsonschema>=4.18'
+          python3 scripts/test_p6_android_apk.py -v
+          python3 scripts/test_p6_android_fixture.py -v
+          python3 scripts/test_p6_android_publisher.py -v
+          python3 scripts/test_verify_p6_android_pair.py -v
           PYTHONPATH=scripts python3 -m unittest -v \
             test_signed_ios_bootstrap test_signed_ios_installer test_signed_ios_launcher \
             test_signed_ios_overlay test_verify_signed_ios_install test_selection_v3

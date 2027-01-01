@@ -478,8 +478,9 @@ def _android_grant(receipt):
             and receipt['release']['security_development_exceptions'] == 'false'
             and len(receipt['launches']) == 4
             and set(grant) == {'generation', 'epoch', 'grant_sha256', 'patch_number'}
-            and digest(grant['grant_sha256']) and re.fullmatch('[1-9][0-9]{0,9}', grant['patch_number'])
-            and all(re.fullmatch('[1-9][0-9]{0,18}', grant[k]) for k in ('generation', 'epoch')),
+            and digest(grant['grant_sha256'])
+            and re.fullmatch(selection_schema.PATCH_NUM['pattern'], grant['patch_number'])
+            and all(re.fullmatch(selection_schema.COUNTER['pattern'], grant[k]) for k in ('generation', 'epoch')),
             'invalid Android repair identity or installed grant')
     provider = receipt['launches'][0]['provider']
     storage_classes = {'software', 'secure_hardware_reported', 'trusted_environment_reported',
@@ -494,7 +495,8 @@ def _android_grant(receipt):
             and _integer(probe['result'], -1) and probe['provider_callbacks'] == 'unobserved'
             and probe['provider_metadata_unchanged'] is True and probe['original_selection_verified'] is True
             and probe['service_attempts'] == ['authority', 'check']
-            and probe['service_operations'] == [[name, 200] for name in probe['service_attempts']],
+            and probe['service_operations'] == [[name, 200] for name in probe['service_attempts']]
+            and all(_integer(status, 200) for _, status in probe['service_operations']),
             'unexpected unsigned-statement result or service traffic')
     observed_nonces, pids, apks = set(), set(), set()
     for event in [probe, *receipt['launches']]:
@@ -511,7 +513,10 @@ def _android_grant(receipt):
         require(launch['content'] == launch['rendered_content'] == launch['app_outcome'] == content
                 and _integer(launch['running'], patch) and _integer(launch['next'], patch)
                 and launch['provider'] == (provider if clean else None) and launch['selection'] == selection
-                and launch['result'] == (None if clean else -1) and launch['offline'] is clean
+                and (not clean or (_integer(launch['selection']['version'], 3)
+                                   and positive(launch['provider']['wrapped_entries'])))
+                and (launch['result'] is None if clean else _integer(launch['result'], -1))
+                and launch['offline'] is clean
                 and launch['service_attempts'] == launch['service_operations'] == [],
                 'Android app state disagrees with the grant or refusal')
         require(launch['signer_certificate_sha256'] == receipt['signer_certificate_sha256']
