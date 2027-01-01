@@ -23,7 +23,7 @@ hardened Protocol 3 proof using Python stdlib + repository P4 scripts only:
     offline cold boots, rollback/rollforward, lease expiry, signer revocation,
     and tamper refusal/repair with persisted app data.
 
-`plan` is read-only on any host. The optional Windows repair adds a sanitized
+`plan` is read-only on any host. The optional desktop repair adds a sanitized
 p6-lifecycle.json receipt after cleanup.
 """
 
@@ -77,6 +77,7 @@ from artifact_routes import (  # noqa: E402
     toolchain_base,
 )
 from hardened_lifecycle import MOBILE_GATE_SIGNAL, parse_integrity, tamper_config  # noqa: E402
+import p6_linux_repair  # noqa: E402
 import p6_windows_repair  # noqa: E402
 from prepare_flutter_version_tag import TAG as FLUTTER_VERSION  # noqa: E402
 import provision_release_keys as provision  # noqa: E402
@@ -516,13 +517,13 @@ def extract_manifest_sha256(compiled_yaml: bytes) -> str:
 
 
 def desktop_p4_main_dart(account_ca_pem: bytes, bind_url: str, account_session: str, *,
-                         windows_p6_repair: bool = False) -> str:
+                         windows_p6_repair: bool = False, linux_p6_repair: bool = False) -> str:
     """Stock Dart desktop app exercising real Protocol 3 FFI + persistent data marker."""
     entry_marker = '''  final entry = Platform.environment['SHOREBIRD_P4_DART_ENTRY'];
   if (entry != null) {
     File(entry).writeAsStringSync(Platform.environment['SHOREBIRD_P4_NONCE']!, flush: true);
   }
-''' if windows_p6_repair else ''
+''' if windows_p6_repair or linux_p6_repair else ''
     return f'''import 'dart:async';
 import 'dart:convert';
 import 'dart:ffi' hide Size;
@@ -1152,6 +1153,7 @@ class DesktopP4Lifecycle:
         self.keyring_proc: subprocess.Popen | None = None
         self.linux_xdg_root: Path | None = None
         self.linux_install_root: Path | None = None
+        self.linux_deployment: p6_linux_repair.ProtectedInstall | None = None
         self.linux_receipts: list[Path] = []
         self.last_bind_error: str | None = None
         self.last_app_tail: list[str] = []
@@ -1174,6 +1176,10 @@ class DesktopP4Lifecycle:
         self.admin_password = secrets.token_urlsafe(24) + '!9Aa'
         self.jwt_secret = secrets.token_urlsafe(48)
         self.native_master = b64(secrets.token_bytes(32))
+
+    @property
+    def _repair(self) -> bool:
+        return self.args.windows_p6_repair or self.args.linux_p6_repair
 
     def stage(self, name: str, evidence: object = True) -> None:
         self.manifest['stages'].append({'name': name, 'evidence': evidence})
@@ -1328,6 +1334,10 @@ class DesktopP4Lifecycle:
             'XDG_RUNTIME_DIR': str(xdg_run),
         }
         env = {**os.environ, **self.xdg_env}
+        if self.args.linux_p6_repair:
+            home = xdg_root / 'home'
+            home.mkdir(mode=0o700)
+            env['HOME'] = str(home)
         # Start gnome-keyring-daemon in foreground unlocked mode with ephemeral passphrase.
         proc = subprocess.Popen(
             ['gnome-keyring-daemon', '--foreground', '--replace', '--unlock', '--components=secrets'],
@@ -1337,11 +1347,11 @@ class DesktopP4Lifecycle:
             stderr=subprocess.STDOUT,
         )
         assert proc.stdin is not None
+        self.keyring_proc = proc
+        self.processes.append(proc)
         proc.stdin.write(b'ephemeral-ci-keyring-pass\n')
         proc.stdin.flush()
         proc.stdin.close()
-        self.keyring_proc = proc
-        self.processes.append(proc)
 
         # Poll GetNameOwner on org.freedesktop.DBus (NEVER calls org.freedesktop.secrets
         # directly during wait, avoiding D-Bus service auto-activation of a separate
@@ -1543,10 +1553,20 @@ try {
         raise FixtureError('No root-owned 0755 Linux protected parent directory found (/opt, /usr/local/share, /usr/local/lib)')
 
     def _install_linux_protected_bundle(self, built_bundle: Path) -> Path:
+        if self.args.linux_p6_repair:
+            require(built_bundle == bundle_dir(self.work, 'linux', self.arch) and self.linux_deployment is None,
+                    'Unexpected source for protected Linux installation')
+            p6_linux_repair.tree(built_bundle)
         manifest_sha = extract_manifest_sha256((built_bundle / 'data/flutter_assets/shorebird.yaml').read_bytes())
         parent = self._pick_linux_protected_parent()
         install_root = parent / f'shorebird-p4-e2e-{uuid.uuid4().hex}'
         receipt_path = Path(f'/etc/shorebird/deployments.d/{manifest_sha}.json')
+        if self.args.linux_p6_repair:
+            self.linux_deployment = p6_linux_repair.ProtectedInstall(self, install_root, manifest_sha)
+            self.linux_deployment.install(built_bundle)
+            self.linux_install_root = install_root
+            self.linux_receipts.append(self.linux_deployment.receipt)
+            return install_root
         receipt_tmp = self.work / f'receipt-{manifest_sha}.json'
         write_json(receipt_tmp, {'install_root': str(install_root), 'manifest_sha256': manifest_sha})
         # Copy bundle into root-owned protected tree and write root-owned 0755
@@ -1574,6 +1594,13 @@ try {
         return install_root
 
     def _cleanup_linux_protected(self) -> None:
+        if self.args.linux_p6_repair:
+            if self.linux_deployment is not None:
+                self.linux_deployment.cleanup()
+                self.linux_deployment = None
+            self.linux_receipts.clear()
+            self.linux_install_root = None
+            return
         targets = [str(p) for p in self.linux_receipts if p.exists()]
         if self.linux_install_root is not None:
             targets.append(str(self.linux_install_root))
@@ -1604,7 +1631,7 @@ try {
         dst.write_text(json.dumps(cfg), encoding='utf-8')
 
     def prepare(self) -> None:
-        self.work.mkdir(mode=0o700, parents=True, exist_ok=not self.args.windows_p6_repair)
+        self.work.mkdir(mode=0o700, parents=True, exist_ok=not self._repair)
         self.work_owned = True
         self.tls = load_verified_tls_corpus(self.work / 'tls')
         self.client_tls = tls_client_context(self.tls['update-ca.pem'])
@@ -1945,7 +1972,7 @@ try {
             self.proxy = None
         if self.proxy_thread is not None:
             self.proxy_thread.join(timeout=10)
-            if self.args.windows_p6_repair:
+            if self._repair:
                 require(not self.proxy_thread.is_alive(), 'Desktop fixture proxy did not stop')
             self.proxy_thread = None
 
@@ -2186,7 +2213,8 @@ if ([Security.Cryptography.CngKey]::Exists($alias, $provider)) { exit 1 }
         pubspec.write_text(text + f'\nversion: {VERSION}\n', encoding='utf-8', newline='\n')
         (self.project / 'lib/main.dart').write_text(
             desktop_p4_main_dart(self.tls['update-ca.pem'].read_bytes(), self.origin + BIND, self.account_session,
-                                 windows_p6_repair=self.args.windows_p6_repair),
+                                 windows_p6_repair=self.args.windows_p6_repair,
+                                 linux_p6_repair=self.args.linux_p6_repair),
             encoding='utf-8', newline='\n',
         )
         flutter_bin = self.flutter_root / ('bin/flutter.bat' if self.platform == 'windows' else 'bin/flutter')
@@ -2408,6 +2436,30 @@ if ([Security.Cryptography.CngKey]::Exists($alias, $provider)) { exit 1 }
             wire.validate('assignment-response', receipt)
             self.current_grant = (receipt['grant'], receipt['grant_sha256'])
 
+    def _run_linux_app(self, exe: Path, env: dict, timeout: int, copy_refusal: bool) -> tuple[bytes, dict]:
+        from p6_linux_launcher import linux_runner_env, start_linux_runner, verify_linux_proof
+
+        expected = self.work / 'tampered-copy' / PROJECT_NAME if copy_refusal else self.runner
+        require(exe == expected and exe.resolve(strict=True) == exe and exe.is_file(),
+                'Unexpected Linux fixture executable')
+        proc, nonce = start_linux_runner([str(exe)], cwd=str(exe.parent), env=linux_runner_env(env))
+        try:
+            stdout, stderr = proc.communicate(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            stdout, stderr = proc.communicate(timeout=10)
+            if not copy_refusal:
+                raise
+        except BaseException:
+            self.stop_proc(proc)
+            raise
+        combined = stdout + b'\n' + stderr
+        require(nonce == env['SHOREBIRD_P4_NONCE'] and proc.returncode != 125 and
+                (copy_refusal or proc.returncode == 0), 'Linux launcher or app failed')
+        proof = verify_linux_proof(combined, nonce)
+        require(proof['uids'] == [os.geteuid()] * 4, 'Linux app user differs from the fixture user')
+        return combined, proof
+
     def _launch_app(self, label: str, action: str, *, expected_content: str | None = None,
                     expected_running: int | None = None, mutation: str | None = None,
                     offline: bool = False, app_exe: Path | None = None,
@@ -2449,26 +2501,33 @@ if ([Security.Cryptography.CngKey]::Exists($alias, $provider)) { exit 1 }
         timeout = min(15, self.args.runtime_timeout) if expect_tampered else self.args.runtime_timeout
         command = [str(exe)]
         if self.args.windows_p6_repair:
-            self.last_app_tail = []
             self._check_windows_cache()
             if not self.launch_nonces:
                 self._require_unused_installation(self.installation_dir)
+        if self._repair:
+            self.last_app_tail = []
             require(nonce not in self.launch_nonces, 'Desktop fixture reused a launch nonce')
             self.launch_nonces.add(nonce)
             # A synchronous marker survives a crash between entering main and P4_LIVE.
             entry = self.data_dir / f'dart-entry-{nonce}'
             require(not _dart_started(entry, nonce), 'Existing Dart entry marker')
             env['SHOREBIRD_P4_DART_ENTRY'] = str(entry)
+        if self.args.windows_p6_repair:
             command = [str(self.args.standard_user_launcher), '--timeout-ms', str(timeout * 1000),
                        '--', str(exe.absolute())]
             timeout += 15  # The launcher bounds the child and tears down its job first.
         try:
-            proc = subprocess.run(
-                command, cwd=str(exe.parent), env=env,
-                stdin=subprocess.DEVNULL, capture_output=True, timeout=timeout,
-            )
-            raw_combined = (proc.stdout or b'') + b'\n' + (proc.stderr or b'')
+            if self.args.linux_p6_repair:
+                raw_combined, proof = self._run_linux_app(exe, env, timeout, expect_tampered)
+            else:
+                proc = subprocess.run(
+                    command, cwd=str(exe.parent), env=env,
+                    stdin=subprocess.DEVNULL, capture_output=True, timeout=timeout,
+                )
+                raw_combined = (proc.stdout or b'') + b'\n' + (proc.stderr or b'')
         except subprocess.TimeoutExpired as exc:
+            if self.args.linux_p6_repair:
+                raise
             if self.args.windows_p6_repair:
                 self.last_app_tail = ['STANDARD_USER_TIMEOUT']
                 raise
@@ -2483,16 +2542,28 @@ if ([Security.Cryptography.CngKey]::Exists($alias, $provider)) { exit 1 }
                 self.last_app_tail = [STANDARD_USER_PROOF.decode('ascii')]
             if proc.returncode in (124, 125):
                 raise WindowsLauncherError(proc.returncode, proc.stderr)
-        else:
+        elif not self.args.linux_p6_repair:
             self.last_app_tail = sanitized_tail_bytes(raw_combined)
         combined = raw_combined.decode('utf-8', 'replace')
-        if self.args.windows_p6_repair:
+        if self._repair:
             # The shared parser extracts lowercase prefixes. Reject malformed
             # status tokens before retaining only the gate signals.
             require(not re.search(r'integrity check failed: (?![a-z_]+(?:\s|$))|'
                                   r'Shorebird (?:integrity check failed|installed policy refused) \((?![a-z_]+\))',
-                                  combined), f'{label}: invalid Windows refusal code')
+                                  combined), f'{label}: invalid desktop refusal code')
         integrity = parse_integrity(combined)
+        if self.args.linux_p6_repair:
+            integrity['linux_process_proof'] = proof
+            if expect_tampered:
+                # A writable copy lacks the protected base available during in-place repair.
+                require('P4_LIVE' not in combined and not _dart_started(entry, nonce),
+                        f'{label}: unprotected Linux copy unexpectedly entered Dart')
+            else:
+                require(combined.count('P4_LIVE') == 1 and _dart_started(entry, nonce),
+                        f'{label}: expected a Linux Dart entry and one app observation')
+                integrity['dart_started'] = True
+                integrity['nonce'] = nonce
+                integrity['lines'] = [match.group(0) for match in MOBILE_GATE_SIGNAL.finditer(combined)]
         if self.args.windows_p6_repair:
             require(verified and proc.returncode == (1 if expect_tampered else 0),
                     f'{label}: unverified Windows launch or unexpected exit ({proc.returncode})')
@@ -2678,14 +2749,16 @@ if ([Security.Cryptography.CngKey]::Exists($alias, $provider)) { exit 1 }
             # 10. Online signer revocation & recovery (generation + 1)
             old_gen = self.authority.generation
             self._rotate_online_signer()
-            obs_rot, _, tr_rot = self._launch_app('post-rotation-update', 'update', expected_content='pro', expected_running=pro_num)
+            obs_rot, rotation_gate, tr_rot = self._launch_app(
+                'post-rotation-update', 'update', expected_content='pro', expected_running=pro_num)
             require(obs_rot['selection']['generation'] == self.authority.generation,
                     'App did not adopt rotated authority generation')
-            if self.args.windows_p6_repair:
+            if self._repair:
                 self._sync_grant_from_traffic(tr_rot)
                 require(tr_rot.query['request']['client_id_hash'] == self.installation,
                         'Post-rotation check belongs to another installation')
-                p6_windows_repair.check_paid(self, obs_rot)
+                repair = p6_linux_repair if self.args.linux_p6_repair else p6_windows_repair
+                repair.check_paid(self, obs_rot)
             self.stage('online-signer-revocation-and-recovery', {
                 'prior_generation': old_gen, 'new_generation': self.authority.generation,
             })
@@ -2705,11 +2778,14 @@ if ([Security.Cryptography.CngKey]::Exists($alias, $provider)) { exit 1 }
             # 12. Released bundle unchanged
             require(tree_hashes(self.distribution) == self.bundle_hashes, 'Released desktop bundle was mutated')
             self.stage('released-bundle-unchanged', True)
-        if self.args.windows_p6_repair:
+        if self._repair:
             require(tuple(row['name'] for row in self.manifest['stages']) == REQUIRED_STAGES,
                     'Incomplete desktop P4 stages before repair')
             self._stop_online_services()
-            self.p6_receipt = p6_windows_repair.exercise(self, obs_rot, old_gen, tree_hashes)
+            if self.args.linux_p6_repair:
+                self.p6_receipt = p6_linux_repair.exercise(self, obs_rot, rotation_gate, old_gen)
+            else:
+                self.p6_receipt = p6_windows_repair.exercise(self, obs_rot, old_gen, tree_hashes)
         self.manifest['runtime_acceptance'] = True
         self.manifest['result'] = 'passed'
 
@@ -2736,6 +2812,26 @@ if ([Security.Cryptography.CngKey]::Exists($alias, $provider)) { exit 1 }
     def cleanup(self) -> None:
         if self.args.windows_p6_repair:
             self._cleanup_windows_repair()
+            return
+        if self.args.linux_p6_repair:
+            def remove(path):
+                require(path.resolve(strict=True) == path and path.is_dir(), 'Unexpected Linux cleanup path')
+                shutil.rmtree(path)
+                require(not os.path.lexists(path), 'Linux fixture directory still exists after cleanup')
+
+            with ExitStack() as cleanup:
+                if self.work_owned:
+                    cleanup.callback(remove, self.work)
+                if self.linux_xdg_root is not None:
+                    cleanup.callback(remove, self.linux_xdg_root)
+                cleanup.callback(self._cleanup_linux_protected)
+                for handle in self.logs:
+                    cleanup.callback(handle.close)
+                for proc in self.processes:
+                    cleanup.callback(self.stop_proc, proc)
+                cleanup.callback(self._stop_online_services)
+            require(not self.processes and self.proxy is None and self.server is None and self.proxy_thread is None,
+                    'Owned Linux fixture processes still running')
             return
         self._stop_online_services()
         for proc in list(self.processes):
@@ -2783,12 +2879,16 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument('--build-timeout', type=int, default=1800)
     p.add_argument('--windows-p6-repair', action='store_true',
                    help='Run offline in-place repair on the signed Windows P4 installation')
+    p.add_argument('--linux-p6-repair', action='store_true',
+                   help='Run offline repair of the protected P4 installation on a GitHub-hosted Linux VM')
     p.add_argument('--standard-user-launcher', type=Path, help='Native Windows launcher for all P4 and P6 app starts')
     return p
 
 
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
+    if args.linux_p6_repair and (args.platform != 'linux' or args.windows_p6_repair or args.standard_user_launcher):
+        raise SystemExit('--linux-p6-repair requires Linux and cannot be combined with Windows launcher options')
     if args.windows_p6_repair != (args.standard_user_launcher is not None) or (
             args.windows_p6_repair and args.platform != 'windows'):
         raise SystemExit('--windows-p6-repair and --standard-user-launcher must be used together on Windows')
@@ -2806,6 +2906,7 @@ def main(argv: list[str] | None = None) -> int:
             'deployment_trust': 'linux-protected-deployment' if args.platform == 'linux' else 'windows-authenticode-engine',
             'required_stages': list(REQUIRED_STAGES),
             **({'windows_p6_repair': True} if args.windows_p6_repair else {}),
+            **({'linux_p6_repair': True} if args.linux_p6_repair else {}),
         }, indent=2))
         return 0
     if not args.execute:
@@ -2813,6 +2914,15 @@ def main(argv: list[str] | None = None) -> int:
     for req in ('work', 'results', 'host_engine', 'tooling_dart', 'patch_tool', 'pub_cache', 'trust_dir', 'toolchain_security'):
         if getattr(args, req) is None:
             raise SystemExit(f'run requires --{req.replace("_", "-")}')
+    if args.linux_p6_repair:
+        try:
+            p6_linux_repair.require_hosted(args.arch)
+        except (ValueError, p6_linux_repair.RepairError) as error:
+            raise SystemExit(str(error)) from None
+        if (any(path.absolute() != path.resolve() for path in (args.work, args.results)) or
+                args.work.resolve().is_relative_to(args.results.resolve()) or
+                args.results.resolve().is_relative_to(args.work.resolve())):
+            raise SystemExit('Linux repair requires distinct, non-overlapping work and results paths without links')
     for attr in ('work', 'results', 'engine_src', 'tooling_dart', 'patch_tool', 'pub_cache', 'trust_dir', 'toolchain_security'):
         setattr(args, attr, getattr(args, attr).resolve())
     if args.work.exists() or args.results.exists():
@@ -2826,8 +2936,9 @@ def main(argv: list[str] | None = None) -> int:
     except Exception as error:
         tb = traceback.extract_tb(error.__traceback__)
         loc = f' at {Path(tb[-1].filename).name}:{tb[-1].lineno}' if tb else ''
-        reason = str(error) if isinstance(error, (FixtureError, p6_windows_repair.RepairError)) else f'{type(error).__name__}{loc}'
-        if args.windows_p6_repair and not isinstance(error, WindowsLauncherError):
+        known = (FixtureError, p6_windows_repair.RepairError, p6_linux_repair.RepairError)
+        reason = str(error) if isinstance(error, known) else f'{type(error).__name__}{loc}'
+        if driver._repair and not isinstance(error, WindowsLauncherError):
             reason = ' '.join(sanitized_tail_bytes(reason.encode()))
         driver.manifest['failure'] = {
             'type': type(error).__name__,
@@ -2849,10 +2960,12 @@ def main(argv: list[str] | None = None) -> int:
         except Exception as cleanup_err:
             driver.manifest['cleanup'] = f'failed: {type(cleanup_err).__name__}'
             driver.manifest['result'] = 'failed'
+            if args.linux_p6_repair:
+                driver.manifest['runtime_acceptance'] = False
         write_private(args.results / 'results.json', (json.dumps(driver.manifest, indent=2) + '\n').encode('utf-8'))
-    if driver.manifest['result'] == 'passed' and args.windows_p6_repair:
+    if driver.manifest['result'] == 'passed' and driver._repair:
         require(driver.p6_receipt is not None and driver.p6_receipt.get('accepted') is True,
-                'No accepted Windows repair receipt')
+                'No accepted desktop repair receipt')
         write_json(args.results / 'p6-lifecycle.json', {**driver.p6_receipt, 'cleanup': 'complete'})
     return 0 if driver.manifest['result'] == 'passed' else 1
 

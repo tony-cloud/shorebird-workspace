@@ -568,6 +568,12 @@ required_files += %w[
   scripts/test_verify_p5_transport_security.py
   scripts/verify_p6_acceptance_gate.py
   scripts/test_verify_p6_acceptance_gate.py
+  scripts/p6_linux_launcher.py
+  scripts/test_p6_linux_launcher.py
+  scripts/p6_linux_repair.py
+  scripts/test_p6_linux_repair.py
+  scripts/p6_linux_acceptance.py
+  scripts/test_p6_linux_acceptance.py
 ]
 missing_files = required_files.reject { |path| File.file?(repo_path(repo_root, path)) }
 assert!(missing_files.empty?, "missing CI support files: #{missing_files.join(', ')}")
@@ -3469,13 +3475,12 @@ assert!(linux_probe.include?('clang++ -std=c++17 -Wall -Wextra -Werror') && linu
 linux_lifecycle = linux_steps.find { |step| step['name'] == 'Run Linux P4 Protocol 3 desktop lifecycle' }
 linux_lifecycle_run = linux_lifecycle.fetch('run')
 assert!(linux_lifecycle['timeout-minutes'] == 90 && linux_lifecycle_run.include?('set -euo pipefail') && linux_lifecycle_run.include?('dbus-run-session -- xvfb-run -a python3') && linux_lifecycle_run.include?('desktop_p4_e2e.py run --execute --platform linux --arch x64') && linux_lifecycle_run.include?('--host-engine linux_release_x64 --target-engine linux_release_x64') && linux_lifecycle_run.include?('--trust-dir "$P4_TRUST_DIR" --toolchain-security "$P4_TOOLCHAIN_SECURITY"') && linux_lifecycle_run.include?('--lifecycle-report "$results/results.json"'), 'Linux P4 lifecycle must use the real hardened built engine, disposable trust and strict receipt validation')
-{
-  'Upload Linux native provider test evidence' => ['linux-native-provider-tests', 'artifacts/linux-native-provider-tests/build.log'],
-  'Upload Linux P4 desktop lifecycle evidence' => ['linux-p4-desktop-e2e', "artifacts/linux-p4-desktop-e2e/results.json\nartifacts/linux-p4-desktop-e2e.log"],
-}.each do |name, (artifact, path)|
-  step = linux_steps.find { |item| item['name'] == name }
-  assert!(step['if'].to_s.include?('always()') && step['uses'] == 'actions/upload-artifact@v4' && step.dig('with', 'name') == artifact && step.dig('with', 'path').to_s.strip == path && step.dig('with', 'if-no-files-found') == 'error', "#{name} must retain only its designated sanitized evidence")
-end
+linux_provider = linux_steps.find { |step| step['name'] == 'Upload Linux native provider test evidence' }
+assert!(linux_provider['if'].to_s.include?('always()') && linux_provider['uses'] == 'actions/upload-artifact@v4' &&
+        linux_provider.dig('with', 'name') == 'linux-native-provider-tests' &&
+        linux_provider.dig('with', 'path').to_s.strip == 'artifacts/linux-native-provider-tests/build.log' &&
+        linux_provider.dig('with', 'if-no-files-found') == 'error',
+        'Upload Linux native provider test evidence must retain only its designated sanitized evidence')
 assert!(run_text_by_job.fetch('source-checks').include?('python3 -m py_compile testapps/license_flavor_patch_test/tool/linux_native_cache_e2e.py') && run_text_by_job.fetch('source-checks').include?('-p test_linux_native_cache_e2e.py -v'), 'Source checks must exercise Linux lifecycle protocol and process ownership controls')
 
 # Windows preflight and lifecycle use native commands in PowerShell. Each one
@@ -3488,6 +3493,7 @@ end
 
 source_tests = jobs.fetch('source-checks').fetch('steps').find { |step| step['name'] == 'Verify CI scripts' }
 %w[
+  test_p6_linux_launcher test_p6_linux_repair test_p6_linux_acceptance
   test_p6_windows_repair test_windows_arm64_runtime test_windows_fixture_dirs test_windows_fixture_access_probe
   test_verify_p6_android_observations test_verify_p5_transport_security test_verify_p6_acceptance_gate
 ].each do |test|
@@ -3495,6 +3501,71 @@ source_tests = jobs.fetch('source-checks').fetch('steps').find { |step| step['na
           source_tests && source_tests['if'].nil? && !source_tests['continue-on-error'] &&
           source_tests.fetch('run').lines.map(&:strip).include?("python3 scripts/#{test}.py -v"),
           "source-checks must run scripts/#{test}.py")
+end
+
+def verify_linux_repair!(gate, arch, job_name)
+  python = arch == 'arm64' ? '"$NATIVE_PYTHON"' : 'python3'
+  commands = [
+    'set -euo pipefail',
+    'export RUNNER_ENVIRONMENT="$P6_RUNNER_ENVIRONMENT"',
+  ]
+  if arch == 'x64'
+    # A manual runner override keeps P4, but only disposable hosted VMs run repair.
+    commands.concat([
+      'case "$RUNNER_ENVIRONMENT" in',
+      'github-hosted) repair=(--linux-p6-repair) ;;',
+      'self-hosted) repair=() ;;',
+      %q{*) echo 'Unknown Linux runner environment' >&2; exit 1 ;;},
+      'esac',
+    ])
+    repair = '"${repair[@]}"'
+  else
+    commands << 'test "$RUNNER_ENVIRONMENT" = github-hosted'
+    repair = '--linux-p6-repair'
+  end
+  commands.concat([
+    'engine="$GITHUB_WORKSPACE/flutter/engine/src"',
+    %Q{out="$engine/out/linux_release_#{arch}"},
+    %q{work="$RUNNER_TEMP/shorebird-linux-p4-e2e-$(python3 -c 'import uuid; print(uuid.uuid4())')"},
+    'results="$GITHUB_WORKSPACE/artifacts/linux-p4-desktop-e2e"',
+    'export GDK_BACKEND=x11 LIBGL_ALWAYS_SOFTWARE=1',
+    [
+      "dbus-run-session -- xvfb-run -a #{python} testapps/license_flavor_patch_test/tool/desktop_p4_e2e.py",
+      %Q{run --execute --platform linux --arch #{arch} --engine-src "$engine" --host-engine linux_release_#{arch} --target-engine linux_release_#{arch}},
+      '--tooling-dart "$out/dart-sdk/bin/dart" --patch-tool "$GITHUB_WORKSPACE/updater/target/release/patch" --pub-cache "$PUB_CACHE"',
+      %Q{--trust-dir "$P4_TRUST_DIR" --toolchain-security "$P4_TOOLCHAIN_SECURITY" #{repair} --work "$work" --results "$results" 2>&1 | tee "$results.log"},
+    ].join(' '),
+    %Q{#{python} scripts/verify_native_desktop_arch.py --platform linux --arch #{arch} --require-native-host --lifecycle-report "$results/results.json"},
+  ])
+  commands << 'if [[ "$RUNNER_ENVIRONMENT" == self-hosted ]]; then exit 0; fi' if arch == 'x64'
+  commands.concat([
+    %Q{#{python} scripts/verify_p6_acceptance_gate.py --require-in-place-repair --lifecycle "linux-#{arch}:hardened=$results/p6-lifecycle.json" --output "$results/p6-acceptance.json"},
+    %Q{#{python} - "$results/p6-acceptance.json" <<'PY'},
+  ])
+  lines = gate.fetch('run').lines.map(&:strip)
+  assert!(gate.dig('env', 'P6_RUNNER_ENVIRONMENT') == '${{ runner.environment }}' &&
+          lines.take(commands.length) == commands && lines.last == 'PY',
+          "#{job_name} must run Linux P6 repair only on GitHub-hosted runners and validate P4 then P6 receipts with native Python")
+end
+
+def verify_desktop_repair_evidence!(gate, upload, platform, arch, job_name)
+  lines = gate.fetch('run').lines.map(&:strip)
+  assert!(lines.include?("target = report['targets']['#{platform}-#{arch}:hardened']") &&
+          lines.include?("if (report['valid'] is not True or report['production_ready_targets'] != []") &&
+          lines.include?("or target['tier'] != 'emulator-or-vm-dev-keys'") &&
+          lines.include?("or target['lifecycle_passed'] is not True") &&
+          lines.include?("or target['in_place_repair_data_preserved'] is not True") &&
+          lines.include?("or target['export_surface_passed'] is not True):") &&
+          lines.any? { |line| line.start_with?('raise SystemExit(') },
+          "#{job_name} must require VM lifecycle, repair preservation and export evidence without production credit")
+  base = "artifacts/#{platform}-p4-desktop-e2e"
+  receipts = %w[p6-lifecycle.json p6-acceptance.json].map { |file| "#{base}/#{file}" }
+  if platform == 'linux' && arch == 'x64'
+    receipts.map! { |path| "${{ runner.environment == 'github-hosted' && '#{path}' || '' }}" }
+  end
+  assert!(upload['uses'] == 'actions/upload-artifact@v4' && !upload['continue-on-error'] &&
+          upload.dig('with', 'path').to_s.lines.map(&:strip) == ["#{base}/results.json", *receipts, "#{base}.log"],
+          "#{job_name} must upload only sanitized P4 evidence and the two P6 receipts")
 end
 
 # All four desktop engine jobs (Linux/Windows x64/ARM64) must configure hardened
@@ -3539,7 +3610,14 @@ end
           upload.dig('with', 'name') == "#{platform}-p4-desktop-e2e#{suffix}" &&
           upload.dig('with', 'if-no-files-found') == 'error',
           "#{job_name} P4 evidence upload must run on failure without masking earlier skips")
-  next unless platform == 'windows'
+  if platform == 'linux'
+    verify_linux_repair!(gate, arch, job_name)
+    verify_desktop_repair_evidence!(gate, upload, platform, arch, job_name)
+    assert!(cleanup_step['if'] == '${{ always() }}' && !cleanup_step['continue-on-error'] &&
+            cleanup_step.fetch('run') == 'rm -rf -- "${P4_TRUST_DIR:-}"',
+            "#{job_name} must always remove disposable Linux trust")
+    next
+  end
 
   setup = steps.index { |step| step['name'] == 'Prepare native Windows build tools' }
   preflight = steps.index { |step| step['name'] == 'Build and verify Windows standard-user launcher' }
@@ -3633,19 +3711,7 @@ end
             %Q{'@ | #{python} - "$results/p6-acceptance.json"},
           ]),
           "#{job_name} must run Windows P6 repair and validate P4 then P6 receipts with native Python")
-  assert!(lines.include?("target = report['targets']['windows-#{arch}:hardened']") &&
-          lines.include?("if (report['valid'] is not True or report['production_ready_targets'] != []") &&
-          lines.include?("or target['tier'] != 'emulator-or-vm-dev-keys'") &&
-          lines.include?("or target['lifecycle_passed'] is not True") &&
-          lines.include?("or target['in_place_repair_data_preserved'] is not True") &&
-          lines.include?("or target['export_surface_passed'] is not True):") &&
-          lines.any? { |line| line.start_with?('raise SystemExit(') },
-          "#{job_name} must require VM lifecycle, repair preservation and export evidence without production credit")
-  evidence = %w[results.json p6-lifecycle.json p6-acceptance.json].map { |file| "artifacts/windows-p4-desktop-e2e/#{file}" }
-  evidence << 'artifacts/windows-p4-desktop-e2e.log'
-  assert!(upload['uses'] == 'actions/upload-artifact@v4' && !upload['continue-on-error'] &&
-          upload.dig('with', 'path').to_s.lines.map(&:strip) == evidence,
-          "#{job_name} must upload only sanitized P4 evidence and the two P6 receipts")
+  verify_desktop_repair_evidence!(gate, upload, platform, arch, job_name)
   assert!(cleanup_step['if'] == '${{ always() }}' && !cleanup_step['continue-on-error'] &&
           cleanup_step.fetch('run').include?('Remove-Item -Recurse -Force $env:P4_TRUST_DIR') &&
           cleanup_step.fetch('run').include?('Remove-Item -Recurse -Force $env:P6_LAUNCHER_DIR'),

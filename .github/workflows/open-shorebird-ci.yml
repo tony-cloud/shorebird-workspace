@@ -376,6 +376,9 @@ jobs:
           python3 scripts/test_verify_p5_transport_security.py -v
           python3 scripts/test_verify_p6_acceptance_gate.py -v
           python3 scripts/test_p6_windows_repair.py -v
+          python3 scripts/test_p6_linux_launcher.py -v
+          python3 scripts/test_p6_linux_repair.py -v
+          python3 scripts/test_p6_linux_acceptance.py -v
           python3 scripts/test_windows_arm64_runtime.py -v
           python3 scripts/test_windows_fixture_dirs.py -v
           python3 scripts/test_windows_fixture_access_probe.py -v
@@ -2526,15 +2529,37 @@ jobs:
       - name: Run Linux P4 Protocol 3 desktop lifecycle
         id: linux_native_lifecycle
         timeout-minutes: 90
+        env:
+          P6_RUNNER_ENVIRONMENT: ${{ runner.environment }}
         run: |
           set -euo pipefail
+          export RUNNER_ENVIRONMENT="$P6_RUNNER_ENVIRONMENT"
+          case "$RUNNER_ENVIRONMENT" in
+            github-hosted) repair=(--linux-p6-repair) ;;
+            self-hosted) repair=() ;;
+            *) echo 'Unknown Linux runner environment' >&2; exit 1 ;;
+          esac
           engine="$GITHUB_WORKSPACE/flutter/engine/src"
           out="$engine/out/linux_release_x64"
           work="$RUNNER_TEMP/shorebird-linux-p4-e2e-$(python3 -c 'import uuid; print(uuid.uuid4())')"
           results="$GITHUB_WORKSPACE/artifacts/linux-p4-desktop-e2e"
           export GDK_BACKEND=x11 LIBGL_ALWAYS_SOFTWARE=1
-          dbus-run-session -- xvfb-run -a python3 testapps/license_flavor_patch_test/tool/desktop_p4_e2e.py run --execute --platform linux --arch x64 --engine-src "$engine" --host-engine linux_release_x64 --target-engine linux_release_x64 --tooling-dart "$out/dart-sdk/bin/dart" --patch-tool "$GITHUB_WORKSPACE/updater/target/release/patch" --pub-cache "$PUB_CACHE" --trust-dir "$P4_TRUST_DIR" --toolchain-security "$P4_TOOLCHAIN_SECURITY" --work "$work" --results "$results" 2>&1 | tee "$results.log"
+          dbus-run-session -- xvfb-run -a python3 testapps/license_flavor_patch_test/tool/desktop_p4_e2e.py run --execute --platform linux --arch x64 --engine-src "$engine" --host-engine linux_release_x64 --target-engine linux_release_x64 --tooling-dart "$out/dart-sdk/bin/dart" --patch-tool "$GITHUB_WORKSPACE/updater/target/release/patch" --pub-cache "$PUB_CACHE" --trust-dir "$P4_TRUST_DIR" --toolchain-security "$P4_TOOLCHAIN_SECURITY" "${repair[@]}" --work "$work" --results "$results" 2>&1 | tee "$results.log"
           python3 scripts/verify_native_desktop_arch.py --platform linux --arch x64 --require-native-host --lifecycle-report "$results/results.json"
+          if [[ "$RUNNER_ENVIRONMENT" == self-hosted ]]; then exit 0; fi
+          python3 scripts/verify_p6_acceptance_gate.py --require-in-place-repair --lifecycle "linux-x64:hardened=$results/p6-lifecycle.json" --output "$results/p6-acceptance.json"
+          python3 - "$results/p6-acceptance.json" <<'PY'
+          import json, sys
+          with open(sys.argv[1], encoding='utf-8') as source:
+              report = json.load(source)
+          target = report['targets']['linux-x64:hardened']
+          if (report['valid'] is not True or report['production_ready_targets'] != []
+                  or target['tier'] != 'emulator-or-vm-dev-keys'
+                  or target['lifecycle_passed'] is not True
+                  or target['in_place_repair_data_preserved'] is not True
+                  or target['export_surface_passed'] is not True):
+              raise SystemExit('Expected Linux VM repair, preservation and export evidence with disposable keys')
+          PY
 
       - name: Upload Linux native provider test evidence
         if: ${{ always() && steps.linux_native_provider.outcome != 'skipped' }}
@@ -2551,6 +2576,8 @@ jobs:
           name: linux-p4-desktop-e2e
           path: |
             artifacts/linux-p4-desktop-e2e/results.json
+            ${{ runner.environment == 'github-hosted' && 'artifacts/linux-p4-desktop-e2e/p6-lifecycle.json' || '' }}
+            ${{ runner.environment == 'github-hosted' && 'artifacts/linux-p4-desktop-e2e/p6-acceptance.json' || '' }}
             artifacts/linux-p4-desktop-e2e.log
           if-no-files-found: error
 
@@ -5706,15 +5733,32 @@ jobs:
       - name: Run Linux P4 Protocol 3 desktop lifecycle
         id: linux_native_lifecycle_arm64
         timeout-minutes: 90
+        env:
+          P6_RUNNER_ENVIRONMENT: ${{ runner.environment }}
         run: |
           set -euo pipefail
+          export RUNNER_ENVIRONMENT="$P6_RUNNER_ENVIRONMENT"
+          test "$RUNNER_ENVIRONMENT" = github-hosted
           engine="$GITHUB_WORKSPACE/flutter/engine/src"
           out="$engine/out/linux_release_arm64"
           work="$RUNNER_TEMP/shorebird-linux-p4-e2e-$(python3 -c 'import uuid; print(uuid.uuid4())')"
           results="$GITHUB_WORKSPACE/artifacts/linux-p4-desktop-e2e"
           export GDK_BACKEND=x11 LIBGL_ALWAYS_SOFTWARE=1
-          dbus-run-session -- xvfb-run -a "$NATIVE_PYTHON" testapps/license_flavor_patch_test/tool/desktop_p4_e2e.py run --execute --platform linux --arch arm64 --engine-src "$engine" --host-engine linux_release_arm64 --target-engine linux_release_arm64 --tooling-dart "$out/dart-sdk/bin/dart" --patch-tool "$GITHUB_WORKSPACE/updater/target/release/patch" --pub-cache "$PUB_CACHE" --trust-dir "$P4_TRUST_DIR" --toolchain-security "$P4_TOOLCHAIN_SECURITY" --work "$work" --results "$results" 2>&1 | tee "$results.log"
+          dbus-run-session -- xvfb-run -a "$NATIVE_PYTHON" testapps/license_flavor_patch_test/tool/desktop_p4_e2e.py run --execute --platform linux --arch arm64 --engine-src "$engine" --host-engine linux_release_arm64 --target-engine linux_release_arm64 --tooling-dart "$out/dart-sdk/bin/dart" --patch-tool "$GITHUB_WORKSPACE/updater/target/release/patch" --pub-cache "$PUB_CACHE" --trust-dir "$P4_TRUST_DIR" --toolchain-security "$P4_TOOLCHAIN_SECURITY" --linux-p6-repair --work "$work" --results "$results" 2>&1 | tee "$results.log"
           "$NATIVE_PYTHON" scripts/verify_native_desktop_arch.py --platform linux --arch arm64 --require-native-host --lifecycle-report "$results/results.json"
+          "$NATIVE_PYTHON" scripts/verify_p6_acceptance_gate.py --require-in-place-repair --lifecycle "linux-arm64:hardened=$results/p6-lifecycle.json" --output "$results/p6-acceptance.json"
+          "$NATIVE_PYTHON" - "$results/p6-acceptance.json" <<'PY'
+          import json, sys
+          with open(sys.argv[1], encoding='utf-8') as source:
+              report = json.load(source)
+          target = report['targets']['linux-arm64:hardened']
+          if (report['valid'] is not True or report['production_ready_targets'] != []
+                  or target['tier'] != 'emulator-or-vm-dev-keys'
+                  or target['lifecycle_passed'] is not True
+                  or target['in_place_repair_data_preserved'] is not True
+                  or target['export_surface_passed'] is not True):
+              raise SystemExit('Expected Linux VM repair, preservation and export evidence with disposable keys')
+          PY
 
       - name: Upload Linux native provider test evidence
         if: ${{ always() && steps.linux_native_provider_arm64.outcome != 'skipped' }}
@@ -5731,6 +5775,8 @@ jobs:
           name: linux-p4-desktop-e2e-arm64
           path: |
             artifacts/linux-p4-desktop-e2e/results.json
+            artifacts/linux-p4-desktop-e2e/p6-lifecycle.json
+            artifacts/linux-p4-desktop-e2e/p6-acceptance.json
             artifacts/linux-p4-desktop-e2e.log
           if-no-files-found: error
 

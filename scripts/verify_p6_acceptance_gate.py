@@ -649,7 +649,11 @@ def _lifecycle(target, receipt, require_repair, supplied_surface):
                 'engine digest differs from surface verdict')
     grant_evidence = ('installed_grant' in receipt or 'unsigned_statement_probe' in receipt
                       or any('selection' in launch for launch in receipt['launches']))
-    if receipt['platform'] == 'windows' and (
+    if receipt['platform'] == 'linux':
+        import p6_linux_acceptance
+        if grant_evidence or p6_linux_acceptance.claims_repair(receipt):
+            p6_linux_acceptance.verify_repair(receipt, status)
+    elif receipt['platform'] == 'windows' and (
             receipt.get('in_place_repair') or grant_evidence or 'post_rotation_selection' in receipt):
         _windows_repair(receipt, status)
     elif (receipt['platform'] in lifecycle.MOBILE_SOURCES and receipt.get('data_preserved') is True) or grant_evidence:

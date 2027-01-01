@@ -76,6 +76,50 @@ class Arm64WorkflowContractTest(unittest.TestCase):
         self.check_controls((label, edit_job(source, 'source-checks', before, after), error)
                             for label, before, after, error in mutations)
 
+    def test_linux_hosted_repair_contract(self):
+        source = WORKFLOW.read_text()
+        x64, arm64 = 'linux-engine', 'linux-engine-arm64'
+        repair = 'must run Linux P6 repair only on GitHub-hosted runners'
+        evidence = 'must require VM lifecycle'
+        upload = 'must upload only sanitized P4 evidence'
+        mutations = [
+            ('runner-context', x64, 'P6_RUNNER_ENVIRONMENT: ${{ runner.environment }}',
+             'P6_RUNNER_ENVIRONMENT: github-hosted', repair),
+            ('driver-environment', arm64, 'export RUNNER_ENVIRONMENT="$P6_RUNNER_ENVIRONMENT"',
+             'export RUNNER_ENVIRONMENT=github-hosted', repair),
+            ('self-hosted', x64, 'self-hosted) repair=() ;;', 'self-hosted) repair=(--linux-p6-repair) ;;', repair),
+            ('missing-environment', x64, '*) echo \'Unknown Linux runner environment\' >&2; exit 1 ;;',
+             '*) repair=() ;;', repair),
+            ('hosted-repair', x64, 'github-hosted) repair=(--linux-p6-repair)', 'github-hosted) repair=()', repair),
+            ('hosted-replay', x64, '== self-hosted ]]; then exit 0', '== github-hosted ]]; then exit 0', repair),
+            ('arm-host', arm64, 'test "$RUNNER_ENVIRONMENT" = github-hosted', 'true', repair),
+            ('repair-args', x64, '"${repair[@]}"', '', repair),
+            ('arm-repair', arm64, '--linux-p6-repair ', '', repair),
+            ('unprivileged', arm64, 'dbus-run-session -- xvfb-run', 'sudo dbus-run-session -- xvfb-run', repair),
+            ('replay', x64, '--require-in-place-repair ', '', repair),
+            ('strict-exit', x64, '--output "$results/p6-acceptance.json"', '--output "$results/p6-acceptance.json" || true', repair),
+            ('native-python', arm64, '"$NATIVE_PYTHON" scripts/verify_p6_acceptance_gate.py',
+             'python3 scripts/verify_p6_acceptance_gate.py', repair),
+            ('target', arm64, 'linux-arm64:hardened=', 'linux-x64:hardened=', repair),
+            ('report-target', x64, "report['targets']['linux-x64:hardened']", "report['targets']['linux-arm64:hardened']", evidence),
+            ('valid', arm64, "report['valid'] is not True", 'False', evidence),
+            ('vm-tier', x64, "target['tier'] != 'emulator-or-vm-dev-keys'", 'False', evidence),
+            ('lifecycle', arm64, "target['lifecycle_passed'] is not True", 'False', evidence),
+            ('preservation', x64, "target['in_place_repair_data_preserved'] is not True", 'False', evidence),
+            ('export', arm64, "target['export_surface_passed'] is not True", 'False', evidence),
+            ('production', x64, "report['production_ready_targets'] != []", 'False', evidence),
+            ('upload', arm64, 'artifacts/linux-p4-desktop-e2e/p6-lifecycle.json', 'artifacts/linux-p4-desktop-e2e/**', upload),
+            ('self-hosted-upload', x64, "runner.environment == 'github-hosted' && 'artifacts/linux-p4-desktop-e2e/",
+             "true && 'artifacts/linux-p4-desktop-e2e/", upload),
+            ('cleanup', arm64, 'rm -rf -- "${P4_TRUST_DIR:-}"', 'echo "${P4_TRUST_DIR:-}"', 'must always remove disposable Linux trust'),
+        ]
+        for suite in ('test_p6_linux_launcher', 'test_p6_linux_repair', 'test_p6_linux_acceptance'):
+            command = f'python3 scripts/{suite}.py -v'
+            mutations.append((suite, 'source-checks', command, command + ' || true',
+                              f'source-checks must run scripts/{suite}.py'))
+        self.check_controls((label, edit_job(source, job, before, after), error)
+                            for label, job, before, after, error in mutations)
+
     def test_native_contract_and_negative_controls(self):
         source = WORKFLOW.read_text()
         native_check = source.index('      - name: Verify native desktop CLI machine types')

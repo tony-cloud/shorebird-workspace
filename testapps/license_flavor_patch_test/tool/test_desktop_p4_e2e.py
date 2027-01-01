@@ -74,6 +74,61 @@ class DesktopP4PureTests(unittest.TestCase):
             self.assertEqual(e2e.main(['plan', '--platform', 'windows', *repair, *launcher]), 0)
         self.assertEqual(json.loads(output.getvalue())['required_stages'], list(e2e.REQUIRED_STAGES))
 
+    def test_linux_repair_plan_is_read_only_and_windows_options_are_incompatible(self):
+        for platform, flags in [('windows', []), ('linux', ['--windows-p6-repair']),
+                                ('linux', ['--standard-user-launcher', 'launcher.exe'])]:
+            with self.subTest(platform=platform, flags=flags), self.assertRaises(SystemExit):
+                e2e.main(['plan', '--platform', platform, '--linux-p6-repair', *flags])
+        with mock.patch.object(e2e.p6_linux_repair, 'require_hosted') as hosted, \
+                contextlib.redirect_stdout(io.StringIO()) as output:
+            self.assertEqual(e2e.main(['plan', '--platform', 'linux', '--linux-p6-repair']), 0)
+        hosted.assert_not_called()
+        plan = json.loads(output.getvalue())
+        self.assertTrue(plan['read_only'])
+        self.assertTrue(plan['linux_p6_repair'])
+        self.assertEqual(plan['required_stages'], list(e2e.REQUIRED_STAGES))
+
+    def test_linux_run_rejects_nonhosted_runner_before_writes_and_requires_cleanup_before_publication(self):
+        root = self.work.resolve()
+        for failure in ('not-hosted', 'execute', 'cleanup', None):
+            results = root / f'linux-results-{failure}'
+            sidecar = results / 'p6-lifecycle.json'
+            argv = [
+                'run', '--execute', '--platform', 'linux', '--linux-p6-repair', '--host-engine', 'host',
+                '--work', str(root / 'w'), '--results', str(results), '--engine-src', str(root),
+                '--tooling-dart', str(root / 'dart'), '--patch-tool', str(root / 'patch'),
+                '--pub-cache', str(root / 'pub'), '--trust-dir', str(root / 'trust'),
+                '--toolchain-security', str(root / 'security'),
+            ]
+
+            def execute(driver):
+                driver.p6_receipt = {'accepted': True}
+                if failure == 'execute':
+                    raise e2e.FixtureError('Linux repair failed')
+                driver.manifest.update(result='passed', runtime_acceptance=True)
+
+            def cleanup(driver):
+                self.assertFalse(sidecar.exists())
+                if failure == 'cleanup':
+                    raise e2e.FixtureError('Linux cleanup failed')
+
+            refusal = e2e.p6_linux_repair.RepairError('hosted only') if failure == 'not-hosted' else None
+            with self.subTest(failure=failure), mock.patch.object(e2e.DesktopP4Lifecycle, 'preflight', return_value={}), \
+                    mock.patch.object(e2e.p6_linux_repair, 'require_hosted', side_effect=refusal), \
+                    mock.patch.object(e2e.DesktopP4Lifecycle, 'execute', execute), \
+                    mock.patch.object(e2e.DesktopP4Lifecycle, 'cleanup', cleanup), contextlib.redirect_stdout(io.StringIO()):
+                if refusal:
+                    with self.assertRaises(SystemExit):
+                        e2e.main(argv)
+                    self.assertFalse(results.exists())
+                    continue
+                self.assertEqual(e2e.main(argv), int(failure is not None))
+                report = json.loads((results / 'results.json').read_bytes())
+                self.assertIs(report['runtime_acceptance'], failure is None)
+                self.assertEqual(sidecar.exists(), failure is None)
+                if not failure:
+                    self.assertEqual(json.loads(sidecar.read_bytes())['cleanup'], 'complete')
+
     def repair_driver(self, arch='x64'):
         args = e2e.build_parser().parse_args([
             'run', '--execute', '--platform', 'windows', '--arch', arch, '--work', str(self.work.resolve() / 'w'),
