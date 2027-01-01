@@ -165,15 +165,23 @@ fixture_lines = android_fixtures.fetch('run').lines.map(&:strip).drop(fixture_se
           "source-checks must run scripts/#{test}.py")
 end
 
-transport_setup, transport_check, transport_upload = [
-  'Set up Dart for P5 transport', 'Verify P5 transport and replay through P6', 'Upload P5 transport receipts',
-].map { |name| source_steps.find { |step| step['name'] == name } }
 transport_condition = "github.event_name == 'workflow_dispatch' && inputs.full_sdk_build"
+dart_setups = source_steps.select { |step| step['uses'].to_s.downcase.start_with?('dart-lang/setup-dart@') }
+source_bootstrap_index = source_steps.index { |step| step['run'] == './scripts/bootstrap_linux.sh' }
+assert!(
+  dart_setups.length == 1 && dart_setups.first['uses'] == 'dart-lang/setup-dart@v1' &&
+    !dart_setups.first.key?('if') && !dart_setups.first['continue-on-error'] &&
+    source_bootstrap_index && source_steps.index(dart_setups.first) < source_bootstrap_index &&
+    dart_setups.first.dig('with', 'sdk') == "${{ #{transport_condition} && '3.14.4' || env.DART_SDK_CHANNEL }}",
+  'source-checks must install Dart once before bootstrap and select 3.14.4 only for manual full SDK builds'
+)
+transport_check, transport_upload = [
+  'Verify P5 transport and replay through P6', 'Upload P5 transport receipts',
+].map { |name| source_steps.find { |step| step['name'] == name } }
 source_tests_index = source_steps.index { |step| step['name'] == 'Verify CI scripts' }
 assert!(
-  source_tests_index && source_steps[source_tests_index + 1, 3] == [transport_setup, transport_check, transport_upload] &&
-    [transport_setup, transport_check].all? { |step| step['if'] == "${{ #{transport_condition} }}" && !step['continue-on-error'] } &&
-    transport_setup['uses'] == 'dart-lang/setup-dart@v1' && transport_setup.dig('with', 'sdk') == '3.14.4' &&
+  source_tests_index && source_steps[source_tests_index + 1, 2] == [transport_check, transport_upload] &&
+    transport_check['if'] == "${{ #{transport_condition} }}" && !transport_check['continue-on-error'] &&
     transport_check['timeout-minutes'] == 10,
   'P5 transport must follow source tests with Dart 3.14.4 on every manual full SDK dispatch only'
 )

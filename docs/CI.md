@@ -364,7 +364,9 @@ every target filter, including `windows` and `p6-android-arm64`. Pushes, pull
 requests and manual runs with `full_sdk_build=false` keep the transport unit
 tests and skip the live probe.
 
-For Flutter 3.50.4 the probe uses Dart 3.14.4 and resolves
+The job installs Dart once before the workspace tests. Manual full SDK runs
+use Dart 3.14.4 for Flutter 3.50.4 throughout the job. Other runs use
+`DART_SDK_CHANNEL`, which defaults to `stable`. The probe resolves
 `open_aot_patch_tools` through `shorebird/.dart_tool/package_config.json`.
 It tests Dart HTTPS and envelope authentication on loopback, checks SPKI pin
 rotation offline, and runs the Rust updater and Go provider TLS tests. Both

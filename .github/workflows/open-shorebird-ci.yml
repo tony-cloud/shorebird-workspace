@@ -266,7 +266,7 @@ jobs:
       - name: Set up Dart
         uses: dart-lang/setup-dart@v1
         with:
-          sdk: ${{ env.DART_SDK_CHANNEL }}
+          sdk: ${{ github.event_name == 'workflow_dispatch' && inputs.full_sdk_build && '3.14.4' || env.DART_SDK_CHANNEL }}
 
       - name: Set up Go
         uses: actions/setup-go@v5
@@ -454,12 +454,6 @@ jobs:
           ./scripts/verify_hosted_full_sdk_build.sh --help >/dev/null 2>&1
           ./scripts/verify_ios_interpreter_route_validator.sh
           ./scripts/verify_ci_workflow.sh
-
-      - name: Set up Dart for P5 transport
-        if: ${{ github.event_name == 'workflow_dispatch' && inputs.full_sdk_build }}
-        uses: dart-lang/setup-dart@v1
-        with:
-          sdk: '3.14.4'
 
       - name: Verify P5 transport and replay through P6
         if: ${{ github.event_name == 'workflow_dispatch' && inputs.full_sdk_build }}

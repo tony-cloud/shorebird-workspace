@@ -42,11 +42,16 @@ class Arm64WorkflowContractTest(unittest.TestCase):
 
     def test_transport_contract(self):
         source = WORKFLOW.read_text()
+        setup = 'source-checks must install Dart once before bootstrap'
         dispatch = 'P5 transport must follow source tests'
         probe = 'P5 transport must run the native and Dart probe'
         upload = 'P5 transport must upload only the two JSON receipts'
         mutations = [
-            ('pin', "sdk: '3.14.4'", 'sdk: stable', dispatch),
+            ('pin', "&& '3.14.4' ||", "&& '3.14.5' ||", setup),
+            ('fallback', '|| env.DART_SDK_CHANNEL }}', "|| '3.14.4' }}", setup),
+            ('pin-condition', "inputs.full_sdk_build && '3.14.4'", "'3.14.4'", setup),
+            ('duplicate-setup', '      - name: Set up Go\n',
+             '      - uses: dart-lang/setup-dart@v1\n      - name: Set up Go\n', setup),
             ('dispatch', "github.event_name == 'workflow_dispatch' && inputs.full_sdk_build }}",
              "github.event_name == 'workflow_dispatch' }}", dispatch),
             ('optional', 'Verify P5 transport and replay through P6\n',
