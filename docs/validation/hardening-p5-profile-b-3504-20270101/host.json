@@ -1,0 +1,220 @@
+{
+  "schema": "open-shorebird.hardening-p5-validation",
+  "version": 1,
+  "date": "2027-01-01",
+  "record": "Flutter 3.50.4 P5 host and unit evidence for development profile B",
+  "status": "passed_host_and_unit_gate",
+  "provenance": {
+    "scope": "This aggregate combines existing January 1 results. No tests or builds were rerun.",
+    "source_files_sha256": {
+      "docs/validation/hardening-p5-host-3504-20270101.json": "3a50e042d79bda5728871abe7ee20185b97d39661430ba94baa9287c58e4daa7",
+      "docs/validation/hardening-p5-profile-b-3504-20270101/receipt.json": "2dbb0504664c988bd52a472a7b2ae5af814e01d91864c8c6157309d4dccb1073",
+      "docs/validation/hardening-p5-profile-b-3504-20270101/host-acceptance.json": "914605fbcba6fb8ebd5b98592dfb99227fc8232d83f92b409435f7d73d70a6c8"
+    },
+    "canonical_and_units": "The original host record supplies the canonical runtime, shared suites and Flutter version and engine pins. Its diversified results are excluded.",
+    "profile_b": "receipt.json supplies build_b, the execution revisions, the six verified runtime results and vm-B-foreign-A. host-acceptance.json supplies the FFI identity and direct-loader case list.",
+    "ordering_evidence": "The verified ffi run requires both fresh-group markers in dart-sdk/tools/test_aot_full_replacement_ffi.py. At the recorded Dart revision, dart-sdk/runtime/bin/product_full_ffi_test.cc checks that key_requests stays unchanged for the profile mismatch and wrong architecture before printing FULL_FFI_PASS. These two results follow from the harness assertions.",
+    "ffi_stdout_sha256": "6f186ce951351a450482a9adaa1dc364856938bfedc0abb1848ad98dec3ab6ed",
+    "ffi_harness_sha256": "7fafeeaccc8ec98998fafcfe06462811912954e0af57b20c8ec1818f8ae1b802",
+    "product_full_ffi_test_sha256": "6d4b44fd36e7740ce5b9502f17bcfdd86ddf79aa3ce5f0cae8732a0620f863e7"
+  },
+  "inputs": {
+    "source_revisions": {
+      "workspace": "bf9a06a7d1c03dd13d82fab276654d253d5672e0",
+      "dart-sdk": "e5239acff8f2e3ec3cc2cc90aa072ae44cff5b32",
+      "shorebird": "b6da772289a703bda61f556ebd2a4af7a31b19a8",
+      "flutter": "d3e05edbf6a60122a6d1aa57bd1f34e498c91419",
+      "updater": "12383642eac4d63a6ca8ee0baa0bd52198c80303"
+    },
+    "flutter_version": "3.50.4",
+    "engine_revision": "abce8153932c84e0322803c3dfd16611150945b2",
+    "development_lineage_profiles": {
+      "primary_profile_id": "sha256:adfec2fc7603a8bf27e158ca19ca6c90b7ad4e4e9ab3f3d3cbc5aec90e8bd676",
+      "foreign_alternate_profile_id": "sha256:832856d0bed27833434e3f26b65d03cedc313f9850c2577ca7565c4dc644f46d"
+    },
+    "runtime_workspace_revisions": {
+      "canonical": "9dba83f265c7eec90011f2e276a870c102911c55",
+      "diversified": "bf9a06a7d1c03dd13d82fab276654d253d5672e0"
+    },
+    "unit_workspace_revision": "9dba83f265c7eec90011f2e276a870c102911c55",
+    "diversified_build": {
+      "workspace": "f26254da91b3cd2f00ef4e9b40a52263c3f33caa",
+      "dart-sdk": "e5239acff8f2e3ec3cc2cc90aa072ae44cff5b32",
+      "bootstrap_version": "Dart SDK version: 3.14.4 (stable) (Wed Dec 30 08:15:26 2026 +0800) on \"macos_arm64\"",
+      "bootstrap_sha256": "5f921b9707b26bfe1963f82c1df3b6628beb7d11b7ac542ef7b24a4375e2cf73",
+      "ninja_exit": 0,
+      "ninja_steps": 4368
+    }
+  },
+  "unit_and_contract_suites": [
+    {
+      "name": "diversification_profile_derivation_and_rules",
+      "passed": 14,
+      "failed": 0,
+      "source": "test_diversification_profile.py"
+    },
+    {
+      "name": "test_verify_p5_multi_seed",
+      "passed": 3,
+      "failed": 0,
+      "source": "test_verify_p5_multi_seed.py"
+    },
+    {
+      "name": "first_party_tls_and_spki_policy_python",
+      "passed": 4,
+      "failed": 0,
+      "source": "test_first_party_tls.py"
+    },
+    {
+      "name": "test_verify_p5_transport_security",
+      "passed": 8,
+      "failed": 0,
+      "source": "test_verify_p5_transport_security.py"
+    },
+    {
+      "name": "test_verify_p5_extraction_resistance",
+      "passed": 3,
+      "failed": 0,
+      "source": "test_verify_p5_extraction_resistance.py"
+    },
+    {
+      "name": "dart2bytecode_profile_tests",
+      "passed": 19,
+      "failed": 0,
+      "source": "bytecode_profile_test.dart"
+    },
+    {
+      "name": "dart2bytecode_native_assets",
+      "passed": 5,
+      "failed": 0,
+      "source": "native_assets_profile_test.dart"
+    },
+    {
+      "name": "updater_full_suite_including_spki_pins",
+      "passed": 581,
+      "failed": 0,
+      "ignored": 1,
+      "ignored_test": "updater::tests::linked_aot_host_e2e",
+      "rust": "1.101.0",
+      "command": "cargo test -p updater --locked --offline -- --test-threads=1"
+    },
+    {
+      "name": "dart_io_https_and_transport_inventory",
+      "passed": 6,
+      "failed": 0,
+      "checks": [
+        "dart_https_valid_ca_and_host",
+        "dart_https_downgrade_redirect_blocked",
+        "dart_https_unchanged_envelope_authenticated",
+        "authenticated_tls_cannot_admit_tampered_artifact",
+        "dart_https_wrong_host_rejected",
+        "dart_https_untrusted_ca_rejected"
+      ],
+      "report": "../hardening-p5-transport-3504-20270101.json"
+    },
+    {
+      "name": "offline_spki_policy",
+      "passed": 4,
+      "failed": 0,
+      "checks": [
+        "spki_pin_valid_current_and_backup",
+        "spki_pin_zero_downtime_rotation_overlap",
+        "spki_pin_broken_rotation_rejected",
+        "spki_pin_missing_active_cert_rejected"
+      ],
+      "report": "../hardening-p5-transport-3504-20270101.json"
+    },
+    {
+      "name": "updater_loopback_tls",
+      "passed": 5,
+      "failed": 0,
+      "checks": [
+        "selection_v3::service_tls::tests::installed_control_uses_only_the_admitted_ca_and_refuses_redirects",
+        "selection_v3::spki_pins::tests::live_ureq_pinned_connector_enforces_spki_and_private_ca_boundary",
+        "network::tests::hardened_transport::delivery_redirect_refuses_https_downgrade_and_drops_private_ca_and_pins_on_foreign_origin",
+        "selection_v3::service_tls::tests::live_https_key_controls_require_pins_and_no_store_and_refuse_redirects",
+        "selection_v3::runtime::tests::live_https_provisions_and_caches_native_grant_key"
+      ],
+      "report": "../hardening-p5-transport-3504-20270101.json"
+    },
+    {
+      "name": "provider_loopback_tls",
+      "passed": 2,
+      "failed": 0,
+      "checks": [
+        "TestV3ServiceProviderTLSAndRedaction",
+        "TestV3ServiceConfiguredProvider"
+      ],
+      "report": "../hardening-p5-transport-3504-20270101.json"
+    }
+  ],
+  "runtime_harness": "scripts/verify_encrypted_aot_runtime.py",
+  "runtime_matrix": {
+    "canonical_ReleaseARM64": {
+      "report": "../hardening-p5-control-host-3504-20270101.json",
+      "body_encrypted": "passed",
+      "structural_encrypted": "passed",
+      "structural_product_encrypted": "passed",
+      "full_replacement_encrypted": "passed",
+      "full_replacement_product_encrypted": "passed",
+      "full_replacement_ffi_product_encrypted": "passed",
+      "direct_loader_rejection_count": 31,
+      "fresh_base_recovery": "passed",
+      "fresh_base_recoveries": 62,
+      "wrong_architecture_refused_before_key_lookup": true
+    },
+    "diversified_DiversifiedReleaseARM64": {
+      "report": "receipt.json",
+      "profile_id": "sha256:adfec2fc7603a8bf27e158ca19ca6c90b7ad4e4e9ab3f3d3cbc5aec90e8bd676",
+      "body_encrypted": "passed",
+      "structural_encrypted": "passed",
+      "structural_product_encrypted": "passed",
+      "full_replacement_encrypted": "passed",
+      "full_replacement_product_encrypted": "passed",
+      "full_replacement_ffi_product_encrypted": {
+        "report": "host-acceptance.json",
+        "status": "passed",
+        "profile_mismatch_refused_before_key_callback": true,
+        "host_abi": "526326bd2c131d6b7e374e187824229d8c8c7b0582261f17218f6dc826e17feb",
+        "released_native_sha256": "531dafde62048b9da3ef5d86e888a554c6997d2292d660309e59e4cd5b2a91df",
+        "base_sha256": "5d3ccbb8fce44724211045b7f0ac23164cde14d0dcbbc8206992c5a73177072d",
+        "update_sha256": "f08552bf418192104d244ead1a70828f6db99e256c8edb35637a624727d835cd"
+      },
+      "direct_loader_rejection_count": 32,
+      "fresh_base_recovery": "passed",
+      "fresh_base_recoveries": 64,
+      "wrong_architecture_refused_before_key_lookup": true,
+      "foreign_and_canonical_refusal": {
+        "status": "passed",
+        "harness": "dart-sdk/tools/test_aot_bytecode_patch.py",
+        "refused_inputs": [
+          "profile A",
+          "canonical"
+        ],
+        "foreign_alternate_profile_id": "sha256:832856d0bed27833434e3f26b65d03cedc313f9850c2577ca7565c4dc644f46d",
+        "profile_refusals": 2,
+        "refused_before_body_change": true,
+        "valid_patch_probe": [
+          1,
+          2
+        ],
+        "probe_values": [
+          1,
+          2,
+          2,
+          2,
+          2
+        ]
+      }
+    }
+  },
+  "benchmark": {
+    "host": "macos-arm64",
+    "scope": "Timing and performance budgets are evaluated separately."
+  },
+  "scope_limits": [
+    "The host runs used development profiles. They excluded group-bound callbacks, shared-data transitions, physical devices and production key custody.",
+    "The transport checks cover Dart, Rust and Go loopback connections and offline SPKI policy. The Rust checks overlap the updater suite. Plugin transports and public dependency isolation remain unverified.",
+    "The extraction verifier unit tests did not repeat the historical format probe. This record does not establish extraction or hook resistance, Flutter lifecycle coverage or production readiness."
+  ]
+}

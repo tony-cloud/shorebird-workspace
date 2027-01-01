@@ -12,3 +12,5 @@
 
 testdata/first-party-tls/** text eol=lf
 testdata/first-party-tls/**/*.der binary
+
+docs/validation/hardening-p5-profile-b-3504-20270101/idle.json text eol=lf

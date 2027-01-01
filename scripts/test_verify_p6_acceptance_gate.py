@@ -754,6 +754,36 @@ class AcceptanceGateTest(unittest.TestCase):
             sample['workload_cpu_ms'] = 999
         self.assertFalse(gate.evaluate_acceptance(p5_benchmark=bad)['valid'])
 
+    def test_profile_b_reevaluation_and_host_pairing(self):
+        archive = VALIDATION / 'hardening-p5-profile-b-3504-20270101'
+        raw = json.loads((archive / 'idle.json').read_bytes())
+        old = gate.evaluate_acceptance(p5_benchmark=raw, require_idle_benchmark=True)
+        self.assertFalse(old['valid'])
+        self.assertEqual(old['p5_benchmark_status'], 'over_budget')
+        report = bench.reevaluate_v3(archive / 'idle.json')
+        standalone = gate.evaluate_acceptance(p5_benchmark=report, require_idle_benchmark=True)
+        self.assertTrue(standalone['valid'], standalone['errors'])
+        self.assertEqual(standalone['p5_gate_status'], 'missing')
+        self.assertEqual(standalone['p5_benchmark_status'], 'passed_idle')
+        self.assertIn('macos-arm64:hardened-diversified', standalone['unadvertised_targets'])
+
+        host = json.loads((archive / 'host.json').read_bytes())
+        paired = gate.evaluate_acceptance(p5_receipt=host, p5_benchmark=report, require_idle_benchmark=True)
+        self.assertTrue(paired['valid'], paired['errors'])
+        self.assertEqual(paired['p5_gate_status'], 'passed_host_and_unit_gate')
+        self.assertEqual(paired['production_ready_targets'], [])
+        wrong = [_read('p5-host-3504-20270101')]
+        for field in ('flutter_version', 'engine_revision', 'source_revisions.flutter', 'source_revisions.dart-sdk'):
+            changed = copy.deepcopy(host)
+            _change(changed['inputs'], field, 'other')
+            wrong.append(changed)
+        for other in wrong:
+            rejected = gate.evaluate_acceptance(p5_benchmark=report, p5_receipt=other)
+            self.assertFalse(rejected['valid'])
+            self.assertIn('P5 host profile or release differs', ' '.join(rejected['errors']))
+        report['budgets']['startup_p96_max_pct'] = 7.0
+        self.assertEqual(gate.evaluate_acceptance(p5_benchmark=report)['p5_benchmark_status'], 'invalid')
+
     def test_historical_benchmark_requires_consistent_p50_budgets(self):
         for key, value in (
             ('budget_assessment', ...), ('budget_assessment.cpu_within_budget', ...),

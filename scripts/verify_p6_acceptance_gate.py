@@ -278,9 +278,21 @@ def _multiseed(receipt):
     return 'passed_compiler'
 
 
-def _benchmark(receipt, require_idle):
+def _benchmark(receipt, require_idle, host=None):
     if not isinstance(receipt, dict) or not _integer(receipt.get('version'), 2):
-        return benchmark.validate_benchmark(receipt, require_idle=require_idle)
+        status = benchmark.validate_benchmark(receipt, require_idle=require_idle)
+        if receipt['version'] == 4 and host is not None:
+            identity = receipt['identity']
+            inputs = host['inputs']
+            revisions = inputs.get('source_revisions')
+            profiles = inputs.get('development_lineage_profiles')
+            require(isinstance(profiles, dict) and profiles.get('primary_profile_id') == identity['profile_id']
+                    and inputs.get('flutter_version') == identity['flutter_version']
+                    and inputs.get('engine_revision') == identity['engine_revision']
+                    and isinstance(revisions, dict) and revisions.get('flutter') == identity['flutter_revision']
+                    and revisions.get('dart-sdk') == identity['dart_sdk_revision'],
+                    'P5 host profile or release differs from the benchmark')
+        return status
 
     _schema(receipt, 'p5-benchmark', 2)
     require(not require_idle, 'historical P5 v2 cannot satisfy --require-idle-benchmark')
@@ -692,7 +704,8 @@ def evaluate_acceptance(
     statuses = {
         'p4_matrix_status': check('P4 matrix', p4_matrix, _p4, 'incomplete'),
         'p5_gate_status': check('P5 host gate', p5_receipt, _p5),
-        'p5_benchmark_status': check('P5 benchmark', p5_benchmark, lambda r: _benchmark(r, require_idle_benchmark)),
+        'p5_benchmark_status': check('P5 benchmark', p5_benchmark,
+                                     lambda r: _benchmark(r, require_idle_benchmark, p5_receipt)),
         'p5_transport_status': check('P5 transport', p5_transport, _transport, 'incomplete'),
         'p5_extraction_status': check('P5 extraction', p5_extraction, _extraction, 'failed'),
         'p5_multiseed_status': check('P5 multi-seed', p5_multiseed, _multiseed, 'failed'),
