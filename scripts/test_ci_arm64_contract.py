@@ -188,6 +188,8 @@ class Arm64WorkflowContractTest(unittest.TestCase):
             ('windows-p6-cleanup', edit_job(source, 'windows-engine', 'Remove-Item -Recurse -Force $env:P6_LAUNCHER_DIR', 'Write-Host skipped'), 'must always remove disposable trust and the standard-user launcher'),
             ('windows-p6-source-tests', edit_job(source, 'source-checks', 'python3 scripts/test_p6_windows_repair.py -v', 'echo skipped'), 'source-checks must run scripts/test_p6_windows_repair.py'),
             ('android-p6-source-tests', edit_job(source, 'source-checks', 'python3 scripts/test_verify_p6_android_observations.py -v', 'echo skipped'), 'source-checks must run scripts/test_verify_p6_android_observations.py'),
+            ('paid-p6-source-tests', edit_job(source, 'source-checks', 'python3 scripts/test_verify_p6_paid_gate.py -v', 'echo skipped'), 'source-checks must run scripts/test_verify_p6_paid_gate.py'),
+            ('paid-p6-optional', edit_job(source, 'source-checks', 'python3 scripts/test_verify_p6_paid_gate.py -v', 'python3 scripts/test_verify_p6_paid_gate.py -v || true'), 'source-checks must run scripts/test_verify_p6_paid_gate.py'),
             ('sdk-gn', edit_job(source, 'custom-dart-sdk-linux-arm64', "'target_cpu=\"arm64\"'", "'target_cpu=\"x64\"'"), 'explicit ARM64 GN and patching flags'),
             ('linux-zone', edit_job(source, 'custom-dart-sdk-linux-arm64', './run_vm_tests AllocateZone', 'echo skipped'), 'must execute AllocateZone'),
             ('windows-zone-alignment', edit_job(source, 'custom-dart-sdk-windows-arm64', './run_vm_tests.exe AllocateAlignedVirtualMemory', 'echo skipped'), 'must execute AllocateAlignedVirtualMemory'),

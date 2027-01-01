@@ -621,6 +621,70 @@ Set `run_gclient_sync=false` only for debugging a runner image that already has
 all gclient-managed dependencies restored.
 
 
+### Linux P4 and paid P6 in-place repair
+
+Dispatch **Open Shorebird CI** with `target_filter=linux` for both native
+architectures, or select one row below. Keep `full_sdk_build=true` and
+`run_gclient_sync=true`. Leave `p6_public_root` empty. The Linux engine jobs
+generate disposable trust and run the desktop lifecycle under Xvfb.
+
+| `target_filter` | Job | GitHub-hosted runner | Evidence artifact |
+| --- | --- | --- | --- |
+| `linux-x64` | `linux-engine` | `ubuntu-latest` | `linux-p4-desktop-e2e` |
+| `linux-arm64` | `linux-engine-arm64` | `ubuntu-24.04-arm` | `linux-p4-desktop-e2e-arm64` |
+
+On GitHub-hosted VMs, `desktop_p4_e2e.py` runs with `--linux-p6-repair`.
+If `linux_heavy_runner` selects a self-hosted x64 runner, the job stops the
+lifecycle check after native P4 validation and omits both P6 reports. ARM64
+requires a GitHub-hosted runner. The separate `run_runtime_smokes` input
+does not control these checks.
+
+Only the fixture installer uses elevated privileges to create, enroll,
+modify, restore and remove the protected installation on the disposable VM.
+The app runs under the same nonzero UID throughout, with private home and
+XDG directories. Before each launch, the launcher records a fresh nonce,
+checks that the process has no inheritable, permitted, effective or ambient
+capabilities and verifies `NoNewPrivs=1`.
+
+P4 rotates the online signer and verifies the paid grant at the next
+generation. A writable copy with a modified `shorebird.yaml` must report
+`config_digest_mismatch` before Dart starts. The original installation
+must still run `pro` with its release files unchanged.
+
+P6 stops the fixture server and proxy and uses that same enrolled installation
+offline. It requires five `pro` launches, then tests a modified configuration
+(`config_digest_mismatch`) and, after restoring the configuration, a replaced
+engine (`module_mismatch`). For each refusal the protected installation must
+start bundled Dart with `base` content, no selection and both patch numbers
+at zero. Reinstalling the original release in place must restore five `pro`
+launches with the same grant and patch. The app data marker must survive
+every launch. The signed hardened release, final-host verification, protected
+file hashes and native ELF export inventory must match before and after repair.
+
+Both downloaded artifacts use the same paths relative to the archive root,
+including the unsuffixed directory on ARM64.
+
+| Path | Contents |
+| --- | --- |
+| `linux-p4-desktop-e2e.log` | Lifecycle log |
+| `linux-p4-desktop-e2e/results.json` | P4 stages, outcome and cleanup status |
+| `linux-p4-desktop-e2e/p6-lifecycle.json` | Paid repair observations after successful cleanup |
+| `linux-p4-desktop-e2e/p6-acceptance.json` | Acceptance gate report for the selected architecture |
+
+Even after a failure, the driver attempts to stop services and remove its
+installation, enrollment receipt, private XDG tree and work directory. If it
+cannot confirm ownership or cleanup, it marks the run failed and withholds the P6
+lifecycle receipt. CI uploads available diagnostics and separately removes
+disposable trust.
+
+After native P4 validation, CI replays the lifecycle receipt through
+`scripts/verify_p6_acceptance_gate.py --require-in-place-repair` for
+`linux-x64:hardened` or `linux-arm64:hardened`. A valid report must confirm
+the lifecycle, data preservation and export checks at tier
+`emulator-or-vm-dev-keys`, with an empty `production_ready_targets`.
+Replay checks recorded observations only. A completed hosted run provides
+VM evidence. Physical hardware and production keys require separate validation.
+
 ### Windows P6 in-place repair
 
 `windows-engine` (x64) and `windows-engine-arm64` run the repair check on

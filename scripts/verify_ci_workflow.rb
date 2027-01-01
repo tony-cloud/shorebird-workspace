@@ -568,6 +568,8 @@ required_files += %w[
   scripts/test_verify_p5_transport_security.py
   scripts/verify_p6_acceptance_gate.py
   scripts/test_verify_p6_acceptance_gate.py
+  scripts/verify_p6_paid_gate.py
+  scripts/test_verify_p6_paid_gate.py
   scripts/p6_linux_launcher.py
   scripts/test_p6_linux_launcher.py
   scripts/p6_linux_repair.py
@@ -3495,7 +3497,7 @@ source_tests = jobs.fetch('source-checks').fetch('steps').find { |step| step['na
 %w[
   test_p6_linux_launcher test_p6_linux_repair test_p6_linux_acceptance
   test_p6_windows_repair test_windows_arm64_runtime test_windows_fixture_dirs test_windows_fixture_access_probe
-  test_verify_p6_android_observations test_verify_p5_transport_security test_verify_p6_acceptance_gate
+  test_verify_p6_android_observations test_verify_p5_transport_security test_verify_p6_acceptance_gate test_verify_p6_paid_gate
 ].each do |test|
   assert!(File.file?(repo_path(repo_root, "scripts/#{test}.py")) &&
           source_tests && source_tests['if'].nil? && !source_tests['continue-on-error'] &&
