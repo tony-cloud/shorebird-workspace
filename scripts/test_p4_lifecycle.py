@@ -11,6 +11,7 @@ from pathlib import Path
 import shlex
 import shutil
 import ssl
+import stat
 import subprocess
 import tempfile
 from types import SimpleNamespace
@@ -22,6 +23,38 @@ import zipfile
 import p4_lifecycle as live
 import p4_local_scope
 import selection_v3 as wire
+
+
+@contextmanager
+def fixture_ancestor_modes(directory, *, protected):
+    """Use real writable ancestors for rejection, or model one on protected hosts."""
+    writable = []
+    for parent in directory.parents:
+        mode = parent.lstat().st_mode
+        if mode & 0o022 and not mode & stat.S_ISVTX:
+            writable.append(parent)
+    if protected and not writable:
+        yield None
+        return
+    if writable and not protected:
+        yield writable[0]
+        return
+
+    real_lstat = Path.lstat
+
+    def lstat(path):
+        info = real_lstat(path)
+        row = list(info)
+        if protected and path in writable:
+            row[stat.ST_MODE] &= ~0o022
+        elif not protected and path == directory.parent:
+            row[stat.ST_MODE] = (info.st_mode | 0o020) & ~stat.S_ISVTX
+        else:
+            return info
+        return os.stat_result(row)
+
+    with mock_patch.object(Path, 'lstat', lstat):
+        yield directory.parent if not protected else None
 
 
 class LifecycleTests(unittest.TestCase):
@@ -554,16 +587,21 @@ exit 1
             installed.write_bytes(b'other scope')
             with self.assertRaises(live.InputRequired):
                 inspect(None)
-            with self.assertRaisesRegex(live.LifecycleError, 'differs from the independent scope'):
+            with (fixture_ancestor_modes(private, protected=False) as ancestor,
+                  self.assertRaises(p4_local_scope.ScopeError) as failure):
                 inspect(independent)
-            installed.write_bytes(independent.read_bytes())
-            manifest.write_text('')
-            with self.assertRaisesRegex(live.LifecycleError, 'missing from the managed installation inventory'):
-                inspect(independent)
-            manifest.write_text(live.install_toolchain._member_row(install, p4_local_scope.SCOPE_PATH))
-            self.assertEqual(inspect(independent), scope)
-            with self.assertRaises(p4_local_scope.ScopeError):
-                inspect(independent, b'other signer')
+            self.assertEqual(str(failure.exception), f'unprotected ancestor of the independent local P4 scope: {ancestor}')
+            with fixture_ancestor_modes(private, protected=True):
+                with self.assertRaisesRegex(live.LifecycleError, 'differs from the independent scope'):
+                    inspect(independent)
+                installed.write_bytes(independent.read_bytes())
+                manifest.write_text('')
+                with self.assertRaisesRegex(live.LifecycleError, 'missing from the managed installation inventory'):
+                    inspect(independent)
+                manifest.write_text(live.install_toolchain._member_row(install, p4_local_scope.SCOPE_PATH))
+                self.assertEqual(inspect(independent), scope)
+                with self.assertRaises(p4_local_scope.ScopeError):
+                    inspect(independent, b'other signer')
 
             inside_transfer = transfer / independent.name
             inside_transfer.write_bytes(independent.read_bytes())
@@ -576,7 +614,8 @@ exit 1
             with self.assertRaisesRegex(p4_local_scope.ScopeError, 'only real directories and files'):
                 inspect(parsed.local_scope)
             independent.chmod(0o622)
-            with self.assertRaisesRegex(p4_local_scope.ScopeError, 'installer-controlled regular file'):
+            with (fixture_ancestor_modes(private, protected=True),
+                  self.assertRaisesRegex(p4_local_scope.ScopeError, 'installer-controlled regular file')):
                 inspect(independent)
 
     def test_local_record_needs_identical_inventory_and_transfer_bytes(self):
@@ -964,7 +1003,13 @@ class DisposableAppleTests(unittest.TestCase):
                     signed.check_paths(SimpleNamespace(source=path))
                 resolve.assert_not_called()
         with mock_patch.object(live.install_toolchain, 'signed_apple_volume') as check:
-            signed.check_directories(self.args.work_dir, self.args.output)
+            with (fixture_ancestor_modes(self.work, protected=False) as ancestor,
+                  self.assertRaises(live.install_toolchain.InstallError) as failure):
+                signed.check_directories(self.args.work_dir, self.args.output)
+            self.assertEqual(str(failure.exception), f'installer does not control deployment path {ancestor}')
+            check.reset_mock()
+            with fixture_ancestor_modes(self.work, protected=True):
+                signed.check_directories(self.args.work_dir, self.args.output)
             self.assertEqual(check.call_count, 2)
             check.side_effect = live.install_toolchain.InstallError('foreign volume')
             with self.assertRaisesRegex(ValueError, 'foreign volume'):

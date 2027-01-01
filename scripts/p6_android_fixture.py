@@ -17,6 +17,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import zipfile
 
@@ -265,6 +266,7 @@ class Fixture(p4.Lifecycle):
         self.transitions = []
         self.publications = {}
         self.challenge_timings = []
+        self.challenge_lock = threading.Lock()
         self.installed_evidence = 'direct-android-fixture'
         self.fixture_name = 'Android repair'
         for name in (*INPUTS, 'llvm_strip'):
@@ -456,10 +458,18 @@ class Fixture(p4.Lifecycle):
         raise p4.LifecycleError('Android clock did not reach the assigned grant start time')
 
     def before_challenge(self, request, reply):
+        phase = self.phase if self.phase in CHALLENGE_PHASES else 'unexpected'
+        # The recorder handles requests concurrently. Keep the first failure as the
+        # last diagnostic and reject subsequent requests without polling or logging.
+        with self.challenge_lock:
+            require(not self.challenge_timings or self.challenge_timings[-1]['outcome'] == 'ready',
+                    'A previous challenge failed')
+            self.check_challenge_window(phase, request, reply)
+
+    def check_challenge_window(self, phase, request, reply):
         start = time.monotonic()
         deadline = start + 10
         token = CHALLENGE_DEADLINE.set(deadline)
-        phase = self.phase if self.phase in CHALLENGE_PHASES else 'unexpected'
         timing = dict(phase=phase, initial_delta_seconds=None, final_delta_seconds=None,
                       polls=0, outcome='invalid-context')
         try:
@@ -508,6 +518,12 @@ class Fixture(p4.Lifecycle):
                     timing['outcome'] = 'timeout'
             self.challenge_timings.append(timing)
             print('Android challenge timing ' + json.dumps(timing, sort_keys=True), file=sys.stderr, flush=True)
+
+    def require_challenge_windows(self):
+        with self.challenge_lock:
+            require(tuple(item['phase'] for item in self.challenge_timings) == CHALLENGE_PHASES and
+                    all(item['outcome'] == 'ready' for item in self.challenge_timings),
+                    'Expected enrollment and four paid challenge windows')
 
     @staticmethod
     def grant_identity(assigned):
@@ -713,9 +729,7 @@ class Fixture(p4.Lifecycle):
             self.change_eligibility('rollforward')
         with self.stage('reassign-first'):
             recovered = self.paid_step('reassign-first', 'paid-first', 'base', 'offline-regrant')
-            require(tuple(item['phase'] for item in self.challenge_timings) == CHALLENGE_PHASES and
-                    all(item['outcome'] == 'ready' for item in self.challenge_timings),
-                    'Expected enrollment and four paid challenge windows')
+            self.require_challenge_windows()
             self.proxy.before_challenge = None
         with self.stage('paid-repair'):
             result = repair.exercise(self, recovered, p4.tamper_auto_update)

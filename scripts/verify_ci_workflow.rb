@@ -160,9 +160,19 @@ assert!(
   'source-checks must require offline P6 Android tests with Python 3.11 or later, cryptography and PyYAML'
 )
 fixture_lines = android_fixtures.fetch('run').lines.map(&:strip).drop(fixture_setup.length)
-%w[test_p6_android_apk test_p6_android_fixture test_p6_android_publisher test_verify_p6_android_pair].each_with_index do |test, index|
+android_suites = %w[test_p6_android_apk test_p6_android_fixture test_p6_android_publisher test_verify_p6_android_pair]
+android_suites.each_with_index do |test, index|
   assert!(File.file?(repo_path(repo_root, "scripts/#{test}.py")) && fixture_lines[index] == "python3 scripts/#{test}.py -v",
           "source-checks must run scripts/#{test}.py")
+end
+%w[
+  test_challenge_hook_preserves_response_and_only_runs_for_valid_success
+  test_android_update_diagnostics_reject_untrusted_labels
+  test_android_update_failure_records_only_static_categories
+].each_with_index do |test, index|
+  assert!(File.file?(repo_path(repo_root, 'scripts/test_p4_lifecycle.py')) &&
+          fixture_lines[android_suites.length + index] == "python3 scripts/test_p4_lifecycle.py -v LifecycleTests.#{test}",
+          "source-checks must run LifecycleTests.#{test}")
 end
 
 transport_condition = "github.event_name == 'workflow_dispatch' && inputs.full_sdk_build"

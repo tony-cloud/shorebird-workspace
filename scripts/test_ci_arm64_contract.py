@@ -37,6 +37,11 @@ class Arm64WorkflowContractTest(unittest.TestCase):
                       'test_p6_android_publisher', 'test_verify_p6_android_pair'):
             command = f'python3 scripts/{suite}.py -v'
             mutations.append((suite, command, command + ' || true', f'source-checks must run scripts/{suite}.py'))
+        for case in ('test_challenge_hook_preserves_response_and_only_runs_for_valid_success',
+                     'test_android_update_diagnostics_reject_untrusted_labels',
+                     'test_android_update_failure_records_only_static_categories'):
+            command = f'python3 scripts/test_p4_lifecycle.py -v LifecycleTests.{case}'
+            mutations.append((case, command, command + ' || true', f'source-checks must run LifecycleTests.{case}'))
         self.check_controls((label, edit_job(source, 'source-checks', before, after), error)
                             for label, before, after, error in mutations)
 

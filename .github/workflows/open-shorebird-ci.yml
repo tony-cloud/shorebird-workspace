@@ -248,6 +248,9 @@ jobs:
           python3 scripts/test_p6_android_fixture.py -v
           python3 scripts/test_p6_android_publisher.py -v
           python3 scripts/test_verify_p6_android_pair.py -v
+          python3 scripts/test_p4_lifecycle.py -v LifecycleTests.test_challenge_hook_preserves_response_and_only_runs_for_valid_success
+          python3 scripts/test_p4_lifecycle.py -v LifecycleTests.test_android_update_diagnostics_reject_untrusted_labels
+          python3 scripts/test_p4_lifecycle.py -v LifecycleTests.test_android_update_failure_records_only_static_categories
           PYTHONPATH=scripts python3 -m unittest -v \
             test_signed_ios_bootstrap test_signed_ios_installer test_signed_ios_launcher \
             test_signed_ios_overlay test_verify_signed_ios_install test_selection_v3

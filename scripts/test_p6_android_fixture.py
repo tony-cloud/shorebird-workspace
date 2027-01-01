@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import redirect_stderr
 import io
 import json
@@ -9,6 +10,7 @@ import os
 from pathlib import Path
 import subprocess
 import tempfile
+import threading
 from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
@@ -286,6 +288,46 @@ class FixtureTest(unittest.TestCase):
         for call in run.android.command.call_args_list:
             self.assertEqual(call.args, ('challenge-device-time', 'shell', 'date', '+%s'))
         self.assertIsNone(fixture.CHALLENGE_DEADLINE.get())
+
+    def test_extra_challenges_keep_one_failure_and_block_acceptance(self):
+        run, _, _ = self.challenge_clock()
+        run.android.command.return_value = b'100'
+        with redirect_stderr(io.StringIO()) as output:
+            for phase in fixture.CHALLENGE_PHASES:
+                run.phase = phase
+                run.before_challenge(*challenge_pair(run, 100))
+            run.require_challenge_windows()
+            for _ in range(20):
+                with self.assertRaises(p4.LifecycleError):
+                    run.before_challenge(*challenge_pair(run, 100))
+            with self.assertRaises(p4.LifecycleError):
+                run.require_challenge_windows()
+        self.assertEqual(run.android.command.call_count, 5)
+        self.assertEqual(len(run.challenge_timings), 6)
+        self.assertEqual(run.challenge_timings[-1]['outcome'], 'invalid-context')
+        self.assertEqual(output.getvalue().count('Android challenge timing '), 6)
+
+    def test_concurrent_enrollment_challenges_cannot_share_a_phase_or_retry(self):
+        run, _, pair = self.challenge_clock()
+        run.android.command.return_value = b'100'
+        barrier = threading.Barrier(8, timeout=5)
+
+        def attempt(_):
+            barrier.wait()
+            try:
+                run.before_challenge(*pair)
+            except p4.LifecycleError:
+                return False
+            return True
+
+        with redirect_stderr(io.StringIO()) as output, ThreadPoolExecutor(max_workers=8) as pool:
+            self.assertEqual(sum(pool.map(attempt, range(8))), 1)
+            run.phase = 'assign-first'
+            with self.assertRaises(p4.LifecycleError):
+                run.before_challenge(*challenge_pair(run, 100))
+        run.android.command.assert_called_once()
+        self.assertEqual([row['outcome'] for row in run.challenge_timings], ['ready', 'invalid-context'])
+        self.assertEqual(output.getvalue().count('Android challenge timing '), 2)
 
     def test_challenge_rejects_invalid_context_expiry_unavailable_and_bad_clock(self):
         run, _, pair = self.challenge_clock()
