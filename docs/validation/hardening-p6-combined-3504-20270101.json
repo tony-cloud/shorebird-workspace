@@ -1,0 +1,127 @@
+{
+  "errors": [],
+  "p4_matrix_status": "missing",
+  "p5_benchmark_status": "passed_idle",
+  "p5_extraction_status": "passed",
+  "p5_gate_status": "passed_host_and_unit_gate",
+  "p5_multiseed_status": "passed_compiler",
+  "p5_transport_status": "passed_native_and_dart",
+  "production_ready_targets": [],
+  "schema": "open-shorebird.p6-acceptance-report",
+  "targets": {
+    "android-arm64:hardened": {
+      "export_surface_passed": true,
+      "export_surface_status": "passed",
+      "in_place_repair_data_preserved": null,
+      "lifecycle_passed": true,
+      "notes": [
+        "In-place install recorded without app-data preservation evidence."
+      ],
+      "tier": "emulator-or-vm-dev-keys",
+      "toolchain_id": "sha256:da4d461f47ff98008bac31f2352f7d671a04abf06013edfcc39ce04f375fafc3"
+    },
+    "android-arm:hardened": {
+      "export_surface_passed": false,
+      "export_surface_status": "missing",
+      "in_place_repair_data_preserved": null,
+      "lifecycle_passed": false,
+      "notes": [],
+      "tier": "unadvertised",
+      "toolchain_id": null
+    },
+    "android-x64:hardened": {
+      "export_surface_passed": false,
+      "export_surface_status": "missing",
+      "in_place_repair_data_preserved": null,
+      "lifecycle_passed": false,
+      "notes": [],
+      "tier": "unadvertised",
+      "toolchain_id": null
+    },
+    "ios-arm64:hardened": {
+      "export_surface_passed": false,
+      "export_surface_status": "missing",
+      "in_place_repair_data_preserved": null,
+      "lifecycle_passed": false,
+      "notes": [],
+      "tier": "unadvertised",
+      "toolchain_id": null
+    },
+    "linux-arm64:hardened": {
+      "export_surface_passed": false,
+      "export_surface_status": "missing",
+      "in_place_repair_data_preserved": null,
+      "lifecycle_passed": false,
+      "notes": [],
+      "tier": "unadvertised",
+      "toolchain_id": null
+    },
+    "linux-x64:hardened": {
+      "export_surface_passed": false,
+      "export_surface_status": "missing",
+      "in_place_repair_data_preserved": null,
+      "lifecycle_passed": false,
+      "notes": [],
+      "tier": "unadvertised",
+      "toolchain_id": null
+    },
+    "macos-arm64:hardened": {
+      "export_surface_passed": false,
+      "export_surface_status": "missing",
+      "in_place_repair_data_preserved": null,
+      "lifecycle_passed": false,
+      "notes": [],
+      "tier": "unadvertised",
+      "toolchain_id": null
+    },
+    "macos-arm64:hardened-diversified": {
+      "export_surface_passed": false,
+      "export_surface_status": "missing",
+      "in_place_repair_data_preserved": null,
+      "lifecycle_passed": false,
+      "notes": [
+        "Development profiles, host-only tests. No production key custody verified."
+      ],
+      "tier": "host-or-unit-only",
+      "toolchain_id": null
+    },
+    "macos-x64:hardened": {
+      "export_surface_passed": false,
+      "export_surface_status": "missing",
+      "in_place_repair_data_preserved": null,
+      "lifecycle_passed": false,
+      "notes": [],
+      "tier": "unadvertised",
+      "toolchain_id": null
+    },
+    "windows-arm64:hardened": {
+      "export_surface_passed": true,
+      "export_surface_status": "passed",
+      "in_place_repair_data_preserved": true,
+      "lifecycle_passed": true,
+      "notes": [],
+      "tier": "emulator-or-vm-dev-keys",
+      "toolchain_id": "sha256:e0eb550334784e6736c82dbcd7857670e3997184a0b8fe46ffc28396cfa5eb7e"
+    },
+    "windows-x64:hardened": {
+      "export_surface_passed": true,
+      "export_surface_status": "passed",
+      "in_place_repair_data_preserved": true,
+      "lifecycle_passed": true,
+      "notes": [],
+      "tier": "emulator-or-vm-dev-keys",
+      "toolchain_id": "sha256:44e0178a1165dfc48ad3ddf134fdb6c0edc36c7ea896998fbab8a0f9191c21c2"
+    }
+  },
+  "unadvertised_targets": [
+    "android-arm:hardened",
+    "android-x64:hardened",
+    "ios-arm64:hardened",
+    "linux-arm64:hardened",
+    "linux-x64:hardened",
+    "macos-arm64:hardened",
+    "macos-x64:hardened"
+  ],
+  "valid": true,
+  "version": 1
+}

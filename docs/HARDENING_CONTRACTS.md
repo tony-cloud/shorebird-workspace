@@ -1572,6 +1572,7 @@ are unchanged: every P6 path runs only for `hardened` and
 | Engine unit tests, hardened build | the engine compiled with `shorebird_security_profile = "hardened"` and a release-root pin runs its integrity and profile controls | `shorebird_unittests` of a hardened `macos_release_arm64` (local) and the CI leg in §12.6 |
 | Windows host (ARM64 VM) | the Authenticode adapter on a real `WinVerifyTrust` | `windows_adapter_verifies_authenticode_on_the_open_file` and the integrity suite on the Parallels "CWindows 11" VM |
 | Real install, desktop | the gate on a built, installed app: tamper, replace, reinstall, startup cost | `scripts/hardened_lifecycle.py desktop` on macOS arm64 (§12.7) |
+| Windows x64 and ARM64 VMs | offline Pro patch and data survival after signed engine repair | [January 1 Windows results](validation/flutter-3.50.4-windows-20270101.md) (§12.7, disposable keys, separate revisions) |
 | Android ARM64 emulator | signed APK repair and app-private data survival | §12.7 (API 34, SQLite) |
 | Physical device (Android, iOS) | the same on devices | operator action (§12.9); the runbook is `scripts/hardened_lifecycle.py android` / `ios` |
 
@@ -1705,7 +1706,8 @@ Cross-phase receipt aggregation is enforced by
 `scripts/verify_p6_acceptance_gate.py`, which validates P4 matrix, P5
 runtime/benchmark/transport/extraction/multi-seed receipts, P6 export-surface
 verdicts and P6 lifecycle receipts. For in-place repair, use
-`--data-sentinel-file` on desktop and an app-private sentinel on mobile.
+`--data-sentinel-file` on macOS and Linux and an app-private sentinel on
+mobile. Windows requires the post-rotation Pro patch evidence in §12.7.
 The gate separates host, emulator, VM and development-key results from
 physical-device production certification and marks unexercised targets
 as `unadvertised`.
@@ -1768,6 +1770,20 @@ four steps:
 
 It reads the gate's log lines, records the startup-cost samples and writes
 JSON evidence. It exits 0 only if every expectation holds.
+
+On Windows this generic desktop run checks admission only. For signed
+in-place repair, [Windows CI](CI.md#windows-p6-in-place-repair) runs
+`testapps/license_flavor_patch_test/tool/desktop_p4_e2e.py` with
+`--windows-p6-repair --standard-user-launcher <path-to-standard_user_launcher.exe>`.
+The driver matches the app's post-rotation selection to the grant issued to
+that installation, then stops the online services. On the VM, a standard
+user must run the same Pro patch offline at least five times before repair
+and equally often afterward. Both mutations must fail before Dart starts.
+The gate requires the same grant and data sentinel, matching final-host
+verification before and after repair, the engine's Authenticode signer and
+a passing export verdict. CI validates the P4 receipt, then runs
+`scripts/verify_p6_acceptance_gate.py` with `--require-in-place-repair` for
+`windows-<arch>:hardened`.
 
 By default the mobile runners uninstall before the baseline and each
 variant change. Supply `--in-place-repair` before `android` or `ios` to
@@ -1839,10 +1855,12 @@ These actions require operator keys, production inputs or physical devices.
       `scripts/hardened_lifecycle.py --output ios.json ios --app Runner.app --bundle-id <id> --device <udid> --identity "<Apple Development identity>"`.
       It uses `xcrun devicectl`. The re-signed mutated copies need a
       development profile that covers the device.
-- [ ] **Windows and Linux installs.** Run
+- [ ] **Windows and Linux admission.** Run
       `scripts/hardened_lifecycle.py --output windows.json desktop --platform windows --app build\windows\arm64\runner\Release`
-      on a Windows host with an Authenticode-signed `flutter_windows.dll`,
-      and the `linux` equivalent on a Linux bundle.
+      on a physical Windows host with an Authenticode-signed `flutter_windows.dll`,
+      and the `linux` equivalent on a Linux bundle. Physical Windows repair
+      and production signing remain unverified. The VM results in §12.1
+      qualify only for `emulator-or-vm-dev-keys`.
 - [ ] **Startup cost on devices.** These are the `startup_cost` samples in
       the Android and iOS evidence. Compare them with the macOS figures in
       §12.7.
