@@ -34,20 +34,52 @@ data and paid patch after authority rotation. Both targets earned
 matrix at one revision remain open.
 
 The [combined gate](validation/hardening-p6-combined-3504-20270101.json)
-passed all five P5 checks with the idle benchmark required. Only Android
-ARM64 lacked paid repair evidence among the three lifecycle receipts.
-The combined check used no P4 matrix.
+passed all five P5 checks with the idle benchmark required. It used the
+Android admission fixture and included neither the separate Android paid
+repair receipts below nor a P4 matrix.
 
 ## Flutter 3.50.4 Android ARM64 on 2027-01-01
 
-The [hardened fixture](validation/flutter-3.50.4-android-arm64-20270101.md)
+The [paid patch runs](validation/flutter-3.50.4-android-paid-20270101.md)
+passed the hardened lifecycle and export checks with both
+[SQLite](validation/android-paid-3504-20270101/sqlite/p6-android-gate.json)
+and [PostgreSQL 15.14](validation/android-paid-3504-20270101/postgres/p6-android-gate.json).
+On separate API 34 emulators, each app rejected an unsigned artifact
+statement and kept paid patch 1. Altering the configuration or engine
+forced the bundled base. Reinstalling the original signed APK in place
+restored `paid-first` offline with the same grant and app-private data.
+
+The [paired report](validation/android-paid-3504-20270101/pair.json)
+records workspace `892be08` and the six pins shared with CI fixture
+`7db4a1f`. Both runs used Flutter `d3e05ed`, Dart SDK `e5239ac`,
+depot_tools `e154c8e`, Shorebird `b6da772`, server `e0c89a0` and updater
+`1238364`. The [direct APK procedure](HARDENING_P6_ANDROID_FIXTURE.md)
+used disposable keys and software AndroidKeyStore. The unsigned receipts
+support only `emulator-or-vm-dev-keys`. They cover no managed SDK or CLI
+lifecycle, P4 matrix, physical hardware or production signing.
+An earlier paid activation failure in a dirty checkout remains unexplained.
+Neither clean run reproduced it.
+
+The separate [admission fixture](validation/flutter-3.50.4-android-arm64-20270101.md)
 passed five launches before and five after an in-place reinstall on an API 34
 emulator. The updater refused both altered APKs. All 12 launches showed
 the [same captured 720 × 400 region](validation/hardening-p6-android-screen-3504-20270101.png). The
 [P6 gate](validation/hardening-p6-android-gate-3504-20270101.json) recorded
-`emulator-or-vm-dev-keys` and left paid repair and physical device acceptance
-open. The separate [Mach-O measurements](validation/hardening-p6-macho-3504-20270101.json)
+`emulator-or-vm-dev-keys` for admission alone.
+The [Mach-O measurements](validation/hardening-p6-macho-3504-20270101.json)
 cover a running native probe and disk reads of a legacy framework only.
+
+## Flutter 3.50.4 P5 host checks on 2027-01-01
+
+The [macOS ARM64 host runs](validation/flutter-3.50.4-p5-20270101.md)
+at `9dba83f` passed all 12 encrypted runtime cases, six each for canonical
+and diversified builds. The diversified runtime rejected canonical and
+foreign-profile patches without changing the original values. The strict
+idle benchmark passed the startup, CPU and peak RSS budgets across 100
+cold processes per variant. At `892be08`, 16 seeds produced 16 distinct
+component bodies and repeating a seed reproduced identical bytes.
+These development-profile checks measured no device frame times and
+establish neither extraction resistance nor production readiness.
 
 ## Flutter 3.50.4 transport checks on 2027-01-01
 
@@ -65,6 +97,8 @@ changed before the final 17-check probe at `12383642`.
 All 32 gate tests passed on each of Python 3.12.11, 3.13.7 and 3.15.1.
 The [transport-only P6 report](validation/hardening-p6-transport-3504-20270101.json)
 recorded `passed_native_and_dart` and left every target unadvertised.
+[Source CI](https://github.com/tony-cloud/shorebird-workspace/actions/runs/53139869225/job/164554953352)
+at `9dba83f` reproduced both the P5 and P6 transport receipts unchanged.
 These checks did not verify app or plugin transports, production pins,
 public dependency isolation or artifact admission. Paid repair requires
 separate lifecycle evidence.
@@ -207,7 +241,7 @@ All targets below require the full lifecycle and variant sequence above.
 
 | App target | Release/publication/activation | Offline and key/tamper recovery | Rollback / rollforward | Native FFI, loader and key storage | Variant round trip preserving data | Current acceptance |
 | --- | --- | --- | --- | --- | --- | --- |
-| Android ARM64 | ANDROID-1 release→publish→download→activate passed twice on a native arm64-v8a emulator at the current candidate pins | ANDROID-1 offline content, missing/wrong-key fallback and recovery, signature/ciphertext tamper with real redownload, platform-clock lease expiry and stale-response rejection passed (combined nonce/epoch/signature limitation) | ANDROID-1 enterprise rollback→signed free, rollforward without implicit paid restoration and explicit reauthorization passed | Emulator only: no physical-device, hardware-backed AndroidKeyStore or MTE claim; physical ARM64 hardware run still required | ANDROID-1 free/pro/enterprise loops on one disposable package with baseline package preserved | Incomplete; emulator runtime passed, physical device and final CI pending |
+| Android ARM64 | ANDROID-1 release→publish→download→activate passed twice on a native arm64-v8a emulator at the current candidate pins | ANDROID-1 offline content, missing/wrong-key fallback and recovery, signature/ciphertext tamper with real redownload, platform-clock lease expiry and stale-response rejection passed (combined nonce/epoch/signature limitation) | ANDROID-1 enterprise rollback→signed free, rollforward without implicit paid restoration and explicit reauthorization passed | Emulator only. Physical ARM64 hardware, hardware-backed AndroidKeyStore and MTE remain unverified | ANDROID-1 free/pro/enterprise loops on one disposable package with baseline package preserved. Separate [3.50.4 direct APK runs](validation/flutter-3.50.4-android-paid-20270101.md) preserved the paid grant and private data through in-place repair with SQLite and PostgreSQL | Incomplete. Emulator runtime passed, physical device and final CI pending |
 | Android ARMv7 | CI-9 engine build passed | Unproven | Unproven | App runtime unproven | V2 fixture implemented; runtime unproven | Incomplete |
 | Android x64 | CI-9 engine build passed | Unproven | Unproven | App runtime unproven | V2 fixture implemented; runtime unproven | Incomplete |
 | iOS ARM64, physical device, no JIT/debugger | IOS-5 distribution-signed release→publish→download→cold activate passed at the current candidate pins | IOS-5 both paid key failures/recovery, four tamper repairs, offline paid, real lease expiry and delivered old-response replay rejection passed; IOS-4's replay clock failure is superseded for these pins | IOS-5 authenticated rollback→free, rollforward without implicit paid restoration, explicit paid reauthorization and final signed/offline free passed | IOS-5 40 paid reports with 16 FFI checks and 41 free with 3; same original signed executable and 14 native exports; keys in native Keychain | IOS-5 free/pro/enterprise loops, schema 1→3 and sentinel/fields preserved across 81 reports in one installation | IOS-5 runtime passed at the current candidate pins; final integration-revision CI and the other targets remain unqualified |

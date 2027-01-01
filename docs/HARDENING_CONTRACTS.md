@@ -18,7 +18,8 @@ documents use v3; legacy and hardened outputs are unchanged byte for byte.
 The November 9 P6 tooling is described in §12. The December 29 P4 server
 and client matrix passed for the four combinations in §10.9. The
 [acceptance matrix](ACCEPTANCE_MATRIX.md) separates those runs from the
-December 30 host, static and emulator checks. Production and device actions
+December 30 host, static and emulator checks and the January 1 Flutter
+3.50.4 repair runs on Android and Windows. Production and device actions
 remain in §12.9. See the [original P0 evidence](HARDENING_P0_EVIDENCE.md).
 
 Machine-checkable parts:
@@ -1573,14 +1574,15 @@ are unchanged: every P6 path runs only for `hardened` and
 | Windows host (ARM64 VM) | the Authenticode adapter on a real `WinVerifyTrust` | `windows_adapter_verifies_authenticode_on_the_open_file` and the integrity suite on the Parallels "CWindows 11" VM |
 | Real install, desktop | the gate on a built, installed app: tamper, replace, reinstall, startup cost | `scripts/hardened_lifecycle.py desktop` on macOS arm64 (§12.7) |
 | Windows x64 and ARM64 VMs | offline Pro patch and data survival after signed engine repair | [January 1 Windows results](validation/flutter-3.50.4-windows-20270101.md) (§12.7, disposable keys, separate revisions) |
-| Android ARM64 emulator | signed APK repair and app-private data survival | §12.7 (API 34, SQLite) |
+| Android ARM64 emulators | offline paid patch, grant and app-private data survival after signed APK repair | [January 1 Android results](validation/flutter-3.50.4-android-paid-20270101.md) (§12.7, API 34, SQLite and PostgreSQL) |
 | Physical device (Android, iOS) | the same on devices | operator action (§12.9); the runbook is `scripts/hardened_lifecycle.py android` / `ios` |
 
 The November host fixtures used DEVELOPMENT-ONLY trust material. The
 [December 30 universal macOS check](validation/hardening-p6-macos-universal-20261230.json)
 inspected existing ARM64 and x64 engine slices and found 292 exports in
-each. It did not launch an app. The Android emulator run in §12.7 used
-the previous signed P4 producer. Production key custody remains unverified.
+each. It did not launch an app. The December 30 Android emulator run in
+§12.7 used the previous signed P4 producer. Production key custody remains
+unverified.
 
 ### 12.2 Android engine measurement
 
@@ -1788,6 +1790,25 @@ a passing export verdict. CI validates the P4 receipt, then runs
 By default the mobile runners uninstall before the baseline and each
 variant change. Supply `--in-place-repair` before `android` or `ios` to
 skip all uninstalls, including the first. Android uses `adb install -r`.
+
+On January 1 the [Flutter 3.50.4 paid fixture](HARDENING_P6_ANDROID_FIXTURE.md)
+ran on two API 34 ARM64 emulators at workspace `892be08`. The
+[paired report](validation/android-paid-3504-20270101/pair.json) records
+the same six component pins as CI fixture `7db4a1f`, including Flutter
+`d3e05ed`, server `e0c89a0` and updater `1238364`. The
+[SQLite](validation/android-paid-3504-20270101/sqlite/p6-android-repair.json)
+and [PostgreSQL 15.14](validation/android-paid-3504-20270101/postgres/p6-android-repair.json)
+runs each rejected an unsigned artifact statement before delivery and
+kept the original grant. Both mutations produced the refusal codes above
+and rendered `base`. Reinstalling the original signed APK in place
+restored patch 1 (`paid-first`) offline under the same grant. The private
+data sentinel matched across all four repair launches in each run.
+
+Both direct APK runs passed the export and lifecycle gates with disposable
+keys and software AndroidKeyStore. The unsigned receipts support only
+`emulator-or-vm-dev-keys`. They do not cover a managed SDK or CLI lifecycle,
+physical devices, production signing or a P4 matrix. The two admission
+samples per database do not establish a startup benchmark.
 
 The [December 30 Android repair](validation/hardening-p6-android-repair-20261230.json)
 ran at `df3e731` with SQLite on an API 34 ARM64 emulator. The updater
