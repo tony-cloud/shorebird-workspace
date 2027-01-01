@@ -1,0 +1,129 @@
+{
+  "errors": [
+    "P5 benchmark: P5 benchmark exceeded performance budgets: cold_start_inproc_within_budget"
+  ],
+  "p4_matrix_status": "missing",
+  "p5_benchmark_status": "over_budget",
+  "p5_extraction_status": "missing",
+  "p5_gate_status": "missing",
+  "p5_multiseed_status": "missing",
+  "p5_transport_status": "missing",
+  "production_ready_targets": [],
+  "schema": "open-shorebird.p6-acceptance-report",
+  "targets": {
+    "android-arm64:hardened": {
+      "export_surface_passed": false,
+      "export_surface_status": "missing",
+      "in_place_repair_data_preserved": null,
+      "lifecycle_passed": false,
+      "notes": [],
+      "tier": "unadvertised",
+      "toolchain_id": null
+    },
+    "android-arm:hardened": {
+      "export_surface_passed": false,
+      "export_surface_status": "missing",
+      "in_place_repair_data_preserved": null,
+      "lifecycle_passed": false,
+      "notes": [],
+      "tier": "unadvertised",
+      "toolchain_id": null
+    },
+    "android-x64:hardened": {
+      "export_surface_passed": false,
+      "export_surface_status": "missing",
+      "in_place_repair_data_preserved": null,
+      "lifecycle_passed": false,
+      "notes": [],
+      "tier": "unadvertised",
+      "toolchain_id": null
+    },
+    "ios-arm64:hardened": {
+      "export_surface_passed": false,
+      "export_surface_status": "missing",
+      "in_place_repair_data_preserved": null,
+      "lifecycle_passed": false,
+      "notes": [],
+      "tier": "unadvertised",
+      "toolchain_id": null
+    },
+    "linux-arm64:hardened": {
+      "export_surface_passed": false,
+      "export_surface_status": "missing",
+      "in_place_repair_data_preserved": null,
+      "lifecycle_passed": false,
+      "notes": [],
+      "tier": "unadvertised",
+      "toolchain_id": null
+    },
+    "linux-x64:hardened": {
+      "export_surface_passed": false,
+      "export_surface_status": "missing",
+      "in_place_repair_data_preserved": null,
+      "lifecycle_passed": false,
+      "notes": [],
+      "tier": "unadvertised",
+      "toolchain_id": null
+    },
+    "macos-arm64:hardened": {
+      "export_surface_passed": false,
+      "export_surface_status": "missing",
+      "in_place_repair_data_preserved": null,
+      "lifecycle_passed": false,
+      "notes": [],
+      "tier": "unadvertised",
+      "toolchain_id": null
+    },
+    "macos-arm64:hardened-diversified": {
+      "export_surface_passed": false,
+      "export_surface_status": "missing",
+      "in_place_repair_data_preserved": null,
+      "lifecycle_passed": false,
+      "notes": [],
+      "tier": "unadvertised",
+      "toolchain_id": null
+    },
+    "macos-x64:hardened": {
+      "export_surface_passed": false,
+      "export_surface_status": "missing",
+      "in_place_repair_data_preserved": null,
+      "lifecycle_passed": false,
+      "notes": [],
+      "tier": "unadvertised",
+      "toolchain_id": null
+    },
+    "windows-arm64:hardened": {
+      "export_surface_passed": false,
+      "export_surface_status": "missing",
+      "in_place_repair_data_preserved": null,
+      "lifecycle_passed": false,
+      "notes": [],
+      "tier": "unadvertised",
+      "toolchain_id": null
+    },
+    "windows-x64:hardened": {
+      "export_surface_passed": false,
+      "export_surface_status": "missing",
+      "in_place_repair_data_preserved": null,
+      "lifecycle_passed": false,
+      "notes": [],
+      "tier": "unadvertised",
+      "toolchain_id": null
+    }
+  },
+  "unadvertised_targets": [
+    "android-arm64:hardened",
+    "android-arm:hardened",
+    "android-x64:hardened",
+    "ios-arm64:hardened",
+    "linux-arm64:hardened",
+    "linux-x64:hardened",
+    "macos-arm64:hardened",
+    "macos-arm64:hardened-diversified",
+    "macos-x64:hardened",
+    "windows-arm64:hardened",
+    "windows-x64:hardened"
+  ],
+  "valid": false,
+  "version": 1
+}

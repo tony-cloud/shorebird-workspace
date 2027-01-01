@@ -1,0 +1,213 @@
+{
+  "source_receipts_sha256": {
+    "build": "0bf80b2269ca0848fadf50ef178f15c05554139c849a2b928e9153105ddea766",
+    "verified_run": "571ceac5048f60badae88347326b44e0a01a318824ec6bc0bc08035bc339ac41"
+  },
+  "build_b": {
+    "workspace": "f26254da91b3cd2f00ef4e9b40a52263c3f33caa",
+    "dart_sdk": "e5239acff8f2e3ec3cc2cc90aa072ae44cff5b32",
+    "bootstrap_version": "Dart SDK version: 3.14.4 (stable) (Wed Dec 30 08:15:26 2026 +0800) on \"macos_arm64\"",
+    "bootstrap_sha256": "5f921b9707b26bfe1963f82c1df3b6628beb7d11b7ac542ef7b24a4375e2cf73",
+    "package_config_sha256": "972664d307a204f9f1035466f130a0a86e92bfe631e6fba31d8708bdd20467f1",
+    "profile_b": "sha256:adfec2fc7603a8bf27e158ca19ca6c90b7ad4e4e9ab3f3d3cbc5aec90e8bd676",
+    "artifacts": {
+      "args.gn": "5c4295899f386cf8897df3c1e152d8d76e4b9a69ddded3314de90491f255df2c",
+      "dart": "a5c869ffa5e84c7dff77b7b996188946c4955d0bce8e17b8729af60d3311a647",
+      "dartvm": "381781d88658025a479f7f4c664bdce17f7b15485c811ddac8739eba9bd7e5e1",
+      "gen_snapshot": "de5bca35ab41b20e1f9e9d6d784df89823b9ceef4790a6d68c7c2c72d26a545f",
+      "gen_snapshot_product": "be24fbdc7be03dccfd3cd3a834b2feedd5f1417daffe33520a8f64c96f994258",
+      "vm_platform.dill": "9a861a4ff4b0ad24bf25d6a11c4b319075ceae2dd1a0faa88afe86259aef44dc",
+      "vm_platform_product.dill": "7ca84e83a164d85ac0776240023622c50273b51a901f3a7d424f0a5cc7894c1e",
+      "libdart_engine_aot_shared.dylib": "ff11f1f7318d755accebecf6ccafcec9f8010fc4c687527d8a4d6935c5be830f",
+      "libdart_engine_aot_shared_product.dylib": "62849b634476370fd44812864b2959909517fba2ba54781b81ee9c09bec54be1",
+      "product_full_ffi_test": "6d4b44fd36e7740ce5b9502f17bcfdd86ddf79aa3ce5f0cae8732a0620f863e7",
+      "dartaotruntime": "4f6e6be2310b6213329c35579104d04374909c6a64849aa5b49dbee4f04b7e02",
+      "dartaotruntime_product": "d5f6c4707bf1a1788991b2858ce84fc4f612b3502724ff000fcb281720f205f5"
+    },
+    "ninja_exit": 0,
+    "ninja_steps": 4368
+  },
+  "start": {
+    "workspace": "bf9a06a7d1c03dd13d82fab276654d253d5672e0",
+    "dart-sdk": "e5239acff8f2e3ec3cc2cc90aa072ae44cff5b32",
+    "shorebird": "b6da772289a703bda61f556ebd2a4af7a31b19a8",
+    "flutter": "d3e05edbf6a60122a6d1aa57bd1f34e498c91419",
+    "updater": "12383642eac4d63a6ca8ee0baa0bd52198c80303"
+  },
+  "end": {
+    "workspace": "bf9a06a7d1c03dd13d82fab276654d253d5672e0",
+    "dart-sdk": "e5239acff8f2e3ec3cc2cc90aa072ae44cff5b32",
+    "shorebird": "b6da772289a703bda61f556ebd2a4af7a31b19a8",
+    "flutter": "d3e05edbf6a60122a6d1aa57bd1f34e498c91419",
+    "updater": "12383642eac4d63a6ca8ee0baa0bd52198c80303"
+  },
+  "inputs_rechecked": true,
+  "profile_ids": {
+    "A": "sha256:832856d0bed27833434e3f26b65d03cedc313f9850c2577ca7565c4dc644f46d",
+    "B": "sha256:adfec2fc7603a8bf27e158ca19ca6c90b7ad4e4e9ab3f3d3cbc5aec90e8bd676"
+  },
+  "build_artifact_sha256": {
+    "A": {
+      "args.gn": "c88b809935759b3062c46038eec60ea69b159c45c9a7d5c9a9a481570057f51c",
+      "dart": "141ade6ea292af67c7045b5b83c07e0bfd401588579beba2ac95f7f19cb93966",
+      "dartvm": "34e465a64ad1919130494b8d27ac7e009da93fb73a30f4e5cf5b4151f5340c91",
+      "gen_snapshot": "f11c29b6da2c64a3ff9aa8f7a9d8fbf96b06db02aa9aa3f0324b85ad3b34dc54",
+      "gen_snapshot_product": "fcf967c8b78923ae7efee37e89c7bb777ce8acad9f123a82d7e57e0c0a881fbf",
+      "vm_platform.dill": "9a861a4ff4b0ad24bf25d6a11c4b319075ceae2dd1a0faa88afe86259aef44dc",
+      "vm_platform_product.dill": "7ca84e83a164d85ac0776240023622c50273b51a901f3a7d424f0a5cc7894c1e",
+      "libdart_engine_aot_shared.dylib": "fd90433c9d2a7af54c11447c0b540ed9e63f030bf9deb5431e76bdd93b57de5f",
+      "libdart_engine_aot_shared_product.dylib": "098ff2b7cb5d671ba92af3c2cb6261ce43a9c6639c877caee18e598eba8d3dc1",
+      "product_full_ffi_test": "ead2b6dd121ac732df3a37a52599463670ae8b83dc2b0621a536c72602e09ea4",
+      "dartaotruntime": "5f2c7b683e884d14542de10b98ed5efbb8000585db58cf25a987f41f9ebb569f",
+      "dartaotruntime_product": "07392920740cabb00318e79f12fe4e438ffa6383e01353fb283995b706469c77"
+    },
+    "B": {
+      "args.gn": "5c4295899f386cf8897df3c1e152d8d76e4b9a69ddded3314de90491f255df2c",
+      "dart": "a5c869ffa5e84c7dff77b7b996188946c4955d0bce8e17b8729af60d3311a647",
+      "dartvm": "381781d88658025a479f7f4c664bdce17f7b15485c811ddac8739eba9bd7e5e1",
+      "gen_snapshot": "de5bca35ab41b20e1f9e9d6d784df89823b9ceef4790a6d68c7c2c72d26a545f",
+      "gen_snapshot_product": "be24fbdc7be03dccfd3cd3a834b2feedd5f1417daffe33520a8f64c96f994258",
+      "vm_platform.dill": "9a861a4ff4b0ad24bf25d6a11c4b319075ceae2dd1a0faa88afe86259aef44dc",
+      "vm_platform_product.dill": "7ca84e83a164d85ac0776240023622c50273b51a901f3a7d424f0a5cc7894c1e",
+      "libdart_engine_aot_shared.dylib": "ff11f1f7318d755accebecf6ccafcec9f8010fc4c687527d8a4d6935c5be830f",
+      "libdart_engine_aot_shared_product.dylib": "62849b634476370fd44812864b2959909517fba2ba54781b81ee9c09bec54be1",
+      "product_full_ffi_test": "6d4b44fd36e7740ce5b9502f17bcfdd86ddf79aa3ce5f0cae8732a0620f863e7",
+      "dartaotruntime": "4f6e6be2310b6213329c35579104d04374909c6a64849aa5b49dbee4f04b7e02",
+      "dartaotruntime_product": "d5f6c4707bf1a1788991b2858ce84fc4f612b3502724ff000fcb281720f205f5"
+    }
+  },
+  "tooling_dart_sha256": "5f921b9707b26bfe1963f82c1df3b6628beb7d11b7ac542ef7b24a4375e2cf73",
+  "tooling_version": "Dart SDK version: 3.14.4 (stable) (Wed Dec 30 08:15:26 2026 +0800) on \"macos_arm64\"",
+  "packages": {
+    "dart-sdk": {
+      "count": 198,
+      "sha256": "972664d307a204f9f1035466f130a0a86e92bfe631e6fba31d8708bdd20467f1"
+    },
+    "shorebird": {
+      "count": 112,
+      "sha256": "227250c12cca192e8a38ee8dcf18fb1d64d610cc6b21a4bb0652b115cb2146b8"
+    }
+  },
+  "script_sha256": {
+    "scripts/verify_encrypted_aot_runtime.py": "95a10c859ece49c4564aee824a802f501fa1692984b466a6f9c0d3ac4bfee7f9",
+    "scripts/diversification_profile.py": "f696ece6e8bc83079cf17ac3b3f72d3a8b8b747b63bd4d9c41ab5f00f16cae5d",
+    "dart-sdk/tools/test_aot_bytecode_patch.py": "832e7c2f53b150d08b217dd1972bd4bcab69fe1a070dc6ebdcec3127e5c1e20b",
+    "dart-sdk/tools/test_aot_structural_patch.py": "52fd0d08e529be1ec726ede828f552d87313e98783fab0b85c807840b511e9e8",
+    "dart-sdk/tools/test_aot_full_replacement.py": "d2ac4079148d026cfd46c17d4ed877829d6706c0ea27642dd4cff5d8bfb90c75",
+    "dart-sdk/tools/test_aot_full_replacement_ffi.py": "7fafeeaccc8ec98998fafcfe06462811912954e0af57b20c8ec1818f8ae1b802"
+  },
+  "results": {
+    "body": {
+      "exit": 0,
+      "seconds": 142.6,
+      "verified": true,
+      "stdout_sha256": "d445e1b5a14387ba8ee69aba258c6ad2e45cdba9d8bed75d4b78082a2f32b6b1",
+      "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "structural": {
+      "exit": 0,
+      "seconds": 78.06,
+      "verified": true,
+      "stdout_sha256": "fe900956c1373e4a2e80413ea9497f0e5c6e341c03be24024a692a7a7890906f",
+      "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "structural-product": {
+      "exit": 0,
+      "seconds": 78.13,
+      "verified": true,
+      "stdout_sha256": "935cc427d0f89aeb55cc5bf02b6da4a2b693ec5c4472bcb9f2a20f2d51f573b1",
+      "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "full": {
+      "exit": 0,
+      "seconds": 70.78,
+      "verified": true,
+      "stdout_sha256": "251c36cb46a67fe7d64196ec98dc2cfce3ffde32eafa6031a021e61ee31d985c",
+      "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "full-product": {
+      "exit": 0,
+      "seconds": 65.42,
+      "verified": true,
+      "stdout_sha256": "251c36cb46a67fe7d64196ec98dc2cfce3ffde32eafa6031a021e61ee31d985c",
+      "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "ffi": {
+      "exit": 0,
+      "seconds": 72.32,
+      "fresh_base_recoveries": 64,
+      "verified": true,
+      "stdout_sha256": "6f186ce951351a450482a9adaa1dc364856938bfedc0abb1848ad98dec3ab6ed",
+      "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "host_acceptance_sha256": "914605fbcba6fb8ebd5b98592dfb99227fc8232d83f92b409435f7d73d70a6c8"
+    },
+    "vm-B-foreign-A": {
+      "exit": 0,
+      "seconds": 139.25,
+      "markers": {
+        "foreign-profile.bytecode:": true,
+        "canonical.bytecode:": true,
+        "Bytecode for another profile refused before any body changed.": true,
+        "AOT caller observed ordinary function replacement; rejected patches preserved prior bodies.": true
+      },
+      "profile_refusals": 2,
+      "patch_hashes": {
+        "valid.bytecode": "4919c75e69deeb9f8a45c0b4305db39d4efe370bb7d7f9648e37bdcae1ff1354",
+        "baseline.bytecode": "79bd9f6764073625d4dc0103259b8c065cd8c87f196a1ea6516f09c35844b8f4",
+        "unsupported-version.bytecode": "69514fc90c391ae5a1e6386c94c3a4fda1bbaaa142c99921a2d2f3d112f5eac7",
+        "truncated.bytecode": "1f96d62067bbc142bba01243ee5e146c8e9eb52a88db3a6f27446a47eff35f87",
+        "foreign-baseline.bytecode": "a567ac36da7e7101fbd2b8b89f3f9c2849969fd7d1350a9fa2c3ab70e65e8ee7",
+        "canonical-baseline.bytecode": "69aa00126f305840e176f9921f4a17625024a284261ad918c3e71989a301e6f9",
+        "tfa.bytecode": "d50f0a2fb01d3b39c88abb6f36d706c9b85cab4c077365573db0ffbeebfa0341",
+        "foreign-profile.bytecode": "bb5fa715c23417d9e5139889448eacd985a926e855d5ab094337d2e0187b196f",
+        "signature.bytecode": "9130f9c01c30264372fbcb5f16c2a83e8a9ca11f354a7c5461258a45d19b5b72",
+        "canonical.bytecode": "2656454b3dd313e53eacdcc7ef1fb919a87e8cfeaf8faa26cf39b3a11f4d6557",
+        "new-function.bytecode": "c714d44f3c5d53879b56e6f5614749fcd175e60937cbb8f9f4bebdb185055766"
+      },
+      "verified": true,
+      "stdout_sha256": "590a3d553cdab9c02e1637dde63503d311b01dff58f1bae8f75836ccf53e1b60",
+      "stderr_sha256": "7e52b7c81dc7c0abe24f08f87d86cf95c09124e2797d3e3c592865dd8374b790",
+      "probe_values": [
+        1,
+        2,
+        2,
+        2,
+        2
+      ]
+    },
+    "vm-A-foreign-B": {
+      "exit": 0,
+      "seconds": 144.1,
+      "markers": {
+        "foreign-profile.bytecode:": true,
+        "canonical.bytecode:": true,
+        "Bytecode for another profile refused before any body changed.": true,
+        "AOT caller observed ordinary function replacement; rejected patches preserved prior bodies.": true
+      },
+      "profile_refusals": 2,
+      "patch_hashes": {
+        "valid.bytecode": "0a6e23458707b03f220f6c05a04461c5f36fe81ca04ff7c1f903afb972019d91",
+        "baseline.bytecode": "48eea44367f1e9688b9d02dd5a1695c00d0753f311c2418c232ca8b4f7aef4b1",
+        "unsupported-version.bytecode": "8cc8f17884e07d9c101900ac7ec088b28d793d479833a03ee2898a0fdc2fca2f",
+        "truncated.bytecode": "ac70655e9b3d377e7e9694bdfec148275573472e9e148733525a44aff8820b6c",
+        "foreign-baseline.bytecode": "65593f600ba4077f3294cd0a496ef7ad9115a5376321c5836a202616b045fcc5",
+        "canonical-baseline.bytecode": "7b96d9c51e20c7ebe4c5979cdd92f573d0019a22fdb61f0223dabc5b98d2d07a",
+        "tfa.bytecode": "7443616c9577e6a6acbc523ce19acbdf8e48d1d17f20252ab1cd4ccfa397b24c",
+        "foreign-profile.bytecode": "5eb16cd9c622b2587638fb1fd850171ff60032daaf43d0f631188002647a5edb",
+        "signature.bytecode": "eb3c7fb9b28942ba60c3a5f115e22244cdd75ec5ff0ef770addd849aff20398d",
+        "canonical.bytecode": "e6233ec2865a065e4dc26124f9a88bac23a79b22bad3807fbb87d8d88318ec9b",
+        "new-function.bytecode": "597105ed07604d0b8003205638550ced92c320d61309a279af0c3aa171e13da1"
+      },
+      "verified": true,
+      "stdout_sha256": "23267f0cb9e9469a59db8c0ea39dc2377b6c3d9f1e9a32efaab395f0ee240e19",
+      "stderr_sha256": "84ea72febb9ced1a697ab3912a02da8dc2f84e337c46ea227a64dadddafd4e46",
+      "probe_values": [
+        1,
+        2,
+        2,
+        2,
+        2
+      ]
+    }
+  }
+}

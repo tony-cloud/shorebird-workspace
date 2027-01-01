@@ -41,20 +41,26 @@ repair receipts below nor a P4 matrix.
 ## Flutter 3.50.4 Android ARM64 on 2027-01-01
 
 The [v2 transition runs](validation/flutter-3.50.4-android-transitions-20270101.md)
-passed 18 launches each with SQLite and PostgreSQL 15.14 on ARM64 emulators.
-The [paired receipts](validation/android-transitions-3504-20270101/pair.json)
-record clean workspace `3d76310` with the same six component pins as v1.
+passed 18 launches per database on ARM64 emulators with SQLite and
+PostgreSQL 15.14 at both [`3d76310`](validation/android-transitions-3504-20270101/pair.json)
+and [`bf9a06a`](validation/android-transitions-3504-bf9a06a/pair.json).
+Both revisions used the six v1 component pins listed below. Both pairs
+passed strict verification with `--require-transitions`.
+[Source CI](https://github.com/tony-cloud/shorebird-workspace/actions/runs/53147898595/job/164580228254)
+passed the Android pair checks and three targeted P4 tests.
+
 Each app switched from `paid-first` to `paid-second` and back to the lower
 patch number. Rollback selected signed free `BASE`. Rollforward restored
 eligibility but left `BASE` active until an explicit regrant restored
 `paid-first`. Each app rejected the unsigned statement and recovered
-`paid-first` offline after in-place repair with the same regrant and
+`paid-first` offline after in-place repair with the same epoch 6 grant and
 private data. These direct APK runs qualify only for
 `emulator-or-vm-dev-keys`. They cover no P4 matrix, managed SDK or CLI
 lifecycle, physical hardware or production signing.
 
 An earlier SQLite attempt at `a5d4bd8` failed after challenge and before
-redemption. The cause remains unknown. Neither successful run showed lag.
+redemption. The cause remains unknown. The driver observed no clock lag
+in either successful pair.
 
 The [v1 paid patch runs](validation/flutter-3.50.4-android-paid-20270101.md)
 passed the hardened lifecycle and export checks with both
@@ -89,11 +95,24 @@ cover a running native probe and disk reads of a legacy framework only.
 
 The [macOS ARM64 host runs](validation/flutter-3.50.4-p5-20270101.md)
 at `9dba83f` passed all 12 encrypted runtime cases, six each for canonical
-and diversified builds. The diversified runtime rejected canonical and
-foreign-profile patches without changing the original values. The strict
-idle benchmark passed the startup, CPU and peak RSS budgets across 100
-cold processes per variant. At `892be08`, 16 seeds produced 16 distinct
+and diversified profile A builds. Profile A
+[passed the strict idle benchmark](validation/hardening-p5-benchmark-idle-3504-20270101.json)
+for startup, CPU and peak RSS across 100 cold processes per variant.
+At `892be08`, 16 seeds produced 16 distinct
 component bodies and repeating a seed reproduced identical bytes.
+
+[Profile B](validation/hardening-p5-profile-b-3504-20270101/receipt.json)
+passed six additional encrypted runtime cases at `bf9a06a`. Each VM
+rejected the other profile's bytecode and canonical input without
+changing the original value, then applied its own matching patch.
+
+**Profile B performance remains unaccepted.** In the
+[first 100 pairs](validation/hardening-p5-profile-b-3504-20270101/strict.json),
+startup p95 rose 5.436% against a 5% budget. Both 2,000-pair repeats
+returned `noisy_host` in the
+[second](validation/hardening-p5-profile-b-3504-20270101/precision-strict.json)
+and [final](validation/hardening-p5-profile-b-3504-20270101/quality-strict.json)
+strict checks.
 These development-profile checks measured no device frame times and
 establish neither extraction resistance nor production readiness.
 

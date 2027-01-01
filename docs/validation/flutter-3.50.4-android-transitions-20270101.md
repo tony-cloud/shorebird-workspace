@@ -83,17 +83,32 @@ zero seconds throughout, so the driver observed no clock lag.
 These driver observations are outside the saved receipts and provide no
 performance benchmark.
 
+## Repeat after limiting challenge diagnostics
+
+The [second pair](android-transitions-3504-bf9a06a/pair.json) passed on clean
+revision `bf9a06a7d1c03dd13d82fab276654d253d5672e0`. SQLite and PostgreSQL
+each repeated all 13 transitions and the unsigned statement and repair
+checks across 18 distinct app PIDs. Both recovered patch 1 offline with
+the epoch 6 grant and preserved app data through repair.
+
+The driver found all ten challenges ready on the first poll. Initial and
+final clock deltas were both +1 second for SQLite `reassign-first` and
+zero for the other nine challenges. The driver observed no clock lag.
+
 ## Replay the saved evidence
 
-From the workspace root, recompute both gates, require transition evidence
-and compare the resulting pair with the saved report.
+From the workspace root, recompute both database gates for each revision,
+require transition evidence and compare each pair with its saved report.
 
 ```bash
 set -eo pipefail
-evidence=docs/validation/android-transitions-3504-20270101
-python3 -B scripts/verify_p6_android_pair.py --require-transitions \
-  --sqlite "$evidence/sqlite" --postgres "$evidence/postgres" \
-  | cmp - "$evidence/pair.json"
+for evidence in docs/validation/android-transitions-3504-20270101 \
+                docs/validation/android-transitions-3504-bf9a06a
+do
+  python3 -B scripts/verify_p6_android_pair.py --require-transitions \
+    --sqlite "$evidence/sqlite" --postgres "$evidence/postgres" \
+    | cmp - "$evidence/pair.json"
+done
 ```
 
 The [Android fixture procedure](../HARDENING_P6_ANDROID_FIXTURE.md) covers

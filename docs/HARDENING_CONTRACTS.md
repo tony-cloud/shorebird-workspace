@@ -1818,9 +1818,12 @@ from `paid-first` to `paid-second` and back to patch 1. Rollback selected
 signed free `BASE`. Rollforward alone left `BASE` active. An explicit
 regrant restored `paid-first`, which survived the unsigned statement
 probe and returned offline after in-place repair with the same regrant
-and app-private data. The same emulator and direct APK limits apply.
+and app-private data. The [repeat at `bf9a06a`](validation/android-transitions-3504-bf9a06a/pair.json)
+passed all 18 launches per database and recovered the epoch 6 grant
+offline after repair. Both pairs passed `--require-transitions`.
+The same emulator and direct APK limits apply.
 An earlier SQLite run at `a5d4bd8` failed between challenge and redemption
-for an unknown reason. Neither successful run showed lag.
+for an unknown reason. The driver observed no clock lag in either pair.
 
 The [December 30 Android repair](validation/hardening-p6-android-repair-20261230.json)
 ran at `df3e731` with SQLite on an API 34 ARM64 emulator. The updater
