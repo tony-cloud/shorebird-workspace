@@ -614,7 +614,9 @@ token proof on both launches. The first launch may succeed or report a
 missing DLL (`0xC0000135`). After `scripts/windows_arm64_runtime.py` stages
 the required runtime DLLs from the selected Visual Studio installation
 beside the executable, the same program must exit successfully and print
-`ARM64_RUNTIME_OK`.
+`ARM64_RUNTIME_OK`. Before the engine build, native Python 3.13 also runs
+`scripts/windows_fixture_access_probe.py` to verify that the same standard
+user can read and run the staged probe from the fixture directory.
 
 The 90-minute desktop lifecycle runs `desktop_p4_e2e.py` with
 `--windows-p6-repair` and `--standard-user-launcher`. CI validates the P4

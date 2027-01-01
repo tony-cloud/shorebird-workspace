@@ -1949,6 +1949,20 @@ try {
                 require(not self.proxy_thread.is_alive(), 'Desktop fixture proxy did not stop')
             self.proxy_thread = None
 
+    @property
+    def _windows_arm64_repair(self) -> bool:
+        return self.args.windows_p6_repair and self.platform == 'windows' and self.arch == 'arm64'
+
+    def _copy_launch_bundle(self, source: Path, destination: Path) -> None:
+        if self._windows_arm64_repair:
+            from windows_fixture_dirs import copy_bundle
+
+            require(destination in (self.work / 'released', self.work / 'tampered-copy'),
+                    'Unexpected Windows launch directory')
+            copy_bundle(source, destination)
+        else:
+            shutil.copytree(source, destination)
+
     def _claim_windows_cache(self) -> None:
         base = _windows_local_app_data()
         candidate = base / 'shorebird_updater' / str(uuid.UUID(self.app_id))
@@ -1959,7 +1973,13 @@ try {
         installation = base / 'shorebird-installation-v3' / sha256_bytes(namespace.encode())
         self._require_unused_installation(installation)
         try:
-            candidate.mkdir(mode=0o700, parents=True)
+            if self._windows_arm64_repair:
+                from windows_fixture_dirs import create_writable
+
+                candidate.parent.mkdir(exist_ok=True)
+                create_writable(candidate)
+            else:
+                candidate.mkdir(mode=0o700, parents=True)
         except FileExistsError:
             raise FixtureError('Refusing existing Windows updater cache') from None
         self.cache_identity = candidate.stat()
@@ -2152,7 +2172,12 @@ if ([Security.Cryptography.CngKey]::Exists($alias, $provider)) { exit 1 }
     def prepare_app(self) -> None:
         self.project = self.work / 'app'
         self.data_dir = self.work / 'app-data'
-        self.data_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+        if self._windows_arm64_repair:
+            from windows_fixture_dirs import create_writable
+
+            create_writable(self.data_dir)
+        else:
+            self.data_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
         shutil.copytree(FIXTURE, self.project, ignore=shutil.ignore_patterns(
             '.git', '.dart_tool', 'build', 'Pods', '.symlinks', '.gradle', 'windows', 'linux', 'macos', 'ios', 'android',
         ))
@@ -2250,9 +2275,9 @@ if ([Security.Cryptography.CngKey]::Exists($alias, $provider)) { exit 1 }
             aot_bin = self.distribution / 'lib/libapp.so'
         else:
             self.distribution = self.work / 'released'
-            shutil.copytree(built, self.distribution)
+            self._copy_launch_bundle(built, self.distribution)
             self.runner = self.distribution / f'{PROJECT_NAME}.exe'
-            if self.args.windows_p6_repair and self.arch == 'arm64':
+            if self._windows_arm64_repair:
                 from windows_arm64_runtime import stage_arm64_runtime
 
                 self.manifest['operation'] = 'stage-windows-arm64-runtime'
@@ -2667,7 +2692,7 @@ if ([Security.Cryptography.CngKey]::Exists($alias, $provider)) { exit 1 }
 
             # 11. Tampered shorebird.yaml refusal & intact bundle verification
             tamper_dir = self.work / 'tampered-copy'
-            shutil.copytree(self.distribution, tamper_dir)
+            self._copy_launch_bundle(self.distribution, tamper_dir)
             cfg_path = tamper_dir / 'data/flutter_assets/shorebird.yaml'
             cfg_path.write_bytes(tamper_config(cfg_path.read_bytes()))
             tamper_exe = tamper_dir / (f'{PROJECT_NAME}.exe' if self.platform == 'windows' else PROJECT_NAME)

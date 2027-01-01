@@ -120,7 +120,7 @@ def exercise(run, recovered, prior_generation, tree_hashes):
         require(tree_hashes(pristine) == original, 'Pristine Windows snapshot changed')
         if root.exists():
             shutil.rmtree(root)
-        shutil.copytree(pristine, root)
+        run._copy_launch_bundle(pristine, root)
         require(tree_hashes(root) == original, 'Reinstalled Windows tree differs from the signed release')
 
     try:

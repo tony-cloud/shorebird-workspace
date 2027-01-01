@@ -6,13 +6,14 @@ from contextlib import redirect_stdout
 import io
 import json
 from pathlib import Path
+import shutil
 import struct
 import subprocess
 import sys
 import tempfile
 from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, call, patch
 
 import hardened_lifecycle
 import p6_windows_repair as repair
@@ -45,7 +46,9 @@ def engine_pe(machine=0x8664, provider=True):
     return bytes(data)
 
 
-class WindowsRepairTest(unittest.TestCase):
+class WindowsRepairFixture(unittest.TestCase):
+    arch = 'x64'
+
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
@@ -53,8 +56,11 @@ class WindowsRepairTest(unittest.TestCase):
         system = work / 'Windows' / 'System32'
         system.mkdir(parents=True)
         self.enterContext(patch.object(desktop, '_windows_system_directory', return_value=system))
+        self.dirs = SimpleNamespace(copy_bundle=Mock(side_effect=shutil.copytree),
+                                    create_writable=Mock(side_effect=lambda path: path.mkdir()))
+        self.enterContext(patch.dict(sys.modules, {'windows_fixture_dirs': self.dirs}))
         args = desktop.build_parser().parse_args([
-            'run', '--platform', 'windows', '--work', str(work), '--windows-p6-repair',
+            'run', '--platform', 'windows', '--arch', self.arch, '--work', str(work), '--windows-p6-repair',
             '--standard-user-launcher', str(work / 'launcher.exe'),
         ])
         run = self.fixture = desktop.DesktopP4Lifecycle(args)
@@ -73,10 +79,10 @@ class WindowsRepairTest(unittest.TestCase):
         run.patches = {'pro': {'patch_number': 7}}
         run.toolchain_security = dict(security_profile='hardened', toolchain_id='sha256:' + '1' * 64,
                                       release_root='private-root', min_delegations_version=3)
-        modules = [dict(platform='windows', arch='x86_64', measurement='sha256:' + 'b' * 64)]
+        modules = [dict(platform='windows', arch=run.wire_arch, measurement='sha256:' + 'b' * 64)]
         raw = json.dumps(dict(modules=modules, contract_version=2, development_exceptions=False)).encode()
         encoded = base64.urlsafe_b64encode(raw).decode().rstrip('=')
-        run.target = dict(platform='windows', arch='x86_64', runtime_profile='native-aot',
+        run.target = dict(platform='windows', arch=run.wire_arch, runtime_profile='native-aot',
                           manifest_sha256=desktop.sha256_bytes(raw))
         self.report = dict(verified=True, content_verified=True, stage='final-host', distribution_verified=True,
                            distribution=dict(status='verified', evidence='windows-engine-authenticode',
@@ -90,11 +96,13 @@ class WindowsRepairTest(unittest.TestCase):
             f'toolchain_id: {run.toolchain_security["toolchain_id"]}\n'
             f'shorebird_build_manifest: v2.{encoded}.sig.trust\n').encode())
         self.engine = run.distribution / repair.ENGINE
-        self.engine.write_bytes(engine_pe())
+        self.original_engine = engine_pe(machine=0xaa64 if self.arch == 'arm64' else 0x8664)
+        self.engine.write_bytes(self.original_engine)
         run.runner = run.distribution / 'app.exe'
         run.runner.write_bytes(b'unchanged runner')
         run.bundle_hashes = desktop.tree_hashes(run.distribution)
         run.app_id = '4fbe04b1-773d-42e5-97f0-99b328bc5eb0'
+        (work / 'owned').mkdir()
         with patch.object(desktop, '_windows_local_app_data', return_value=work / 'owned'):
             run._claim_windows_cache()
         run.current_grant = (dict(generation='2', descriptor=dict(epoch='33', target=dict(patch_number='7'))), 'd' * 64)
@@ -119,13 +127,13 @@ class WindowsRepairTest(unittest.TestCase):
             self.assertEqual(kwargs['env']['SHOREBIRD_SECURITY_DEVELOPMENT_EXCEPTIONS'], 'false')
             self.assertIn('--record-manifest=' + run.target['manifest_sha256'], argv)
             self.assertIn('--platform=windows', argv)
-            self.assertIn('--target-arch=x86_64', argv)
+            self.assertIn(f'--target-arch={run.wire_arch}', argv)
             self.assertIn('--stage=final-host', argv)
             self.assertEqual(desktop.tree_hashes(run.distribution), run.bundle_hashes)
             return 'verifying\n' + json.dumps(self.report)
         if name == 'signtool-flutter_windows.dll':
             self.assertEqual(argv[-2:], [run.win_cert_thumbprint, str(self.engine)])
-            self.assertEqual(self.engine.read_bytes(), hardened_lifecycle.flip_measured_byte(engine_pe()))
+            self.assertEqual(self.engine.read_bytes(), hardened_lifecycle.flip_measured_byte(self.original_engine))
             self.engine.write_bytes(self.engine.read_bytes() + b'signature')
             return ''
         self.assertEqual(name, 'verify-replaced-engine')
@@ -143,7 +151,7 @@ class WindowsRepairTest(unittest.TestCase):
         self.assertEqual(kwargs['env']['SHOREBIRD_P4_ACTION'], 'probe')
         self.assertEqual(kwargs['env']['SHOREBIRD_P4_DATA_DIR'], str(run.data_dir))
         self.assertEqual(run.runner.read_bytes(), b'unchanged runner')
-        self.assertEqual(self.engine.read_bytes() != engine_pe(), self.starts == 7)
+        self.assertEqual(self.engine.read_bytes() != self.original_engine, self.starts == 7)
         event = json.loads(json.dumps(self.recovered))
         event['nonce'] = kwargs['env']['SHOREBIRD_P4_NONCE']
         self.entry = Path(kwargs['env']['SHOREBIRD_P4_DART_ENTRY'])
@@ -165,8 +173,36 @@ class WindowsRepairTest(unittest.TestCase):
     def exercise(self):
         return repair.exercise(self.fixture, self.recovered, '1', desktop.tree_hashes)
 
+
+class Arm64RepairTest(WindowsRepairFixture):
+    arch = 'arm64'
+
+    def test_arm64_restores_recreate_only_the_released_tree(self):
+        run = self.fixture
+        receipt = self.exercise()
+        self.assertTrue(receipt['accepted'])
+        self.assertEqual(receipt['abi'], 'windows-arm64')
+        self.dirs.create_writable.assert_called_once_with(run.app_cache)
+        self.assertEqual(self.dirs.copy_bundle.call_args_list,
+                         [call(run.work / 'p6-pristine', run.work / 'released')] * 2)
+        self.assertEqual(desktop.tree_hashes(run.distribution), run.bundle_hashes)
+
+    def test_arm64_failed_mutation_also_restores_using_the_owned_copy(self):
+        self.signer = 'a' * 64
+        with self.assertRaises(desktop.FixtureError):
+            self.exercise()
+        run = self.fixture
+        self.assertEqual(self.starts, 6)
+        self.assertEqual(self.dirs.copy_bundle.call_args_list,
+                         [call(run.work / 'p6-pristine', run.work / 'released')] * 2)
+        self.assertEqual(desktop.tree_hashes(run.distribution), run.bundle_hashes)
+
+
+class WindowsRepairTest(WindowsRepairFixture):
     def test_offline_receipt_replays_after_cleanup(self):
         receipt = self.exercise()
+        self.dirs.copy_bundle.assert_not_called()
+        self.dirs.create_writable.assert_not_called()
         self.assertNotIn('cleanup', receipt)
         self.assertEqual(self.verifications, 2)
         self.assertEqual(self.starts, 12)

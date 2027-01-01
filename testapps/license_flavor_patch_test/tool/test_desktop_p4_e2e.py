@@ -74,9 +74,9 @@ class DesktopP4PureTests(unittest.TestCase):
             self.assertEqual(e2e.main(['plan', '--platform', 'windows', *repair, *launcher]), 0)
         self.assertEqual(json.loads(output.getvalue())['required_stages'], list(e2e.REQUIRED_STAGES))
 
-    def repair_driver(self):
+    def repair_driver(self, arch='x64'):
         args = e2e.build_parser().parse_args([
-            'run', '--execute', '--platform', 'windows', '--work', str(self.work.resolve() / 'w'),
+            'run', '--execute', '--platform', 'windows', '--arch', arch, '--work', str(self.work.resolve() / 'w'),
             '--windows-p6-repair', '--standard-user-launcher', str(self.work / 'launcher.exe'),
         ])
         driver = e2e.DesktopP4Lifecycle(args)
@@ -143,7 +143,10 @@ class DesktopP4PureTests(unittest.TestCase):
                 driver._sign_windows_binary = sign
                 driver._verify_final_host = verify
                 helper = mock.Mock(stage_arm64_runtime=stage)
-                with mock.patch.dict(sys.modules, {'windows_arm64_runtime': helper}), mock.patch.object(e2e, 'verify_binary'):
+                dirs = mock.Mock()
+                dirs.copy_bundle.side_effect = shutil.copytree
+                helpers = {'windows_arm64_runtime': helper, 'windows_fixture_dirs': dirs}
+                with mock.patch.dict(sys.modules, helpers), mock.patch.object(e2e, 'verify_binary'):
                     if fail:
                         with self.assertRaisesRegex(e2e.FixtureError, '^Windows ARM64 runtime staging failed$'):
                             driver.release_and_finalize()
@@ -152,10 +155,52 @@ class DesktopP4PureTests(unittest.TestCase):
                         self.assertFalse(hasattr(driver, 'bundle_hashes'))
                         continue
                     driver.release_and_finalize()
+                    driver._copy_launch_bundle(driver.distribution, work / 'tampered-copy')
+                if expected:
+                    self.assertEqual(dirs.copy_bundle.call_args_list, [
+                        mock.call(built, work / 'released'),
+                        mock.call(work / 'released', work / 'tampered-copy'),
+                    ])
+                else:
+                    dirs.copy_bundle.assert_not_called()
                 signatures = [engine, exe] if platform == 'windows' else []
                 self.assertEqual(events, (['runtime'] if expected else []) + signatures + ['verify'])
                 self.assertEqual(driver.manifest.get('windows_arm64_runtime'), report if expected else None)
                 self.assertEqual(e2e.tree_hashes(built), before)
+
+    def test_windows_arm64_writable_leaves_are_exclusive_and_cache_is_owned(self):
+        driver = self.repair_driver('arm64')
+        driver.work.mkdir()
+        dirs = mock.Mock()
+        dirs.create_writable.side_effect = lambda path: path.mkdir()
+        base = self.work.resolve()
+        cache = base / 'shorebird_updater' / driver.app_id
+        fixture = base / 'fixture'
+        (fixture / 'lib').mkdir(parents=True)
+        (fixture / 'pubspec.yaml').write_text('name: fixture\n')
+        driver.tls = {'update-ca.pem': fixture / 'pubspec.yaml'}
+        driver.origin, driver.flutter_root, driver.cli_env = 'https://127.0.0.1', base, {}
+        driver.run_cmd = mock.Mock()
+        driver._write_app_yaml = mock.Mock()
+        with mock.patch.dict(sys.modules, {'windows_fixture_dirs': dirs}), \
+                mock.patch.object(e2e, '_windows_local_app_data', return_value=base), \
+                mock.patch.object(e2e, 'FIXTURE', fixture):
+            driver._claim_windows_cache()
+            driver.prepare_app()
+            self.assertEqual(dirs.create_writable.call_args_list, [
+                mock.call(cache), mock.call(driver.work / 'app-data'),
+            ])
+            dirs.copy_bundle.assert_not_called()
+            other = self.repair_driver('arm64')
+            with self.assertRaises(e2e.FixtureError):
+                other._claim_windows_cache()
+            other.cleanup()
+            self.assertTrue(cache.is_dir())
+            with self.assertRaises(e2e.FixtureError):
+                driver._copy_launch_bundle(fixture, driver.work / 'p6-pristine')
+        driver.cleanup()
+        self.assertFalse(cache.exists())
+        self.assertTrue(cache.parent.is_dir())
 
     def test_windows_cache_exclusive_ownership_and_replacement(self):
         driver = self.repair_driver()

@@ -3390,7 +3390,10 @@ def checked_windows_commands?(lines, commands)
 end
 
 source_tests = jobs.fetch('source-checks').fetch('steps').find { |step| step['name'] == 'Verify CI scripts' }
-%w[test_p6_windows_repair test_windows_arm64_runtime test_verify_p6_android_observations test_verify_p6_acceptance_gate].each do |test|
+%w[
+  test_p6_windows_repair test_windows_arm64_runtime test_windows_fixture_dirs test_windows_fixture_access_probe
+  test_verify_p6_android_observations test_verify_p6_acceptance_gate
+].each do |test|
   assert!(File.file?(repo_path(repo_root, "scripts/#{test}.py")) &&
           source_tests && source_tests['if'].nil? && !source_tests['continue-on-error'] &&
           source_tests.fetch('run').lines.map(&:strip).include?("python3 scripts/#{test}.py -v"),
@@ -3511,6 +3514,13 @@ end
     ]
     assert!(lines.reject(&:empty?).each_cons(stages.size).include?(stages),
             'Windows ARM64 must compare standard-user launches with a System32-only PATH and require successful staged output')
+    native_python = steps.find { |step| step['name'] == 'Set up native ARM64 Python' }
+    assert!(native_python && native_python.dig('with', 'python-version') == '3.13' &&
+            checked_windows_commands?(lines, [
+              "'@ | & $env:NATIVE_PYTHON - $launcher $probe",
+              '& $env:NATIVE_PYTHON scripts/windows_fixture_access_probe.py --launcher $launcher --probe $probe',
+            ]),
+            'Windows ARM64 must verify fixture directory access with native Python 3.13 and the staged runtime probe')
   end
 
   python = arch == 'arm64' ? '& $env:NATIVE_PYTHON' : 'python3'

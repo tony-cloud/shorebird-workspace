@@ -369,6 +369,8 @@ jobs:
           python3 scripts/test_verify_p6_acceptance_gate.py -v
           python3 scripts/test_p6_windows_repair.py -v
           python3 scripts/test_windows_arm64_runtime.py -v
+          python3 scripts/test_windows_fixture_dirs.py -v
+          python3 scripts/test_windows_fixture_access_probe.py -v
           python3 scripts/test_verify_p6_android_observations.py -v
           python3 scripts/test_p4_matrix.py -v
           python3 scripts/artifact_catalog.py check-trust
@@ -5963,6 +5965,8 @@ jobs:
           launch('staged')
           '@ | & $env:NATIVE_PYTHON - $launcher $probe
           if ($LASTEXITCODE) { throw 'Windows ARM64 app-local runtime verification failed' }
+          & $env:NATIVE_PYTHON scripts/windows_fixture_access_probe.py --launcher $launcher --probe $probe
+          if ($LASTEXITCODE) { throw 'Windows ARM64 fixture directory access verification failed' }
 
       - name: Set up Rust
         uses: dtolnay/rust-toolchain@stable
