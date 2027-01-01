@@ -22,10 +22,36 @@ IOS-5 is physical iOS ARM64 runtime evidence at exactly these component pins. MA
 remains macOS ARM64 evidence for its recorded UNICODE-CI component pins, and IOS-4
 remains evidence for its older component pins.
 
+## Flutter 3.50.4 combined paid repair gates on 2027-01-01
+
+Both [strict paid repair gates](validation/flutter-3.50.4-paid-gates-20270101.md)
+passed lifecycle, data preservation and export checks for Android ARM64,
+Windows x64 and Windows ARM64. The [SQLite](validation/paid-gate-3504-20270101/sqlite.json)
+and [PostgreSQL](validation/paid-gate-3504-20270101/postgres.json) reports
+are identical by design. The [Android v2 pair](validation/android-transitions-3504-bf9a06a/pair.json)
+keeps the database-specific evidence. Android ran at `bf9a06a` and Windows
+at `9dba83f` with the same six submodule pins.
+
+All five P5 inputs passed. The gates used profile A for the host runtime
+comparison and idle benchmark, plus the December 30 format check, the
+multi-seed compiler check and transport results. Profile B performance
+remains open. All three targets qualified only for `emulator-or-vm-dev-keys`.
+The full P4 matrix is missing and no target qualified for production.
+
 ## Flutter 3.50.4 Windows x64 and ARM64 on 2027-01-01
 
-The [Windows CI jobs](validation/flutter-3.50.4-windows-20270101.md) passed all
-16 P4 cases and 12 offline P6 launches per architecture. The
+[CI run 53139869225](https://github.com/tony-cloud/shorebird-workspace/actions/runs/53139869225)
+tested [x64](validation/windows-paired-3504-20270101/x64/p6-lifecycle.json)
+and [ARM64](validation/windows-paired-3504-20270101/arm64/p6-lifecycle.json)
+at `9dba83f` with the same toolchain ID. Each VM passed 16 P4 stages.
+Each recorded ten successful offline P6 launches as a standard user
+and two expected refusals before Dart started.
+
+### Earlier Windows and combined gates
+
+The [earlier Windows CI jobs](validation/flutter-3.50.4-windows-20270101.md)
+also passed 16 P4 cases per architecture and recorded ten successful P6
+launches and two expected refusals each. The
 [x64 gate](validation/hardening-p6-windows-x64-gate-3504-20270101.json) at
 `cb6c312` and [ARM64 gate](validation/hardening-p6-windows-arm64-gate-3504-20270101.json)
 at `d5c3dbe` confirmed that in-place repair preserved the standard user's
@@ -33,7 +59,7 @@ data and paid patch after authority rotation. Both targets earned
 `emulator-or-vm-dev-keys`. Physical hardware, production signing and a full
 matrix at one revision remain open.
 
-The [combined gate](validation/hardening-p6-combined-3504-20270101.json)
+The [earlier combined gate](validation/hardening-p6-combined-3504-20270101.json)
 passed all five P5 checks with the idle benchmark required. It used the
 Android admission fixture and included neither the separate Android paid
 repair receipts below nor a P4 matrix.
@@ -282,8 +308,8 @@ All targets below require the full lifecycle and variant sequence above.
 | iOS ARM64, physical device, no JIT/debugger | IOS-5 distribution-signed release→publish→download→cold activate passed at the current candidate pins | IOS-5 both paid key failures/recovery, four tamper repairs, offline paid, real lease expiry and delivered old-response replay rejection passed; IOS-4's replay clock failure is superseded for these pins | IOS-5 authenticated rollback→free, rollforward without implicit paid restoration, explicit paid reauthorization and final signed/offline free passed | IOS-5 40 paid reports with 16 FFI checks and 41 free with 3; same original signed executable and 14 native exports; keys in native Keychain | IOS-5 free/pro/enterprise loops, schema 1→3 and sentinel/fields preserved across 81 reports in one installation | IOS-5 runtime passed at the current candidate pins; final integration-revision CI and the other targets remain unqualified |
 | macOS ARM64, hardened, no executable-memory/library-validation exceptions | MAC-6 signed v2 release→publish→download→cold activate passed | MAC-6 offline, key restoration, no-reset tamper repairs, expiry and delivered replay rejection passed | MAC-6 revocation→free and explicit rollforward authorization passed | MAC-6 16 paid FFI checks, same signed bundle, native Keychain; fresh direct provider ledgers audited | MAC-6 free/pro/enterprise loops, schema/fields preserved through epoch 19 | MAC-6 runtime passed at UNICODE-CI pins; later candidate and final CI remain unqualified |
 | macOS x64, same hardened policy | NATIVE-X64 source integrates full interpreter profile; fresh native Intel proof pending | Unproven | Unproven | NATIVE-X64 implements signed-host x64 FFI; native execution pending | Prepared app consumer implemented and reviewed; actual native lifecycle unproven | Incomplete |
-| Windows x64 | CI-1 engine build; app preparation FAILED before lifecycle. [Hosted CI](validation/flutter-3.50.4-windows-20270101.md) separately passed hardened P4 and P6 at `cb6c312` | Native cache unit controls passed; app lifecycle unproven | App lifecycle unproven | DPAPI contract passed; engine 87+4+4 tests passed | V2 fixture implemented; runtime unproven | Incomplete |
-| Windows ARM64, native execution | ARM64-PRODUCERS pipeline added. WIN-ARM64-VM-1: the real CLI/server release→publish→download→activate path passed on a Parallels VM (Windows 11 ARM64 guest on Apple silicon; a VM, not physical hardware), executing native aarch64 PE binaries, repeatedly across root revisions. [Hosted CI](validation/flutter-3.50.4-windows-20270101.md) passed hardened P4 and P6 at `d5c3dbe` | WIN-ARM64-VM-1 encrypted lifecycle: offline cold start of the activated patch, missing-key and wrong-key fallback to the base with recovery to the patch, and a signed rollback received online then an offline cold start on the base; V2 variant lifecycle: a real ciphertext flip and a cached-signature flip, platform-clock lease expiry, a server-returned older response and a combined corrupt/stale response rejected. The tamper cases are in the variant lifecycle only | WIN-ARM64-VM-1 signed rollback to base (encrypted) and enterprise rollback to signed free, rollforward alone staying free, explicit enterprise reauthorization and final offline free (variant) | ARM64-PRODUCERS routes the native Runner/engine/DPAPI lifecycle. WIN-ARM64-VM-1 executed it on the VM: aarch64 PE `flutter_windows.dll`, `gen_snapshot`, `patch.exe` and dart; `.dpapi` key files in the audited cache and owned provider keys removed at cleanup; released bundle unchanged. Not a physical-hardware, Authenticode-signed-app or hardened-profile claim | WIN-ARM64-VM-1 free/pro/enterprise loops over 102 stages and 45 launches of one installation, with the schema-3 sentinel and pro/enterprise fields preserved | Incomplete; native ARM64 execution passed repeatedly on a VM; physical Windows ARM64 hardware and a CI lifecycle job on the final revision pending |
+| Windows x64 | CI-1 built the engine but failed during app preparation. [Hosted VM CI](validation/flutter-3.50.4-paid-gates-20270101.md) passed hardened P4 and P6 at `9dba83f` after the [earlier pass at `cb6c312`](validation/flutter-3.50.4-windows-20270101.md) | Hosted P4 cold-started Pro offline. P6 refused the altered configuration and engine, then recovered Pro offline with the same grant and data after in-place repair. Earlier native cache unit controls passed. | Hosted P4 rolled Pro back to base, then restored Pro after rollforward and explicit reassignment. | Hosted VM checks passed for DPAPI and the engine Authenticode signer. Earlier engine suites passed 87+4+4 tests. | Hosted P4 switched from Pro to Enterprise and back to the lower Pro patch. P6 preserved the data sentinel through repair. | VM only. The full replacement lifecycle, physical hardware and final-revision CI remain open. |
+| Windows ARM64, native execution | ARM64-PRODUCERS pipeline added. WIN-ARM64-VM-1: the real CLI/server release→publish→download→activate path passed on a Parallels VM (Windows 11 ARM64 guest on Apple silicon; a VM, not physical hardware), executing native aarch64 PE binaries, repeatedly across root revisions. [Hosted VM CI](validation/flutter-3.50.4-paid-gates-20270101.md) passed hardened P4 and P6 at `9dba83f` after the [earlier pass at `d5c3dbe`](validation/flutter-3.50.4-windows-20270101.md) | Hosted P4 cold-started Pro offline. P6 refused the altered configuration and engine, then recovered Pro offline with the same grant and data after in-place repair. WIN-ARM64-VM-1 encrypted lifecycle: offline cold start of the activated patch, missing-key and wrong-key fallback to the base with recovery to the patch, and a signed rollback received online then an offline cold start on the base; V2 variant lifecycle: a real ciphertext flip and a cached-signature flip, platform-clock lease expiry, a server-returned older response and a combined corrupt/stale response rejected. The tamper cases are in the variant lifecycle only | Hosted P4 rolled Pro back to base, then restored Pro after rollforward and explicit reassignment. WIN-ARM64-VM-1 signed rollback to base (encrypted) and enterprise rollback to signed free, rollforward alone staying free, explicit enterprise reauthorization and final offline free (variant) | ARM64-PRODUCERS routes the native Runner/engine/DPAPI lifecycle. WIN-ARM64-VM-1 executed it on the VM: aarch64 PE `flutter_windows.dll`, `gen_snapshot`, `patch.exe` and dart; `.dpapi` key files in the audited cache and owned provider keys removed at cleanup; released bundle unchanged. That earlier VM run did not establish app Authenticode signing or hardened-profile acceptance. Hosted P6 verified the engine signer | Hosted P4 switched from Pro to Enterprise and back to the lower Pro patch. WIN-ARM64-VM-1 free/pro/enterprise loops over 102 stages and 45 launches of one installation, with the schema-3 sentinel and pro/enterprise fields preserved | VM only. The full replacement lifecycle, physical hardware and final-revision CI remain open. |
 | Linux x64 | CI-9 engine and initial encrypted native activation passed | CI-9 V1 offline, missing/wrong-key fallback and recovery passed before final cache-audit failure | App lifecycle unproven | CI-9 engine 142+5 tests passed; native keyring used by partial V1 run | V2 fixture implemented; gated by failed V1 cache audit | Incomplete; authentication-file audit fix needs CI rerun |
 | Linux ARM64, native execution | ARM64-PRODUCERS pipeline added; no runtime acceptance | Unproven | Unproven | ARM64-PRODUCERS routes native Runner/engine/keyring lifecycle and preserves architecture receipts; execution pending | V2 fixture implemented; runtime unproven | Incomplete |
 

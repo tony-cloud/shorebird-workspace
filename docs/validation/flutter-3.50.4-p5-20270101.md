@@ -114,10 +114,14 @@ artifact admission and upstream publication.
 
 Run from the workspace root with the two build directories, the diversified
 build's matching profile, a tooling Dart executable, the PRODUCT platform
-dill and a fresh output directory. The first command runs the diversified
-FFI case. The transport probe uses Shorebird's locked dependencies.
+dill and a fresh output directory. Set `DART` to an absolute path so it
+also works inside `shorebird`. Both the encrypted runtime probe (shown
+here in diversified FFI mode) and the transport probe need the package
+configuration generated from Shorebird's lockfile.
 
 ```bash
+(cd shorebird && "$DART" pub get --enforce-lockfile)
+PACKAGES="$PWD/shorebird/.dart_tool/package_config.json"
 python3 scripts/verify_encrypted_aot_runtime.py \
   --build-dir "$DIVERSIFIED" --tooling-dart "$DART" --work-dir "$OUT/ffi" \
   --bytecode-profile "$PROFILE" --full-replacement-ffi
@@ -125,8 +129,6 @@ python3 scripts/benchmark_p5_diversification.py \
   --canonical-build "$CANONICAL" --diversified-build "$DIVERSIFIED" \
   --bytecode-profile "$PROFILE" --iterations 100 --wait-for-idle-seconds 3600 \
   --output "$OUT/idle.json"
-(cd shorebird && "$DART" pub get --enforce-lockfile)
-PACKAGES="$PWD/shorebird/.dart_tool/package_config.json"
 python3 scripts/verify_p5_transport_security.py \
   --dart "$DART" --packages "$PACKAGES" --include-native --output "$OUT/transport.json"
 ```

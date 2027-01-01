@@ -40,10 +40,14 @@ these verified inputs already in place. Record tool versions and checksums.
   that depend on the login home, Application Support or SD media. Use Cargo
   and rustc independent of rustup and Python 3.11 or newer with PyYAML and
   cryptography available without user-site packages.
-* Use the local Go toolchain requested by `shorebird-server/go.mod`
-  (go1.26.10). The driver resets PATH to the JDK and Android build tools,
-  `/opt/homebrew/bin` and system directories. Ensure it can find the same
-  verified Go executable there for `go version -m`.
+* All archived runs used server binaries built with Go 1.25.0, the minimum
+  in `shorebird-server/go.mod`. For fresh runs the module suggests Go 1.26.10.
+  Set `$GO_BIN` to the absolute path of an installed, verified `go` executable
+  before entering the clean shell. Choose Go 1.25.0 to match the archived
+  build version. If unavailable, stop that reproduction without downloading
+  or changing host tools. The driver separately needs `go version -m` on
+  its reset PATH (JDK, Android build tools, `/opt/homebrew/bin` and system
+  directories) to read the binary's build metadata.
 * Stage a private Go module cache in `$PREP/gomod` for the pinned server
   module and a private Cargo home in `$PREP/cargo` with the registry index,
   crates and any Git dependencies needed by the updater lockfile. Use
@@ -56,7 +60,7 @@ keep it open through verification.
 
 ```bash
 umask 077
-/usr/bin/env -i PREP="${PREP:?}" HOME="$PREP/home" CFFIXED_USER_HOME="$PREP/home" \
+/usr/bin/env -i PREP="${PREP:?}" GO_BIN="${GO_BIN:?}" HOME="$PREP/home" CFFIXED_USER_HOME="$PREP/home" \
   TMPDIR="$PREP/tmp" TMP="$PREP/tmp" TEMP="$PREP/tmp" \
   PATH="/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin" \
   PYTHONNOUSERSITE=1 GIT_OPTIONAL_LOCKS=0 /bin/bash --noprofile --norc
@@ -73,7 +77,7 @@ OUT="$PREP/out"
 mkdir "$OUT" "$GOPATH" "$GOCACHE" "$XDG_CACHE_HOME"
 "$PYTHON_BIN" -B -c 'import sys, yaml, cryptography
 assert sys.version_info >= (3, 11)'
-go version
+"$GO_BIN" version
 cargo --version
 rustc --version
 ```
@@ -230,14 +234,16 @@ the existing lockfile and disables network access.
 (
   cd shorebird-server || exit 1
   GIT_DIR="$(git rev-parse --absolute-git-dir)" GIT_WORK_TREE="$PWD" \
-    GIT_OPTIONAL_LOCKS=0 go build -mod=readonly -buildvcs=true -o "$SERVER" ./cmd/server
+    GIT_OPTIONAL_LOCKS=0 "$GO_BIN" build -mod=readonly -buildvcs=true -o "$SERVER" ./cmd/server
 )
-go version -m "$SERVER"
+"$GO_BIN" version -m "$SERVER"
 (cd updater && cargo build --release --frozen -p patch --bin patch --target-dir "$RUST_OUT")
 PATCH_TOOL="$RUST_OUT/release/patch"
 ```
 
-Require `github.com/shorebird-server/cmd/server`, `vcs.modified=false` and
+With `GOTOOLCHAIN=local`, the selected executable uses its bundled toolchain.
+Check that the first line of `version -m` reports the chosen build version
+(`go1.25.0` for archived runs). Require `github.com/shorebird-server/cmd/server`, `vcs.modified=false` and
 `vcs.revision` equal to the `shorebird-server` gitlink. The
 [publisher](../scripts/p6_android_publisher.py) runs the Rust tool once per
 paid image, always diffing against the base ELF. Use the same binaries for

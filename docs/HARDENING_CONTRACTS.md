@@ -1573,9 +1573,20 @@ are unchanged: every P6 path runs only for `hardened` and
 | Engine unit tests, hardened build | the engine compiled with `shorebird_security_profile = "hardened"` and a release-root pin runs its integrity and profile controls | `shorebird_unittests` of a hardened `macos_release_arm64` (local) and the CI leg in §12.6 |
 | Windows host (ARM64 VM) | the Authenticode adapter on a real `WinVerifyTrust` | `windows_adapter_verifies_authenticode_on_the_open_file` and the integrity suite on the Parallels "CWindows 11" VM |
 | Real install, desktop | the gate on a built, installed app: tamper, replace, reinstall, startup cost | `scripts/hardened_lifecycle.py desktop` on macOS arm64 (§12.7) |
-| Windows x64 and ARM64 VMs | offline Pro patch and data survival after signed engine repair | [January 1 Windows results](validation/flutter-3.50.4-windows-20270101.md) (§12.7, disposable keys, separate revisions) |
+| Windows x64 and ARM64 VMs | offline Pro patch and data survival after signed engine repair | [Both architectures at `9dba83f`](validation/flutter-3.50.4-paid-gates-20270101.md) and [earlier separate revisions](validation/flutter-3.50.4-windows-20270101.md) (§12.7, disposable keys) |
 | Android ARM64 emulators | rollback, rollforward, explicit regrant and offline paid recovery with private data intact | [January 1 transitions](validation/flutter-3.50.4-android-transitions-20270101.md) and [initial repair](validation/flutter-3.50.4-android-paid-20270101.md) (§12.7, API 34, SQLite and PostgreSQL) |
 | Physical device (Android, iOS) | the same on devices | operator action (§12.9); the runbook is `scripts/hardened_lifecycle.py android` / `ios` |
+
+The January 1 [SQLite](validation/paid-gate-3504-20270101/sqlite.json) and
+[PostgreSQL](validation/paid-gate-3504-20270101/postgres.json) gates passed
+all five P5 inputs and the lifecycle, preservation and export checks for
+all three Android and Windows targets. The identical summaries omit the
+database details retained in the [Android pair](validation/android-transitions-3504-bf9a06a/pair.json).
+Android at `bf9a06a` and Windows at `9dba83f` shared six submodule pins.
+The host comparison and idle benchmark used profile A. The format check
+dates to December 30. Profile B performance remains open. All three targets
+earned only `emulator-or-vm-dev-keys`. The P4 matrix is missing and no
+target qualified for production.
 
 The November host fixtures used DEVELOPMENT-ONLY trust material. The
 [December 30 universal macOS check](validation/hardening-p6-macos-universal-20261230.json)
@@ -1786,6 +1797,11 @@ verification before and after repair, the engine's Authenticode signer and
 a passing export verdict. CI validates the P4 receipt, then runs
 `scripts/verify_p6_acceptance_gate.py` with `--require-in-place-repair` for
 `windows-<arch>:hardened`.
+
+[Run 53139869225](https://github.com/tony-cloud/shorebird-workspace/actions/runs/53139869225)
+used the same toolchain ID for Windows x64 and ARM64 at `9dba83f`. Each
+architecture passed 16 P4 stages and recorded ten successful standard-user
+P6 launches and two expected refusals before Dart started.
 
 By default the mobile runners uninstall before the baseline and each
 variant change. Supply `--in-place-repair` before `android` or `ios` to
