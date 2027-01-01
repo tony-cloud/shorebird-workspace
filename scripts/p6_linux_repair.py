@@ -98,14 +98,20 @@ def tree(root, *, protected=False):
 
 # The installer receives only a fresh protected destination, validated source,
 # and the one enrollment record. Never replace an existing record or chmod its parents.
+_ROLLBACK_BUNDLE = r'''
+# An EXIT trap can inherit the positional arguments of a failing shell function.
+readonly bundle_root="$1" receipt="$3" stage="$5"
+trap 'rm -r -- "$bundle_root"' EXIT
+'''
 _COPY_BUNDLE = r'''
 for dir in /etc/shorebird /etc/shorebird/deployments.d; do
     if [[ ! -e "$dir" ]]; then mkdir -m 0755 -- "$dir"; fi
 done
 mkdir -m 0755 -- "$1"
-trap 'rm -r -- "$1"' EXIT
+''' + _ROLLBACK_BUNDLE + r'''
 cp -RP --no-preserve=ownership -- "$2/." "$1/"
-[[ -z "$(find "$1" ! -type d ! -type f -print -quit)" ]]
+special=$(find "$1" ! -type d ! -type f -print -quit)
+[[ -z "$special" ]]
 find "$1" -type d -exec chmod 0755 {} +
 find "$1" -type f -exec chmod 0644 {} +
 chmod 0755 -- "$1/license_flavor_patch_test"
@@ -113,20 +119,23 @@ chmod 0755 -- "$1/license_flavor_patch_test"
 _PUBLISH_ENROLLMENT = r'''
 umask 0077
 set -C
-exec 3>"$5"
+exec 3>"$stage"
 rollback() {
-    set +e
-    if [[ "$5" -ef "$3" ]]; then rm -- "$3"; fi
-    rm -- "$5"
-    rm -r -- "$1"
+    local status=$?
+    if [[ ! -L "$receipt" && "$stage" -ef "$receipt" ]]; then
+        rm -- "$receipt" || status=1
+    fi
+    rm -- "$stage" || status=1
+    rm -r -- "$bundle_root" || status=1
+    exit "$status"
 }
-trap 'rollback "$@"' EXIT
+trap rollback EXIT
 printf '%s' "$4" >&3
 exec 3>&-
-chmod 0644 "$5"
-ln -T -- "$5" "$3"
-stat -c '%d:%i' -- "$1" "$3"
-rm -- "$5"
+chmod 0644 "$stage"
+ln -T -- "$stage" "$receipt"
+stat -c '%d:%i' -- "$bundle_root" "$receipt"
+rm -- "$stage"
 trap - EXIT
 '''
 _INSTALL = _COPY_BUNDLE + _PUBLISH_ENROLLMENT

@@ -48,14 +48,18 @@ def proof(nonce):
 class EnrollmentTest(unittest.TestCase):
     def test_partial_or_conflicting_publication_rolls_back_only_owned_paths(self):
         # Exercise the installer trap as the ordinary test user in a private directory.
-        # Adapt GNU ln/stat options for macOS and inject failures at the two write boundaries.
-        for failure in ('partial', 'conflict', 'stat', None):
+        # These functions also exercise errexit with different positional arguments.
+        for failure in ('stage', 'partial', 'conflict', 'symlink', 'stat', None):
             with self.subTest(failure=failure), tempfile.TemporaryDirectory() as temp:
                 base = Path(temp).resolve()
                 root, receipt, stage = base / 'bundle', base / 'record', base / 'stage'
                 root.mkdir()
-                if failure == 'conflict':
+                if failure == 'stage':
+                    stage.write_bytes(b'other stage')
+                elif failure == 'conflict':
                     receipt.write_bytes(b'other enrollment')
+                elif failure == 'symlink':
+                    receipt.symlink_to(stage)
                 script = '''
 set -euo pipefail
 ln() { command ln "$3" "$4"; }
@@ -63,7 +67,7 @@ stat() { [[ "$FAIL" != stat ]]; }
 if [[ "$FAIL" == partial ]]; then
     printf() { command printf 'part'; return 1; }
 fi
-''' + repair._PUBLISH_ENROLLMENT
+''' + repair._ROLLBACK_BUNDLE + repair._PUBLISH_ENROLLMENT
                 result = subprocess.run(
                     ['/bin/bash', '-c', script, '_', root, 'unused', receipt, 'complete', stage],
                     env={'PATH': '/usr/bin:/bin', 'FAIL': str(failure), 'HOME': str(base), 'TMPDIR': str(base)},
@@ -71,10 +75,15 @@ fi
                     capture_output=True, timeout=10,
                 )
                 self.assertEqual(result.returncode == 0, failure is None, result.stderr)
-                self.assertFalse(stage.exists())
-                self.assertEqual(root.exists(), failure is None)
-                if failure in ('partial', 'stat'):
-                    self.assertFalse(receipt.exists())
+                self.assertEqual(root.exists(), failure is None, result.stderr)
+                if failure == 'stage':
+                    self.assertEqual(stage.read_bytes(), b'other stage')
+                else:
+                    self.assertFalse(os.path.lexists(stage), result.stderr)
+                if failure == 'symlink':
+                    self.assertEqual(receipt.readlink(), stage)
+                elif failure in ('stage', 'partial', 'stat'):
+                    self.assertFalse(os.path.lexists(receipt), result.stderr)
                 else:
                     self.assertEqual(receipt.read_bytes(), b'other enrollment' if failure else b'complete')
 
