@@ -368,6 +368,7 @@ jobs:
           python3 scripts/test_verify_p5_transport_security.py -v
           python3 scripts/test_verify_p6_acceptance_gate.py -v
           python3 scripts/test_p6_windows_repair.py -v
+          python3 scripts/test_windows_arm64_runtime.py -v
           python3 scripts/test_verify_p6_android_observations.py -v
           python3 scripts/test_p4_matrix.py -v
           python3 scripts/artifact_catalog.py check-trust
@@ -5911,6 +5912,57 @@ jobs:
           print(proof.decode('ascii'))
           '@ | & $env:NATIVE_PYTHON - $launcher
           if ($LASTEXITCODE) { throw 'Windows standard-user launcher smoke test failed' }
+
+      - name: Verify ARM64 app-local Visual C++ runtime
+        shell: pwsh
+        timeout-minutes: 5
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $env:NATIVE_BUILD_LINKER = Join-Path $env:VCToolsInstallDir 'bin/HostARM64/ARM64/link.exe'
+          $launcher = Join-Path $env:P6_LAUNCHER_DIR 'standard_user_launcher.exe'
+          $dir = Join-Path $env:P6_LAUNCHER_DIR 'runtime-probe'
+          New-Item -ItemType Directory $dir | Out-Null
+          Push-Location $dir
+          try {
+            @'
+          #include <iostream>
+          int main() { std::cout << "ARM64_RUNTIME_OK" << std::endl; }
+          '@ | Set-Content -Encoding ascii runtime_probe.cpp
+            cl /nologo /W4 /WX /std:c++17 /EHsc /utf-8 /MD /Fe:runtime_probe.exe runtime_probe.cpp
+            if ($LASTEXITCODE) { throw 'Windows ARM64 runtime probe compilation failed' }
+          } finally {
+            Pop-Location
+          }
+          $probe = Join-Path $dir 'runtime_probe.exe'
+          & $env:NATIVE_PYTHON scripts/verify_native_desktop_arch.py --platform windows --arch arm64 --require-native-host --binary $probe
+          if ($LASTEXITCODE) { throw 'Windows ARM64 runtime probe machine mismatch' }
+          @'
+          import os, subprocess, sys
+          from pathlib import Path
+
+          launcher, probe = map(Path, sys.argv[1:])
+          env = {key: os.environ[key] for key in ('SYSTEMROOT', 'WINDIR', 'TEMP', 'TMP')}
+          env['PATH'] = os.path.join(env['SYSTEMROOT'], 'System32')
+          proof = b'STANDARD_USER_VERIFIED same_user=1 admin=0 elevated=0 integrity=medium'
+
+          def launch(phase):
+              child = subprocess.run([launcher, '--timeout-ms', '30000', '--', probe],
+                                     cwd=probe.parent, env=env, stdin=subprocess.DEVNULL,
+                                     capture_output=True, timeout=40, check=False)
+              code = child.returncode & 0xFFFFFFFF
+              print(f'ARM64 runtime {phase} exit=0x{code:08X}', flush=True)
+              if child.stderr.splitlines()[:1] != [proof]:
+                  raise SystemExit(f'{phase} probe missing standard-user token proof')
+              if phase == 'unbundled' and code == 0xC0000135:
+                  return
+              if code != 0 or child.stdout.splitlines() != [b'ARM64_RUNTIME_OK']:
+                  raise SystemExit(f'{phase} ARM64 runtime probe failed')
+
+          launch('unbundled')
+          subprocess.run([sys.executable, 'scripts/windows_arm64_runtime.py', probe], check=True, timeout=90)
+          launch('staged')
+          '@ | & $env:NATIVE_PYTHON - $launcher $probe
+          if ($LASTEXITCODE) { throw 'Windows ARM64 app-local runtime verification failed' }
 
       - name: Set up Rust
         uses: dtolnay/rust-toolchain@stable

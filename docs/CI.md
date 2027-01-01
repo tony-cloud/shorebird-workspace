@@ -607,6 +607,15 @@ proof that the child runs under the same account at medium integrity without
 administrator privileges or elevation. A failed preflight stops the job
 before dependency sync and the engine build.
 
+On ARM64, CI then compiles a disposable C++ program with `/MD` to check
+dynamic Visual C++ runtime loading. The standard-user launcher runs it twice
+with only `System32` on `PATH`. The job logs both exit codes and requires the
+token proof on both launches. The first launch may succeed or report a
+missing DLL (`0xC0000135`). After `scripts/windows_arm64_runtime.py` stages
+the required runtime DLLs from the selected Visual Studio installation
+beside the executable, the same program must exit successfully and print
+`ARM64_RUNTIME_OK`.
+
 The 90-minute desktop lifecycle runs `desktop_p4_e2e.py` with
 `--windows-p6-repair` and `--standard-user-launcher`. CI validates the P4
 receipt first, then runs `scripts/verify_p6_acceptance_gate.py` with

@@ -2251,8 +2251,16 @@ if ([Security.Cryptography.CngKey]::Exists($alias, $provider)) { exit 1 }
         else:
             self.distribution = self.work / 'released'
             shutil.copytree(built, self.distribution)
-            self._sign_windows_bundle(self.distribution)
             self.runner = self.distribution / f'{PROJECT_NAME}.exe'
+            if self.args.windows_p6_repair and self.arch == 'arm64':
+                from windows_arm64_runtime import stage_arm64_runtime
+
+                self.manifest['operation'] = 'stage-windows-arm64-runtime'
+                try:
+                    self.manifest['windows_arm64_runtime'] = stage_arm64_runtime(self.runner)
+                except RuntimeError:
+                    raise FixtureError('Windows ARM64 runtime staging failed') from None
+            self._sign_windows_bundle(self.distribution)
             engine_bin = self.distribution / 'flutter_windows.dll'
             aot_bin = self.distribution / 'data/app.so'
         for b in (self.runner, engine_bin, aot_bin):

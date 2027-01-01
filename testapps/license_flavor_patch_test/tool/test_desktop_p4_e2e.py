@@ -83,6 +83,80 @@ class DesktopP4PureTests(unittest.TestCase):
         driver.app_id = '2b796ee6-5d30-4c00-8ff7-6f5f7b7f2918'
         return driver
 
+    def test_arm64_runtime_is_staged_only_on_opted_in_windows_copy_before_signing(self):
+        for platform, arch, repair, fail in (
+            ('windows', 'arm64', True, False), ('windows', 'arm64', True, True),
+            ('windows', 'arm64', False, False), ('windows', 'x64', True, False),
+            ('windows', 'x64', False, False), ('linux', 'arm64', False, False),
+        ):
+            with self.subTest(platform=platform, arch=arch, repair=repair, fail=fail):
+                work = self.work / f'{platform}-{arch}-{repair}-{fail}'
+                args = e2e.build_parser().parse_args([
+                    'run', '--platform', platform, '--arch', arch, '--work', str(work),
+                    *(['--windows-p6-repair', '--standard-user-launcher', 'launcher.exe'] if repair else []),
+                ])
+                driver = e2e.DesktopP4Lifecycle(args)
+                driver.project, driver.cli_bin, driver.cli_env = work / 'app', work / 'cli', {}
+                driver.app_route, driver.target_id = '/app', 'target'
+                driver.api = mock.Mock()
+                driver.api.send.return_value = {'releases': [{'id': 'release', 'selection_protocol': 3}]}
+                driver.authority = mock.Mock(generation='2')
+                driver.run_cmd = mock.Mock()
+                driver._authority_sign = mock.Mock()
+                driver._read_authority = mock.Mock()
+                driver.stage = mock.Mock()
+                built = e2e.bundle_dir(work, platform, arch)
+                driver._install_linux_protected_bundle = mock.Mock(return_value=built)
+                config = built / 'data/flutter_assets/shorebird.yaml'
+                config.parent.mkdir(parents=True)
+                config.write_bytes(b'shorebird_build_manifest: v2.e30.sig.trust\n')
+                exe, engine, crt = f'{e2e.PROJECT_NAME}.exe', 'flutter_windows.dll', 'msvcp140.dll'
+                (built / exe).write_bytes(b'runner')
+                (built / engine).write_bytes(b'engine')
+                before = e2e.tree_hashes(built)
+                expected = platform == 'windows' and arch == 'arm64' and repair
+                events = []
+                report = {'staged': [crt], 'imports': [
+                    {'name': crt, 'bundle': False, 'system32': False, 'staged': True},
+                ]}
+
+                def stage(runner):
+                    events.append('runtime')
+                    self.assertEqual(runner, work / 'released' / exe)
+                    self.assertEqual(e2e.tree_hashes(runner.parent), before)
+                    if fail:
+                        raise RuntimeError('private build path')
+                    (runner.parent / crt).write_bytes(b'Microsoft-signed CRT')
+                    return report
+
+                def sign(path):
+                    events.append(path.name)
+                    path.write_bytes(path.read_bytes() + b'-signed')
+
+                def verify(_manifest_sha):
+                    events.append('verify')
+                    self.assertEqual(driver.bundle_hashes, e2e.tree_hashes(driver.distribution))
+                    self.assertEqual(crt in driver.bundle_hashes, expected)
+                    if expected:
+                        self.assertEqual((driver.distribution / crt).read_bytes(), b'Microsoft-signed CRT')
+
+                driver._sign_windows_binary = sign
+                driver._verify_final_host = verify
+                helper = mock.Mock(stage_arm64_runtime=stage)
+                with mock.patch.dict(sys.modules, {'windows_arm64_runtime': helper}), mock.patch.object(e2e, 'verify_binary'):
+                    if fail:
+                        with self.assertRaisesRegex(e2e.FixtureError, '^Windows ARM64 runtime staging failed$'):
+                            driver.release_and_finalize()
+                        self.assertEqual(events, ['runtime'])
+                        self.assertNotIn('windows_arm64_runtime', driver.manifest)
+                        self.assertFalse(hasattr(driver, 'bundle_hashes'))
+                        continue
+                    driver.release_and_finalize()
+                signatures = [engine, exe] if platform == 'windows' else []
+                self.assertEqual(events, (['runtime'] if expected else []) + signatures + ['verify'])
+                self.assertEqual(driver.manifest.get('windows_arm64_runtime'), report if expected else None)
+                self.assertEqual(e2e.tree_hashes(built), before)
+
     def test_windows_cache_exclusive_ownership_and_replacement(self):
         driver = self.repair_driver()
         with mock.patch.object(e2e, '_windows_local_app_data', return_value=self.work.resolve()):

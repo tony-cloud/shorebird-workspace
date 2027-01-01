@@ -3390,7 +3390,7 @@ def checked_windows_commands?(lines, commands)
 end
 
 source_tests = jobs.fetch('source-checks').fetch('steps').find { |step| step['name'] == 'Verify CI scripts' }
-%w[test_p6_windows_repair test_verify_p6_android_observations test_verify_p6_acceptance_gate].each do |test|
+%w[test_p6_windows_repair test_windows_arm64_runtime test_verify_p6_android_observations test_verify_p6_acceptance_gate].each do |test|
   assert!(File.file?(repo_path(repo_root, "scripts/#{test}.py")) &&
           source_tests && source_tests['if'].nil? && !source_tests['continue-on-error'] &&
           source_tests.fetch('run').lines.map(&:strip).include?("python3 scripts/#{test}.py -v"),
@@ -3469,6 +3469,49 @@ end
           commands.include?("proof = b'STANDARD_USER_VERIFIED same_user=1 admin=0 elevated=0 integrity=medium'") &&
           commands.include?("if child.stderr.splitlines()[:1] != [proof] or child.stdout.strip() != b'123':"),
           "#{job_name} must compile and verify a native standard-user launcher and require its stderr proof and child output")
+
+  if arch == 'arm64'
+    probe = steps.index { |step| step['name'] == 'Verify ARM64 app-local Visual C++ runtime' }
+    assert!(probe && preflight < probe && probe < sync && probe < indices.first,
+            'Windows ARM64 must probe the app-local runtime after launcher preflight and before dependency sync')
+    runtime = steps.fetch(probe)
+    lines = runtime.fetch('run').lines.map(&:strip)
+    assert!(runtime['shell'] == 'pwsh' && runtime['timeout-minutes'] == 5 && runtime['if'].nil? &&
+            !runtime['continue-on-error'] &&
+            lines.include?("$env:NATIVE_BUILD_LINKER = Join-Path $env:VCToolsInstallDir 'bin/HostARM64/ARM64/link.exe'") &&
+            lines.include?("$launcher = Join-Path $env:P6_LAUNCHER_DIR 'standard_user_launcher.exe'") &&
+            lines.include?("$dir = Join-Path $env:P6_LAUNCHER_DIR 'runtime-probe'") &&
+            lines.include?('New-Item -ItemType Directory $dir | Out-Null') &&
+            lines.include?('int main() { std::cout << "ARM64_RUNTIME_OK" << std::endl; }') &&
+            checked_windows_commands?(lines, [
+              'cl /nologo /W4 /WX /std:c++17 /EHsc /utf-8 /MD /Fe:runtime_probe.exe runtime_probe.cpp',
+              '& $env:NATIVE_PYTHON scripts/verify_native_desktop_arch.py --platform windows --arch arm64 --require-native-host --binary $probe',
+              "'@ | & $env:NATIVE_PYTHON - $launcher $probe",
+            ]),
+            'Windows ARM64 must build and verify a native /MD C++ runtime probe in its own directory')
+    stages = [
+      "env = {key: os.environ[key] for key in ('SYSTEMROOT', 'WINDIR', 'TEMP', 'TMP')}",
+      "env['PATH'] = os.path.join(env['SYSTEMROOT'], 'System32')",
+      "proof = b'STANDARD_USER_VERIFIED same_user=1 admin=0 elevated=0 integrity=medium'",
+      'def launch(phase):',
+      "child = subprocess.run([launcher, '--timeout-ms', '30000', '--', probe],",
+      'cwd=probe.parent, env=env, stdin=subprocess.DEVNULL,',
+      'capture_output=True, timeout=40, check=False)',
+      'code = child.returncode & 0xFFFFFFFF',
+      "print(f'ARM64 runtime {phase} exit=0x{code:08X}', flush=True)",
+      'if child.stderr.splitlines()[:1] != [proof]:',
+      "raise SystemExit(f'{phase} probe missing standard-user token proof')",
+      "if phase == 'unbundled' and code == 0xC0000135:",
+      'return',
+      "if code != 0 or child.stdout.splitlines() != [b'ARM64_RUNTIME_OK']:",
+      "raise SystemExit(f'{phase} ARM64 runtime probe failed')",
+      "launch('unbundled')",
+      "subprocess.run([sys.executable, 'scripts/windows_arm64_runtime.py', probe], check=True, timeout=90)",
+      "launch('staged')",
+    ]
+    assert!(lines.reject(&:empty?).each_cons(stages.size).include?(stages),
+            'Windows ARM64 must compare standard-user launches with a System32-only PATH and require successful staged output')
+  end
 
   python = arch == 'arm64' ? '& $env:NATIVE_PYTHON' : 'python3'
   lines = run.lines.map(&:strip)
