@@ -450,6 +450,58 @@ jobs:
           ./scripts/verify_ios_interpreter_route_validator.sh
           ./scripts/verify_ci_workflow.sh
 
+      - name: Set up Dart for P5 transport
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.full_sdk_build }}
+        uses: dart-lang/setup-dart@v1
+        with:
+          sdk: '3.14.4'
+
+      - name: Verify P5 transport and replay through P6
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.full_sdk_build }}
+        timeout-minutes: 10
+        run: |
+          set -euo pipefail
+          dart_bin="$(command -v dart)"
+          "$dart_bin" --version 2>&1 | grep -E '^Dart SDK version: 3\.14\.4 '
+          (cd shorebird && "$dart_bin" pub get --enforce-lockfile)
+          packages="$PWD/shorebird/.dart_tool/package_config.json"
+          test -s "$packages"
+          results="$RUNNER_TEMP/p5-transport"
+          mkdir "$results"
+          python3 scripts/verify_p5_transport_security.py \
+            --dart "$dart_bin" --packages "$packages" --include-native \
+            --output "$results/p5-transport.json"
+          python3 scripts/verify_p6_acceptance_gate.py \
+            --p5-transport "$results/p5-transport.json" --output "$results/p6-acceptance.json"
+          python3 - "$results/p5-transport.json" "$results/p6-acceptance.json" <<'PY'
+          import json, subprocess, sys
+          from pathlib import Path
+
+          receipt, report = (json.loads(Path(path).read_bytes()) for path in sys.argv[1:])
+          for repo in ('updater', 'shorebird-server'):
+              pin = subprocess.check_output(['git', 'rev-parse', f'HEAD:{repo}'], text=True).strip()
+              if receipt['native_checks'][repo]['source'] != {'head': pin, 'dirty': False}:
+                  raise SystemExit(f'Expected a clean {repo} checkout at the workspace pin')
+          if (report['valid'] is not True or report['p5_transport_status'] != 'passed_native_and_dart'
+                  or report['production_ready_targets'] != []):
+              raise SystemExit('Expected passing native and Dart transport evidence without production credit')
+          PY
+          ./scripts/write_sha256.sh "$results/p5-transport.json"
+          ./scripts/write_sha256.sh "$results/p6-acceptance.json"
+          (cd "$results" && sha256sum --check --strict p5-transport.json.sha256 p6-acceptance.json.sha256)
+
+      - name: Upload P5 transport receipts
+        if: ${{ success() && github.event_name == 'workflow_dispatch' && inputs.full_sdk_build }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: p5-transport
+          path: |
+            ${{ runner.temp }}/p5-transport/p5-transport.json
+            ${{ runner.temp }}/p5-transport/p5-transport.json.sha256
+            ${{ runner.temp }}/p5-transport/p6-acceptance.json
+            ${{ runner.temp }}/p5-transport/p6-acceptance.json.sha256
+          if-no-files-found: error
+
   cli-artifacts:
     name: Build CLI artifacts
     needs: source-checks

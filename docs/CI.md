@@ -356,6 +356,28 @@ The Linux runtime runner must provide
 `adb shell run-as` works for the test package or `adb root` works. It must also
 provide Java on `PATH` because the smoke builds APKs before seeding the patch.
 
+## P5 transport evidence
+
+On manual dispatches with `full_sdk_build=true`, `source-checks` runs the
+transport probe once after the regular source tests. The same check runs for
+every target filter, including `windows` and `p6-android-arm64`. Pushes, pull
+requests and manual runs with `full_sdk_build=false` keep the transport unit
+tests and skip the live probe.
+
+For Flutter 3.50.4 the probe uses Dart 3.14.4 and resolves
+`open_aot_patch_tools` through `shorebird/.dart_tool/package_config.json`.
+It tests Dart HTTPS and envelope authentication on loopback, checks SPKI pin
+rotation offline, and runs the Rust updater and Go provider TLS tests. Both
+native checkouts must stay clean at the revisions pinned by the workspace.
+
+CI passes the resulting v3 receipt to
+`scripts/verify_p6_acceptance_gate.py --p5-transport`. The `p5-transport`
+artifact contains only `p5-transport.json`, `p6-acceptance.json` and their
+verified SHA-256 sidecars. CI uploads them after a valid replay with
+`p5_transport_status=passed_native_and_dart`
+and an empty `production_ready_targets` list. These checks do not establish
+device lifecycle coverage, plugin transport behavior or production readiness.
+
 ## Heavy SDK Builds
 
 Default push and pull request runs build the custom SDK and engine artifacts.

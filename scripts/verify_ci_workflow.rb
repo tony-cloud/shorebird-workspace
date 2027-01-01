@@ -145,6 +145,60 @@ def required_git_repos(paths)
   end.keys
 end
 
+source_steps = jobs.fetch('source-checks').fetch('steps')
+transport_setup, transport_check, transport_upload = [
+  'Set up Dart for P5 transport', 'Verify P5 transport and replay through P6', 'Upload P5 transport receipts',
+].map { |name| source_steps.find { |step| step['name'] == name } }
+transport_condition = "github.event_name == 'workflow_dispatch' && inputs.full_sdk_build"
+source_tests_index = source_steps.index { |step| step['name'] == 'Verify CI scripts' }
+assert!(
+  source_tests_index && source_steps[source_tests_index + 1, 3] == [transport_setup, transport_check, transport_upload] &&
+    [transport_setup, transport_check].all? { |step| step['if'] == "${{ #{transport_condition} }}" && !step['continue-on-error'] } &&
+    transport_setup['uses'] == 'dart-lang/setup-dart@v1' && transport_setup.dig('with', 'sdk') == '3.14.4' &&
+    transport_check['timeout-minutes'] == 10,
+  'P5 transport must follow source tests with Dart 3.14.4 on every manual full SDK dispatch only'
+)
+transport_lines = transport_check.fetch('run').gsub(/[ \t]*\\\r?\n[ \t]*/, ' ').lines.map(&:strip)
+transport_commands = [
+  'set -euo pipefail',
+  'dart_bin="$(command -v dart)"',
+  %q{"$dart_bin" --version 2>&1 | grep -E '^Dart SDK version: 3\.14\.4 '},
+  '(cd shorebird && "$dart_bin" pub get --enforce-lockfile)',
+  'packages="$PWD/shorebird/.dart_tool/package_config.json"',
+  'test -s "$packages"',
+  'results="$RUNNER_TEMP/p5-transport"',
+  'mkdir "$results"',
+  'python3 scripts/verify_p5_transport_security.py --dart "$dart_bin" --packages "$packages" --include-native --output "$results/p5-transport.json"',
+  'python3 scripts/verify_p6_acceptance_gate.py --p5-transport "$results/p5-transport.json" --output "$results/p6-acceptance.json"',
+  %q{python3 - "$results/p5-transport.json" "$results/p6-acceptance.json" <<'PY'},
+]
+assert!(
+  transport_lines.take(transport_commands.length) == transport_commands &&
+    transport_lines.include?("for repo in ('updater', 'shorebird-server'):") &&
+    transport_lines.include?("pin = subprocess.check_output(['git', 'rev-parse', f'HEAD:{repo}'], text=True).strip()") &&
+    transport_lines.include?("if receipt['native_checks'][repo]['source'] != {'head': pin, 'dirty': False}:") &&
+    transport_lines.include?("if (report['valid'] is not True or report['p5_transport_status'] != 'passed_native_and_dart'") &&
+    transport_lines.include?("or report['production_ready_targets'] != []):") &&
+    transport_lines.count { |line| line.start_with?('raise SystemExit(') } == 2 &&
+    transport_lines.last(4) == [
+      'PY',
+      './scripts/write_sha256.sh "$results/p5-transport.json"',
+      './scripts/write_sha256.sh "$results/p6-acceptance.json"',
+      '(cd "$results" && sha256sum --check --strict p5-transport.json.sha256 p6-acceptance.json.sha256)',
+    ],
+  'P5 transport must run the native and Dart probe at the checkout pins and require valid P6 replay without production credit'
+)
+assert!(
+  transport_upload['if'] == "${{ success() && #{transport_condition} }}" && !transport_upload['continue-on-error'] &&
+    transport_upload['uses'] == 'actions/upload-artifact@v4' && transport_upload.dig('with', 'name') == 'p5-transport' &&
+    transport_upload.dig('with', 'if-no-files-found') == 'error' &&
+    transport_upload.dig('with', 'path').to_s.lines.map(&:strip) == [
+      '${{ runner.temp }}/p5-transport/p5-transport.json', '${{ runner.temp }}/p5-transport/p5-transport.json.sha256',
+      '${{ runner.temp }}/p5-transport/p6-acceptance.json', '${{ runner.temp }}/p5-transport/p6-acceptance.json.sha256',
+    ],
+  'P5 transport must upload only the two JSON receipts and their checksums after successful replay'
+)
+
 scripts = []
 jobs.each_value do |job|
   job.fetch('steps', []).each do |step|
@@ -468,12 +522,19 @@ required_files = %w[
   flutter/packages/shorebird_tests/test/shorebird_tests.dart
   updater/library/src/config.rs
 ]
-missing_files = required_files.reject { |path| File.file?(repo_path(repo_root, path)) }
-assert!(missing_files.empty?, "missing CI support files: #{missing_files.join(', ')}")
-
 required_executables = required_files.select do |path|
   path.start_with?('scripts/') && %w[.sh .rb .py].include?(File.extname(path))
 end
+# CI invokes these files through Python, so they only need to be readable.
+required_files += %w[
+  scripts/verify_p5_transport_security.py
+  scripts/test_verify_p5_transport_security.py
+  scripts/verify_p6_acceptance_gate.py
+  scripts/test_verify_p6_acceptance_gate.py
+]
+missing_files = required_files.reject { |path| File.file?(repo_path(repo_root, path)) }
+assert!(missing_files.empty?, "missing CI support files: #{missing_files.join(', ')}")
+
 if File::ALT_SEPARATOR == '\\'
   # Windows filesystems don't expose the POSIX executable bit checked out by CI.
   success, index = capture_command('git', '-C', repo_root, 'ls-files', '--stage', '-z', '--', *required_executables)
@@ -2174,7 +2235,6 @@ end
 %w[test_android_native_cache_e2e.py test_android_native_app.py test_owned_host_processes.py].each do |suite|
   assert!(source_runs.include?("python3 -m unittest discover -s testapps/license_flavor_patch_test/tool -p #{suite} -v"), "Source checks must run the pure Android host fixture suite #{suite}")
 end
-source_steps = jobs.fetch('source-checks').fetch('steps')
 variant_index = source_steps.index { |step| step['name'] == 'Verify variant fixture source contracts' }
 assert!(!variant_index.nil?, 'Source checks must include the variant fixture source gate')
 variant_step = source_steps.fetch(variant_index)
@@ -3392,7 +3452,7 @@ end
 source_tests = jobs.fetch('source-checks').fetch('steps').find { |step| step['name'] == 'Verify CI scripts' }
 %w[
   test_p6_windows_repair test_windows_arm64_runtime test_windows_fixture_dirs test_windows_fixture_access_probe
-  test_verify_p6_android_observations test_verify_p6_acceptance_gate
+  test_verify_p6_android_observations test_verify_p5_transport_security test_verify_p6_acceptance_gate
 ].each do |test|
   assert!(File.file?(repo_path(repo_root, "scripts/#{test}.py")) &&
           source_tests && source_tests['if'].nil? && !source_tests['continue-on-error'] &&

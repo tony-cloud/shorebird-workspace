@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Prove native ARM64 producer gates reject representative CI regressions."""
+"""Prove native producer and transport gates reject representative CI regressions."""
 from pathlib import Path
 import re
 import subprocess
@@ -21,6 +21,32 @@ def edit_job(source, name, before, after):
 
 
 class Arm64WorkflowContractTest(unittest.TestCase):
+    def test_transport_contract(self):
+        source = WORKFLOW.read_text()
+        dispatch = 'P5 transport must follow source tests'
+        probe = 'P5 transport must run the native and Dart probe'
+        upload = 'P5 transport must upload only the two JSON receipts'
+        mutations = [
+            ('pin', "sdk: '3.14.4'", 'sdk: stable', dispatch),
+            ('dispatch', "github.event_name == 'workflow_dispatch' && inputs.full_sdk_build }}",
+             "github.event_name == 'workflow_dispatch' }}", dispatch),
+            ('optional', 'Verify P5 transport and replay through P6\n',
+             'Verify P5 transport and replay through P6\n        continue-on-error: true\n', dispatch),
+            ('packages', 'shorebird/.dart_tool/package_config.json', 'other/package_config.json', probe),
+            ('native', ' --include-native', '', probe),
+            ('replay', '--p5-transport "$results/p5-transport.json"', '--p5-transport "stale.json"', probe),
+            ('revision', "f'HEAD:{repo}'", "'HEAD'", probe),
+            ('status', "'passed_native_and_dart'", "'passed'", probe),
+            ('production', "report['production_ready_targets'] != []", 'False', probe),
+            ('write-checksum', './scripts/write_sha256.sh "$results/p5-transport.json"', 'echo skipped', probe),
+            ('check-digests', 'sha256sum --check --strict', 'echo skipped', probe),
+            ('failed-upload', 'success() && github.event_name', 'always() && github.event_name', upload),
+            ('files', '/p5-transport/p5-transport.json', '/p5-transport/**', upload),
+            ('sidecar', '/p5-transport/p6-acceptance.json.sha256', '/p5-transport/other.sha256', upload),
+        ]
+        self.check_controls((label, edit_job(source, 'source-checks', before, after), error)
+                            for label, before, after, error in mutations)
+
     def test_native_contract_and_negative_controls(self):
         source = WORKFLOW.read_text()
         native_check = source.index('      - name: Verify native desktop CLI machine types')
@@ -106,7 +132,10 @@ class Arm64WorkflowContractTest(unittest.TestCase):
             ('linux-arm64-android-deps', edit_job(source, 'linux-engine-arm64', 'INCLUDE_ANDROID_DEPS: "0"', 'INCLUDE_ANDROID_DEPS: "1"'), 'exclude unavailable Android host packages'),
             ('windows-arm64-rust-driver', edit_job(source, 'windows-engine-arm64', 'VC/Tools/Llvm/ARM64/bin/clang.exe', 'VC/Tools/Llvm/ARM64/bin/clang-cl.exe'), 'pin native GNU-style clang drivers'),
         ]
-        for label, text, error in [('valid', source, None), *controls]:
+        self.check_controls([('valid', source, None), *controls])
+
+    def check_controls(self, controls):
+        for label, text, error in controls:
             with self.subTest(control=label):
                 with tempfile.NamedTemporaryFile(mode='w', suffix='.yml', prefix='.arm64-contract-', dir=WORKFLOW.parent) as fixture:
                     fixture.write(text)
