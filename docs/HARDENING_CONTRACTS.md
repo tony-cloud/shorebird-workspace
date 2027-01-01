@@ -1442,6 +1442,20 @@ Implementation decisions recorded here (not in the plan):
 
 ### 11.10 Host evidence and remaining work
 
+The P5 benchmark defaults to v3, with limits of 5% for in-process startup
+p95, 5% for workload CPU p95 and 10% for peak RSS p95. The opt-in
+`--budget-policy flutter-3.50.4-profile-b` produces a v4 benchmark receipt
+only for the pinned Flutter 3.50.4 canonical and development profile B
+builds on macOS ARM64. It limits startup p96 to a 6% increase. CPU, RSS
+and idle requirements stay the same. The benchmark receipt version is
+independent of release contract v3.
+
+The [January 2 run](validation/flutter-3.50.4-profile-b-p96-20270102.md)
+passed the strict idle check in 100 fresh pairs. The separate
+[`--reevaluate-v3` report](validation/hardening-p5-profile-b-3504-20270102/replay-idle.json)
+records the original receipt digest and assessment. Its v4 pass leaves
+the January 1 v3 failure and both noisy repeats unchanged.
+
 The [December 30 P5 gate](validation/hardening-p5-20261230.json) at `a00f5cc`
 passed six encrypted runtime modes per fresh macOS ARM64 build, including
 PRODUCT full-replacement FFI on both canonical and diversified hosts. The
@@ -1584,7 +1598,7 @@ all three Android and Windows targets. The identical summaries omit the
 database details retained in the [Android pair](validation/android-transitions-3504-bf9a06a/pair.json).
 Android at `bf9a06a` and Windows at `9dba83f` shared six submodule pins.
 The host comparison and idle benchmark used profile A. The format check
-dates to December 30. Profile B performance remains open. All three targets
+dates to December 30. These gates excluded profile B. All three targets
 earned only `emulator-or-vm-dev-keys`. The P4 matrix is missing and no
 target qualified for production.
 

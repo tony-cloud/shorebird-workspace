@@ -22,6 +22,16 @@ IOS-5 is physical iOS ARM64 runtime evidence at exactly these component pins. MA
 remains macOS ARM64 evidence for its recorded UNICODE-CI component pins, and IOS-4
 remains evidence for its older component pins.
 
+## Flutter 3.50.4 P5 profile B host performance on 2027-01-02
+
+Profile B [passed the strict idle check](validation/hardening-p5-profile-b-3504-20270102/strict.json)
+on macOS ARM64 under the opt-in v4 policy `flutter-3.50.4-profile-b`.
+In [100 fresh pairs](validation/hardening-p5-profile-b-3504-20270102/idle.json),
+startup p96 fell 4.86085%, workload CPU p95 rose 0.08951% and peak RSS
+p95 fell 0.39277%. The [run notes](validation/flutter-3.50.4-profile-b-p96-20270102.md)
+distinguish this measurement from the v4 replay of January 1 samples.
+The original v3 failure stands. This pass covers host performance only.
+
 ## Flutter 3.50.4 combined paid repair gates on 2027-01-01
 
 Both [strict paid repair gates](validation/flutter-3.50.4-paid-gates-20270101.md)
@@ -34,8 +44,8 @@ at `9dba83f` with the same six submodule pins.
 
 All five P5 inputs passed. The gates used profile A for the host runtime
 comparison and idle benchmark, plus the December 30 format check, the
-multi-seed compiler check and transport results. Profile B performance
-remains open. All three targets qualified only for `emulator-or-vm-dev-keys`.
+multi-seed compiler check and transport results. These gates excluded
+profile B. All three targets qualified only for `emulator-or-vm-dev-keys`.
 The full P4 matrix is missing and no target qualified for production.
 
 ## Flutter 3.50.4 Windows x64 and ARM64 on 2027-01-01
@@ -132,7 +142,7 @@ passed six additional encrypted runtime cases at `bf9a06a`. Each VM
 rejected the other profile's bytecode and canonical input without
 changing the original value, then applied its own matching patch.
 
-**Profile B performance remains unaccepted.** In the
+**Profile B failed the v3 startup budget.** In the
 [first 100 pairs](validation/hardening-p5-profile-b-3504-20270101/strict.json),
 startup p95 rose 5.436% against a 5% budget. Both 2,000-pair repeats
 returned `noisy_host` in the
