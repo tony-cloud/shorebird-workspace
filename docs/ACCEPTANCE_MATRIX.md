@@ -40,7 +40,23 @@ repair receipts below nor a P4 matrix.
 
 ## Flutter 3.50.4 Android ARM64 on 2027-01-01
 
-The [paid patch runs](validation/flutter-3.50.4-android-paid-20270101.md)
+The [v2 transition runs](validation/flutter-3.50.4-android-transitions-20270101.md)
+passed 18 launches each with SQLite and PostgreSQL 15.14 on ARM64 emulators.
+The [paired receipts](validation/android-transitions-3504-20270101/pair.json)
+record clean workspace `3d76310` with the same six component pins as v1.
+Each app switched from `paid-first` to `paid-second` and back to the lower
+patch number. Rollback selected signed free `BASE`. Rollforward restored
+eligibility but left `BASE` active until an explicit regrant restored
+`paid-first`. Each app rejected the unsigned statement and recovered
+`paid-first` offline after in-place repair with the same regrant and
+private data. These direct APK runs qualify only for
+`emulator-or-vm-dev-keys`. They cover no P4 matrix, managed SDK or CLI
+lifecycle, physical hardware or production signing.
+
+An earlier SQLite attempt at `a5d4bd8` failed after challenge and before
+redemption. The cause remains unknown. Neither successful run showed lag.
+
+The [v1 paid patch runs](validation/flutter-3.50.4-android-paid-20270101.md)
 passed the hardened lifecycle and export checks with both
 [SQLite](validation/android-paid-3504-20270101/sqlite/p6-android-gate.json)
 and [PostgreSQL 15.14](validation/android-paid-3504-20270101/postgres/p6-android-gate.json).
@@ -241,7 +257,7 @@ All targets below require the full lifecycle and variant sequence above.
 
 | App target | Release/publication/activation | Offline and key/tamper recovery | Rollback / rollforward | Native FFI, loader and key storage | Variant round trip preserving data | Current acceptance |
 | --- | --- | --- | --- | --- | --- | --- |
-| Android ARM64 | ANDROID-1 release→publish→download→activate passed twice on a native arm64-v8a emulator at the current candidate pins | ANDROID-1 offline content, missing/wrong-key fallback and recovery, signature/ciphertext tamper with real redownload, platform-clock lease expiry and stale-response rejection passed (combined nonce/epoch/signature limitation) | ANDROID-1 enterprise rollback→signed free, rollforward without implicit paid restoration and explicit reauthorization passed | Emulator only. Physical ARM64 hardware, hardware-backed AndroidKeyStore and MTE remain unverified | ANDROID-1 free/pro/enterprise loops on one disposable package with baseline package preserved. Separate [3.50.4 direct APK runs](validation/flutter-3.50.4-android-paid-20270101.md) preserved the paid grant and private data through in-place repair with SQLite and PostgreSQL | Incomplete. Emulator runtime passed, physical device and final CI pending |
+| Android ARM64 | ANDROID-1 release→publish→download→activate passed twice on a native arm64-v8a emulator at the current candidate pins | ANDROID-1 offline content, missing/wrong-key fallback and recovery, signature/ciphertext tamper with real redownload, platform-clock lease expiry and stale-response rejection passed (combined nonce/epoch/signature limitation) | ANDROID-1 enterprise rollback→signed free, rollforward without implicit paid restoration and explicit reauthorization passed. The [3.50.4 v2 emulator runs](validation/flutter-3.50.4-android-transitions-20270101.md) retained signed free BASE after rollforward until explicit regrant | Emulator only. Physical ARM64 hardware, hardware-backed AndroidKeyStore and MTE remain unverified | ANDROID-1 free/pro/enterprise loops on one disposable package with baseline package preserved. Separate [3.50.4 direct APK runs](validation/flutter-3.50.4-android-paid-20270101.md) preserved the paid grant and private data through in-place repair with SQLite and PostgreSQL | Incomplete. Emulator runtime passed, physical device and final CI pending |
 | Android ARMv7 | CI-9 engine build passed | Unproven | Unproven | App runtime unproven | V2 fixture implemented; runtime unproven | Incomplete |
 | Android x64 | CI-9 engine build passed | Unproven | Unproven | App runtime unproven | V2 fixture implemented; runtime unproven | Incomplete |
 | iOS ARM64, physical device, no JIT/debugger | IOS-5 distribution-signed release→publish→download→cold activate passed at the current candidate pins | IOS-5 both paid key failures/recovery, four tamper repairs, offline paid, real lease expiry and delivered old-response replay rejection passed; IOS-4's replay clock failure is superseded for these pins | IOS-5 authenticated rollback→free, rollforward without implicit paid restoration, explicit paid reauthorization and final signed/offline free passed | IOS-5 40 paid reports with 16 FFI checks and 41 free with 3; same original signed executable and 14 native exports; keys in native Keychain | IOS-5 free/pro/enterprise loops, schema 1→3 and sentinel/fields preserved across 81 reports in one installation | IOS-5 runtime passed at the current candidate pins; final integration-revision CI and the other targets remain unqualified |

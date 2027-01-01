@@ -1574,7 +1574,7 @@ are unchanged: every P6 path runs only for `hardened` and
 | Windows host (ARM64 VM) | the Authenticode adapter on a real `WinVerifyTrust` | `windows_adapter_verifies_authenticode_on_the_open_file` and the integrity suite on the Parallels "CWindows 11" VM |
 | Real install, desktop | the gate on a built, installed app: tamper, replace, reinstall, startup cost | `scripts/hardened_lifecycle.py desktop` on macOS arm64 (§12.7) |
 | Windows x64 and ARM64 VMs | offline Pro patch and data survival after signed engine repair | [January 1 Windows results](validation/flutter-3.50.4-windows-20270101.md) (§12.7, disposable keys, separate revisions) |
-| Android ARM64 emulators | offline paid patch, grant and app-private data survival after signed APK repair | [January 1 Android results](validation/flutter-3.50.4-android-paid-20270101.md) (§12.7, API 34, SQLite and PostgreSQL) |
+| Android ARM64 emulators | rollback, rollforward, explicit regrant and offline paid recovery with private data intact | [January 1 transitions](validation/flutter-3.50.4-android-transitions-20270101.md) and [initial repair](validation/flutter-3.50.4-android-paid-20270101.md) (§12.7, API 34, SQLite and PostgreSQL) |
 | Physical device (Android, iOS) | the same on devices | operator action (§12.9); the runbook is `scripts/hardened_lifecycle.py android` / `ios` |
 
 The November host fixtures used DEVELOPMENT-ONLY trust material. The
@@ -1809,6 +1809,18 @@ keys and software AndroidKeyStore. The unsigned receipts support only
 `emulator-or-vm-dev-keys`. They do not cover a managed SDK or CLI lifecycle,
 physical devices, production signing or a P4 matrix. The two admission
 samples per database do not establish a startup benchmark.
+
+The [v2 transition fixture](validation/flutter-3.50.4-android-transitions-20270101.md)
+at clean workspace `3d76310` retained the six component pins above. The
+[paired report](validation/android-transitions-3504-20270101/pair.json)
+records 18 launches each for SQLite and PostgreSQL 15.14. Both apps moved
+from `paid-first` to `paid-second` and back to patch 1. Rollback selected
+signed free `BASE`. Rollforward alone left `BASE` active. An explicit
+regrant restored `paid-first`, which survived the unsigned statement
+probe and returned offline after in-place repair with the same regrant
+and app-private data. The same emulator and direct APK limits apply.
+An earlier SQLite run at `a5d4bd8` failed between challenge and redemption
+for an unknown reason. Neither successful run showed lag.
 
 The [December 30 Android repair](validation/hardening-p6-android-repair-20261230.json)
 ran at `df3e731` with SQLite on an API 34 ARM64 emulator. The updater

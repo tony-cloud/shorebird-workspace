@@ -121,6 +121,13 @@ class TransitionTest(unittest.TestCase):
             self.assertEqual(pair.main([*args, '--require-transitions']), 1)
         self.assertIn('require two v2', stderr.getvalue())
 
+    def test_transition_archive_replays_byte_for_byte_in_strict_mode(self):
+        archive = ARCHIVE.parent / 'android-transitions-3504-20270101'
+        args = ['--require-transitions', '--sqlite', str(archive / 'sqlite'), '--postgres', str(archive / 'postgres')]
+        with redirect_stdout(io.StringIO()) as stdout:
+            self.assertEqual(pair.main(args), 0)
+        self.assertEqual(stdout.getvalue().encode(), (archive / 'pair.json').read_bytes())
+
     def test_v2_pair_and_mixed_versions(self):
         with tempfile.TemporaryDirectory() as temp:
             sqlite, postgres = Path(temp) / 'sqlite', Path(temp) / 'postgres'
