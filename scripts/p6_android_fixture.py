@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 from contextlib import contextmanager, redirect_stdout
+from contextvars import ContextVar
 import io
 import json
 import os
@@ -36,6 +37,8 @@ RECEIPT = 'p6-android-fixture.json'
 REPORT = 'p6-android-gate.json'
 OPERATIONS = ('authority', 'check', 'delivery', 'challenge', 'redeem')
 ENROLL_OPERATIONS = ('authority', 'authority', 'challenge', 'redeem')
+CHALLENGE_PHASES = ('account-binding', 'assign-first', 'assign-second', 'assign-lower', 'reassign-first')
+CHALLENGE_DEADLINE = ContextVar('challenge_deadline', default=None)
 NEXT_REASONS = ('ready', 'not_yet_valid', 'no_authorization', 'expired', 'selected_base',
                 'quarantined', 'key_unavailable', 'content_unavailable')
 
@@ -261,6 +264,7 @@ class Fixture(p4.Lifecycle):
         self.receipt = {'inputs': {}, 'stages': []}
         self.transitions = []
         self.publications = {}
+        self.challenge_timings = []
         self.installed_evidence = 'direct-android-fixture'
         self.fixture_name = 'Android repair'
         for name in (*INPUTS, 'llvm_strip'):
@@ -278,6 +282,15 @@ class Fixture(p4.Lifecycle):
             GIT_OPTIONAL_LOCKS='0', PYTHONNOUSERSITE='1', PYTHONDONTWRITEBYTECODE='1')
         self.env.pop('USER', None)
         self.env.pop('LOGNAME', None)
+
+    def command(self, name, command, **kwargs):
+        # The recorder thread's deadline covers both lsof ownership checks and the ADB clock read.
+        deadline = CHALLENGE_DEADLINE.get()
+        if deadline is not None:
+            remaining = deadline - time.monotonic()
+            require(remaining > 0, 'Challenge clock check timed out')
+            kwargs['timeout'] = min(remaining, kwargs.get('timeout') or 5)
+        return super().command(name, command, **kwargs)
 
     def spawn(self, name, argv, env=None):
         if name == 'private-adb-foreground':
@@ -423,21 +436,78 @@ class Fixture(p4.Lifecycle):
             return
         self.wait_device_time(int(self.current_grant[0]['descriptor']['not_before']))
 
+    def device_time(self, name, timeout):
+        raw = self.android.command(name, 'shell', 'date', '+%s', capture=True, timeout=timeout)
+        if not re.fullmatch(rb'(0|[1-9][0-9]{0,11})(?:\r?\n)?', raw) or int(raw) > p4.wire.MAX_TIME:
+            self.clock_issue = 'invalid-device-time'
+            raise p4.LifecycleError('Android returned an invalid UTC timestamp')
+        return int(raw)
+
     def wait_device_time(self, not_before):
         # The service and emulator read separate clocks. Poll the clock without retrying a mutation or update.
         deadline = time.monotonic() + 15
         while time.monotonic() < deadline:
             self.clock_issue = 'device-time-unavailable'
-            raw = self.android.command('grant-device-time', 'shell', 'date', '+%s', capture=True, timeout=5)
-            if not re.fullmatch(rb'(0|[1-9][0-9]{0,11})(?:\r?\n)?', raw) or int(raw) > p4.wire.MAX_TIME:
-                self.clock_issue = 'invalid-device-time'
-                raise p4.LifecycleError('Android returned an invalid UTC timestamp')
-            if int(raw) >= not_before:
+            if self.device_time('grant-device-time', 5) >= not_before:
                 self.clock_issue = None
                 return
             time.sleep(0.4)
         self.clock_issue = 'grant-not-yet-valid-on-device'
         raise p4.LifecycleError('Android clock did not reach the assigned grant start time')
+
+    def before_challenge(self, request, reply):
+        start = time.monotonic()
+        deadline = start + 10
+        token = CHALLENGE_DEADLINE.set(deadline)
+        phase = self.phase if self.phase in CHALLENGE_PHASES else 'unexpected'
+        timing = dict(phase=phase, initial_delta_seconds=None, final_delta_seconds=None,
+                      polls=0, outcome='invalid-context')
+        try:
+            index = len(self.challenge_timings)
+            require(index < len(CHALLENGE_PHASES) and CHALLENGE_PHASES[index] == phase and
+                    getattr(self, 'binding', None), 'Unexpected challenge or missing installation binding')
+            challenge = p4.wire.challenge_matches(reply, request, self.origin, self.binding['binding_revision'],
+                                                  int(time.time()))
+            enroll = phase == 'account-binding'
+            grant, digest = self.current_grant
+            expected = dict(action='enroll' if enroll else 'native-key', app_id=self.app_id,
+                            release_version=p4.VERSION, target_id=self.target_id, client_id_hash=self.installation,
+                            installation_key_id=self.binding['installation_key_id'], generation=self.authority.generation,
+                            epoch='0' if enroll else grant['descriptor']['epoch'], grant_sha256=None if enroll else digest)
+            require(all(challenge[k] == value for k, value in expected.items()), 'Challenge context changed')
+            # Go grants exactly 60 seconds. The updater rejects even a one-second future challenge.
+            expiry = int(challenge['expires_at'])
+            while (remaining := deadline - time.monotonic()) > 0:
+                timing['outcome'] = 'device-time-unavailable'
+                timing['polls'] += 1
+                device = self.device_time('challenge-device-time', min(remaining, 5))
+                delta = device - (expiry - 60)
+                if timing['initial_delta_seconds'] is None:
+                    timing['initial_delta_seconds'] = delta
+                timing['final_delta_seconds'] = delta
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    break
+                if device >= expiry or int(time.time()) >= expiry:
+                    timing['outcome'] = 'expired'
+                    raise p4.LifecycleError('Challenge expired before forwarding')
+                if delta >= 0:
+                    timing['outcome'] = 'ready'
+                    return
+                time.sleep(min(remaining, 0.2))
+            timing['outcome'] = 'timeout'
+            raise p4.LifecycleError('Device clock did not reach the challenge window')
+        finally:
+            CHALLENGE_DEADLINE.reset(token)
+            end = time.monotonic()
+            timing['elapsed_ms'] = int((end - start) * 1000)
+            if timing['outcome'] == 'device-time-unavailable':
+                if getattr(self, 'clock_issue', None) == 'invalid-device-time':
+                    timing['outcome'] = 'invalid-device-time'
+                elif end >= deadline:
+                    timing['outcome'] = 'timeout'
+            self.challenge_timings.append(timing)
+            print('Android challenge timing ' + json.dumps(timing, sort_keys=True), file=sys.stderr, flush=True)
 
     @staticmethod
     def grant_identity(assigned):
@@ -456,6 +526,8 @@ class Fixture(p4.Lifecycle):
         details = {'phase': self.phase, 'updater': sorted(self.android_failures & allowed)}
         if getattr(self, 'clock_issue', None):
             details['clock'] = self.clock_issue
+        if self.challenge_timings:
+            details['challenge_timings'] = self.challenge_timings
         if self.proxy is not None:
             traffic = self.proxy.current
             details['http'] = {
@@ -626,6 +698,8 @@ class Fixture(p4.Lifecycle):
             require(self.patches['paid-first']['patch_number'] < self.patches['paid-second']['patch_number'],
                     'Expected the second paid image to have a higher patch number')
         with self.stage('account-binding'):
+            require(self.proxy.before_challenge is None, 'Expected an unused challenge callback')
+            self.proxy.before_challenge = self.before_challenge
             self.record_transition('enroll', *self.enroll())
         with self.stage('assign-first'):
             self.paid_step('assign-first', 'paid-first', 'base', 'offline-first')
@@ -639,6 +713,10 @@ class Fixture(p4.Lifecycle):
             self.change_eligibility('rollforward')
         with self.stage('reassign-first'):
             recovered = self.paid_step('reassign-first', 'paid-first', 'base', 'offline-regrant')
+            require(tuple(item['phase'] for item in self.challenge_timings) == CHALLENGE_PHASES and
+                    all(item['outcome'] == 'ready' for item in self.challenge_timings),
+                    'Expected enrollment and four paid challenge windows')
+            self.proxy.before_challenge = None
         with self.stage('paid-repair'):
             result = repair.exercise(self, recovered, p4.tamper_auto_update)
             require(result['engine_sha256'] == self.payload_hashes['packaged_engine_sha256'],

@@ -4,6 +4,7 @@
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 import ipaddress
+import io
 import json
 import os
 from pathlib import Path
@@ -278,8 +279,12 @@ class LifecycleTests(unittest.TestCase):
                     self.assertNotIn(value, text)
 
     def test_android_update_diagnostics_reject_untrusted_labels(self):
+        self.assertTrue({'update-challenge', 'update-key-unavailable', 'update-binding'}
+                        <= live.ANDROID_UPDATE_FAILURES)
         self.assertEqual(live.android_findings(
             b'P4_UPDATE update-trust-unverified https://private.invalid/path\n'
+            b'P4_UPDATE update-challenge private\nP4_UPDATE update-binding: private\n'
+            b'P4_UPDATE update-key-unavailable-extra\n'
             b'P4_UPDATE update-lock-unsupported: /private/lock\n'
             b'P4_UPDATE update-scope\xff\nP4_UPDATE /private/path\n'
             b'P4_UPDATE update-journal-clock: private-token\nP4_UPDATE update-unknown-extra'), set())
@@ -612,6 +617,50 @@ exit 1
             request.headers = {**headers, 'Transfer-Encoding': 'chunked'}
             request.forward()
         self.assertEqual(request.server.storage_authorization, [True, False, True])
+
+    def test_challenge_hook_preserves_response_and_only_runs_for_valid_success(self):
+        keys = live.ROOT / 'testdata/selection-v3/keys'
+        body = (keys / 'native-challenge-request.json').read_bytes()
+        original = b' ' + (keys / 'native-challenge-response.json').read_bytes() + b'\n'
+
+        def forward(raw, hook, status=200, path=live.CHALLENGE):
+            request = live.Proxy.__new__(live.Proxy)
+            request.command, request.path = 'POST', path
+            request.server = SimpleNamespace(current=live.DeviceTraffic(), before_challenge=hook,
+                                             client=None, upstream=1234, server_port=1235)
+            request.rfile, request.wfile = io.BytesIO(body), io.BytesIO()
+            request.headers = {'Content-Length': str(len(body)), 'Host': '127.0.0.1:1235'}
+            request.send_response, request.send_header, request.end_headers = Mock(), Mock(), Mock()
+            headers = {'Cache-Control': 'no-store', 'Content-Type': 'application/json',
+                       'Content-Length': str(len(raw))}
+            response = Mock(status=status, getheader=headers.get, read=io.BytesIO(raw).read)
+            with mock_patch.object(live.http.client, 'HTTPSConnection') as connection:
+                connection.return_value.getresponse.return_value = response
+                request.forward()
+                connection.return_value.close.assert_called_once()
+            if request.send_response.called:
+                request.send_response.assert_called_once_with(status)
+                request.end_headers.assert_called_once()
+                for key, value in headers.items():
+                    request.send_header.assert_any_call(key, value)
+            return request
+
+        hook = Mock()
+        self.assertEqual(forward(original, hook).wfile.getvalue(), original)
+        hook.assert_called_once_with(json.loads(body), json.loads(original))
+        hook.reset_mock()
+        for raw in (b'{}', b'x' * 8193, original + b' ' * 8192):
+            self.assertEqual(forward(raw, None).wfile.getvalue(), raw)
+            rejected = forward(raw, hook)
+            rejected.send_response.assert_not_called()
+            self.assertFalse(rejected.wfile.getvalue())
+        self.assertEqual(forward(b'forbidden', hook, 403).wfile.getvalue(), b'forbidden')
+        self.assertEqual(forward(b'other', hook, path=live.REDEEM).wfile.getvalue(), b'other')
+        hook.assert_not_called()
+        hook.side_effect = live.LifecycleError('not ready')
+        blocked = forward(original, hook)
+        blocked.send_response.assert_not_called()
+        self.assertFalse(blocked.wfile.getvalue())
 
     def test_cleanup_attempts_later_resources_after_errors(self):
         actions = [('owned-socket', Mock(side_effect=OSError('redacted'))),

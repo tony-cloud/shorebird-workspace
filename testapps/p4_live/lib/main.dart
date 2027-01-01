@@ -82,6 +82,11 @@ String _updateFailure(Pointer<Uint8> message) {
       'invalid_update_service_ca' ||
       'update_service_ca_expired' => 'update-service-ca',
       'malformed' => 'update-malformed',
+      'challenge_invalid' => 'update-challenge',
+      'key_unavailable' => 'update-key-unavailable',
+      'Installation binding changed' ||
+      'Installation key changed' ||
+      'Installed authority changed' => 'update-binding',
       'trust_unverified' => 'update-trust-unverified',
       'trust_expired' || 'Installed authority expired' => 'update-expired',
       'trust_malformed' || 'trust_development' => 'update-trust-invalid',

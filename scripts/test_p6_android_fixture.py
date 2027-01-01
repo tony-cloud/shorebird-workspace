@@ -20,6 +20,22 @@ import p6_android_fixture as fixture
 import p6_android_publisher as publisher
 import p6_android_transition_evidence as transitions
 
+INSTALLATION_KEY = 'p256-sha256:' + '1' * 64
+
+
+def challenge_pair(run, now):
+    enroll = run.phase == 'account-binding'
+    grant, digest = run.current_grant
+    request = dict(version=3, action='enroll' if enroll else 'native-key', app_id=run.app_id,
+                   release_version=p4.VERSION, target_id=run.target_id, client_id_hash=run.installation,
+                   generation=run.authority.generation, epoch='0' if enroll else grant['descriptor']['epoch'],
+                   grant_sha256=None if enroll else digest, installation_key_id=INSTALLATION_KEY,
+                   requested_key_id=INSTALLATION_KEY if enroll else p4.wire.b64url(b'x' * 12))
+    challenge = {k: v for k, v in request.items() if k != 'version'}
+    challenge.update(audience=run.origin, binding_revision='1', expires_at=str(now + 60),
+                     nonce=p4.wire.b64(b'y' * 32))
+    return request, dict(version=3, challenge=challenge)
+
 
 class FixtureTest(unittest.TestCase):
     def setUp(self):
@@ -243,6 +259,79 @@ class FixtureTest(unittest.TestCase):
         self.assertEqual(run.android.command.call_count, 2)
         self.assertIsNone(run.proxy.authorize_delivery)
 
+    def challenge_clock(self):
+        run = self.make_run()
+        run.origin, run.app_id = 'https://127.0.0.1:3443', '11111111-1111-4111-8111-111111111111'
+        run.installation, run.target_id = '7' * 64, '3' * 64
+        run.authority = SimpleNamespace(generation='1')
+        run.phase = 'account-binding'
+        run.current_grant = ({'descriptor': {'epoch': '1'}}, '2' * 64)
+        run.binding = dict(binding_revision='1', installation_key_id=INSTALLATION_KEY)
+        run.android = Mock()
+        clock = SimpleNamespace(elapsed=0, time=lambda: 100)
+        clock.monotonic = lambda: clock.elapsed
+        clock.sleep = lambda seconds: setattr(clock, 'elapsed', clock.elapsed + seconds)
+        self.enterContext(patch.object(fixture, 'time', clock))
+        return run, clock, challenge_pair(run, 100)
+
+    def test_challenge_waits_for_device_then_logs_only_clock_deltas(self):
+        run, _, pair = self.challenge_clock()
+        run.android.command.side_effect = [b'99\n', b'100\n']
+        with redirect_stderr(io.StringIO()) as output:
+            run.before_challenge(*pair)
+        timing = json.loads(output.getvalue().removeprefix('Android challenge timing '))
+        self.assertEqual(timing, dict(phase='account-binding', outcome='ready', polls=2,
+                                      initial_delta_seconds=-1, final_delta_seconds=0, elapsed_ms=200))
+        self.assertEqual(run.challenge_timings, [timing])
+        for call in run.android.command.call_args_list:
+            self.assertEqual(call.args, ('challenge-device-time', 'shell', 'date', '+%s'))
+        self.assertIsNone(fixture.CHALLENGE_DEADLINE.get())
+
+    def test_challenge_rejects_invalid_context_expiry_unavailable_and_bad_clock(self):
+        run, _, pair = self.challenge_clock()
+        for raw, outcome in ((b'160\n', 'expired'), (b'99 secret', 'invalid-device-time'),
+                             (p4.LifecycleError('private'), 'device-time-unavailable')):
+            run.challenge_timings.clear()
+            run.clock_issue = None
+            run.android.command.side_effect = [raw]
+            with self.subTest(outcome=outcome), redirect_stderr(io.StringIO()) as output:
+                with self.assertRaises(p4.LifecycleError):
+                    run.before_challenge(*pair)
+                run.failure_diagnostic()
+                self.assertNotIn('private', output.getvalue())
+                self.assertNotIn(INSTALLATION_KEY, output.getvalue())
+                failure = json.loads(output.getvalue().splitlines()[-1].removeprefix('Android fixture diagnostic '))
+                self.assertEqual(failure['challenge_timings'][0]['outcome'], outcome)
+        run.android.command.reset_mock()
+        for field, value in (('audience', 'https://other.test'), ('binding_revision', '2'),
+                             ('expires_at', '100'), ('expires_at', '161')):
+            run.challenge_timings.clear()
+            with self.subTest(field=field), patch.dict(pair[1]['challenge'], {field: value}), \
+                    redirect_stderr(io.StringIO()), self.assertRaises(p4.wire.WireError):
+                run.before_challenge(*pair)
+        run.android.command.assert_not_called()
+
+    def test_challenge_deadline_bounds_last_poll_and_rejects_a_late_success(self):
+        run, clock, pair = self.challenge_clock()
+
+        def delayed(*args, **kwargs):
+            if clock.elapsed == 0:
+                clock.elapsed = 4.9
+                return b'99'
+            if clock.elapsed < 9:
+                clock.elapsed = 9.4
+                return b'99'
+            self.assertAlmostEqual(kwargs['timeout'], 0.4)
+            clock.elapsed = 10
+            return b'100'
+
+        run.android.command.side_effect = delayed
+        with redirect_stderr(io.StringIO()), self.assertRaisesRegex(p4.LifecycleError, 'challenge window'):
+            run.before_challenge(*pair)
+        self.assertEqual(run.challenge_timings[0]['outcome'], 'timeout')
+        self.assertEqual(run.challenge_timings[0]['polls'], 3)
+        self.assertIsNone(fixture.CHALLENGE_DEADLINE.get())
+
     def test_invalid_device_clock_fails_before_update(self):
         run, _, sleep = self.grant_clock([b'', b'99\n100\n', b'-1', b'253402300800', b'100 private'])
         for _ in range(5):
@@ -350,7 +439,8 @@ class FixtureTest(unittest.TestCase):
         run.authority = SimpleNamespace(generation='1', signed=SimpleNamespace(digest='d' * 64))
         authority = dict(generation='1', delegation_sha256='d' * 64)
         run.port, run.distribution = 1234, 'local.apk'
-        run.proxy = SimpleNamespace(storage_authorization=[False], authorize_delivery=None)
+        run.origin, run.app_id = 'https://127.0.0.1:1234', summary['app_id']
+        run.proxy = SimpleNamespace(storage_authorization=[False], authorize_delivery=None, before_challenge=None)
         run.preflight = run.start_database = run.bootstrap_service = run.verify_android_yaml = Mock()
         run.prepare_app = Mock()
         android = Mock(app_uid=summary['app_uid'], pids=[])
@@ -372,7 +462,7 @@ class FixtureTest(unittest.TestCase):
             descriptor = dict(epoch=str(epoch), variant_id=variant if paid else 'free', not_before=str(epoch),
                               target=target, license_type='paid' if paid else 'free', offline_valid_until=None)
             return (dict(**authority, descriptor=descriptor, target_id=run.target_id,
-                         installation_key_id='private-id' if paid else None, statement_sha256=paid.get('statement_sha256')),
+                         installation_key_id=INSTALLATION_KEY if paid else None, statement_sha256=paid.get('statement_sha256')),
                     f'{epoch:064x}')
 
         def assign(variant, **_):
@@ -398,7 +488,7 @@ class FixtureTest(unittest.TestCase):
             expected = 'enroll' if stage == 'enroll' else 'update' if attempts else 'probe'
             self.assertEqual((action, content, ui), (expected, before, True))
             if stage == 'enroll':
-                run.binding = {'binding_revision': '1', 'installation_key_id': 'private-id'}
+                run.binding = {'binding_revision': '1', 'installation_key_id': INSTALLATION_KEY}
             if stage == 'clean-base':
                 accepted = grant(1, 'base')
             elif stage == 'rollback':
@@ -416,6 +506,10 @@ class FixtureTest(unittest.TestCase):
                 run.proxy.authorize_delivery(traffic.query, traffic.selection)
             else:
                 self.assertIsNone(run.proxy.authorize_delivery)
+            if 'challenge' in attempts:
+                now = int(fixture.time.time())
+                android.command.return_value = str(now).encode()
+                run.proxy.before_challenge(*challenge_pair(run, now))
             if after != 'base':
                 paid = run.publications[after]
                 statement.return_value = SimpleNamespace(digest=paid['statement_sha256'], payload=dict(
@@ -442,7 +536,10 @@ class FixtureTest(unittest.TestCase):
 
         run.launch = launch
         self.enterContext(patch.object(fixture.repair, 'exercise', side_effect=repair))
-        result = run.run()
+        with redirect_stderr(io.StringIO()) as log:
+            result = run.run()
+        self.assertEqual(log.getvalue().count('Android challenge timing '), 5)
+        self.assertIsNone(run.proxy.before_challenge)
         self.assertEqual([call.args[0] for call in assign_api.call_args_list],
                          ['paid-first', 'paid-second', 'paid-first', 'paid-first'])
         self.assertEqual(android.offline.call_count, 5)
@@ -451,6 +548,7 @@ class FixtureTest(unittest.TestCase):
                        installed_grant=result['installed_grant'], process_ids=android.pids, distinct_processes=18)
         serialized = json.dumps(summary)
         self.assertNotIn('private-', serialized)
+        self.assertNotIn(INSTALLATION_KEY, serialized)
         transitions.check_transitions(json.loads(serialized), result)
 
     def test_owned_cleanup_and_gate_precede_any_evidence(self):

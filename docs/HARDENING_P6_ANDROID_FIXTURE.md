@@ -1,10 +1,14 @@
-# Direct Android paid repair with Flutter 3.50.4
+# Direct Android paid transitions and repair with Flutter 3.50.4
 
-Use this procedure from workspace revision `892be08` to exercise
-`android-arm64:hardened` against SQLite and PostgreSQL on an Apple silicon
-Mac. The driver builds a disposable native AOT APK, publishes it and a paid
-patch to its own loopback Go service, and exercises repair on an API 34
-emulator. The two runs share verified inputs and create independent installs.
+Use the v2 driver to exercise `android-arm64:hardened` against SQLite and
+PostgreSQL on an Apple silicon Mac. Each run uses a fresh API 34 emulator,
+a disposable native AOT APK and a loopback Go service. The runs share
+verified inputs and create independent installs. Record the driver revision
+alongside the CI engine revision.
+
+For the **historical v1 repair procedure**, use a separate prepared checkout
+at `892be08` for all driver steps below. Use the same input preparation and
+database commands, then follow [v1 verification](#verify-historical-v1-repair).
 
 ## Prepare the host and sources
 
@@ -78,7 +82,7 @@ rustc --version
 
 The reference engine came from workspace `7db4a1f`,
 [Actions run 53027104372, artifact 18357249170](https://github.com/tony-cloud/shorebird-workspace/actions/runs/53027104372/artifacts/18357249170).
-Both this commit and driver commit `892be08` pin Flutter
+Both this commit and historical driver commit `892be08` pin Flutter
 `d3e05edbf6a60122a6d1aa57bd1f34e498c91419`.
 For a new engine, choose a fresh private `$TRUST` outside Git and run once.
 
@@ -234,9 +238,10 @@ PATCH_TOOL="$RUST_OUT/release/patch"
 ```
 
 Require `github.com/shorebird-server/cmd/server`, `vcs.modified=false` and
-`vcs.revision` equal to the `shorebird-server` gitlink. The publisher runs
-the Rust tool with the base ELF, paid ELF and output diff path. Use the same
-binaries for both databases.
+`vcs.revision` equal to the `shorebird-server` gitlink. The
+[publisher](../scripts/p6_android_publisher.py) runs the Rust tool once per
+paid image, always diffing against the base ELF. Use the same binaries for
+both databases.
 
 ## Run the pair
 
@@ -281,8 +286,6 @@ run_fixture_python scripts/p6_android_fixture.py "${common[@]}" \
   --database sqlite --work-dir "$OUT/sqlite"
 run_fixture_python scripts/p6_android_fixture.py "${common[@]}" \
   --database postgres --postgres-bin "$PG_BIN" --work-dir "$OUT/pg"
-run_fixture_python scripts/verify_p6_android_pair.py \
-  --sqlite "$OUT/sqlite" --postgres "$OUT/pg" --output "$OUT/pair.json"
 ```
 
 Each work directory must be new or empty and private. Successful cleanup
@@ -291,12 +294,65 @@ and `p6-android-gate.json` in each directory. Keep failed runs private.
 Use fresh directories for retries. Never copy keys, sessions, scratch
 contents or raw logs into evidence.
 
-The pair verifier checks both saved gates, matching source, engine, root
-and binary identities, separate apps, signers, grants and APKs, and ten
-distinct processes per run. It ties the paid assignment to the signed
-check, offline `paid-first` launch and installed grant through the unsigned
-statement probe and in-place repair with app data preserved. Expect exit
-zero and `valid: true` in `pair.json`. These unsigned receipts support only
+## Verify v2 transitions and repair
+
+The [driver](../scripts/p6_android_fixture.py) builds distinct `paid-first`
+and `paid-second` AOT images. It publishes them in increasing patch order.
+Each database run requires 18 launches with distinct process IDs and nonces.
+An update selects the image for the next cold start. Offline starts must
+render that image without contacting the service.
+
+| Launches | Driver action and required observation |
+| --- | --- |
+| 1, 2 | Check the clean base, then enroll the installation while running base. |
+| 3, 4 | Assign `paid-first`, then start it offline. |
+| 5, 6 | Assign `paid-second`, then start it offline. |
+| 7, 8 | Explicitly assign the lower-numbered `paid-first`, then start it offline. |
+| 9, 10 | Authorize rollback of `paid-first` through the API. Check for the replacement base grant and start base offline. |
+| 11 | Roll forward eligibility. The check must retain the same base grant without restoring paid content. |
+| 12, 13 | Explicitly reassign `paid-first` and start it offline under the new grant. |
+| 14 | Reject an unsigned statement before download or key provisioning. Keep the installed paid grant. |
+| 15 | Confirm the offline paid baseline. |
+| 16, 17 | Install the tampered config and replaced engine APKs in turn. Each must display base and refuse updates. |
+| 18 | Reinstall the original APK in place. Confirm `paid-first` offline with the same grant and app data. |
+
+The fixture waits for the emulator clock to reach the signed `not_before`
+time before forwarding the first base grant and before each paid update
+check. For enrollment and the four paid updates, it checks each HTTP 200
+challenge response and waits up to ten seconds for the device to enter
+the strict 60-second window ending at `expires_at`. Only the fixture waits.
+Do not change either clock or retry a mutation to compensate for skew.
+
+```bash
+run_fixture_python scripts/verify_p6_android_pair.py --require-transitions \
+  --sqlite "$OUT/sqlite" --postgres "$OUT/pg" --output "$OUT/pair.json"
+```
+
+Require exit zero, `version: 2` and `valid: true` in `pair.json`. The
+[transition checks](../scripts/p6_android_transition_evidence.py) tie the
+two publications and signed selections to the observed launches and final
+repair. The verifier rejects mixed versions. With `--require-transitions`
+it also rejects a pair of v1 receipts.
+
+## Verify historical v1 repair
+
+At `892be08` the driver publishes only `paid-first` and records ten distinct
+processes per database. Verify those receipts without the v2 flag.
+
+```bash
+run_fixture_python scripts/verify_p6_android_pair.py \
+  --sqlite "$OUT/sqlite" --postgres "$OUT/pg" --output "$OUT/pair.json"
+```
+
+Require exit zero, `version: 1` and `valid: true` in `pair.json`. This covers
+the signed paid check, offline launch, unsigned statement probe and
+in-place repair with app data preserved.
+
+## Evidence limits
+
+Both versions replay the saved gates and check matching source, engine,
+root and binary identities across separate apps, signers, grants and APKs.
+These unsigned receipts support only
 `emulator-or-vm-dev-keys`. They provide no managed SDK or CLI lifecycle,
 physical-device or production acceptance. The P4 matrix remains `missing`
 and `production_ready_targets` stays empty.

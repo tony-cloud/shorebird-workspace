@@ -561,6 +561,7 @@ class Recorder(ThreadingHTTPServer):
         self.storage_authorization: list[bool] = []
         self.bind_installation = None
         self.authorize_delivery = None
+        self.before_challenge = None
         super().__init__((host, port), handler or Proxy)
         self.socket = server.wrap_socket(self.socket, server_side=True)
 
@@ -700,6 +701,12 @@ class Proxy(BaseHTTPRequestHandler):
                 if traffic.mutation == 'unsigned-statement' and parsed.get('version') == 3:
                     traffic.unsigned_statement_served = True
                 return
+            challenge_body = None
+            if path == CHALLENGE and response.status == 200 and self.server.before_challenge is not None:
+                challenge_body = response.read(8193)
+                require(len(challenge_body) <= 8192, 'Go challenge exceeds device limit')
+                reply = wire.validate('challenge-response', wire.decode(challenge_body, 8192))
+                self.server.before_challenge(wire.decode(request, 8192), reply)
             self.send_response(response.status)
             for name in ('Content-Type', 'Content-Length', 'Content-Range', 'Accept-Ranges',
                          'Cache-Control', 'Location', 'ETag', 'Last-Modified'):
@@ -708,7 +715,10 @@ class Proxy(BaseHTTPRequestHandler):
             self.send_header('Connection', 'close')
             self.end_headers()
             if self.command != 'HEAD':
-                self.stream_response(response, traffic, delivery)
+                if challenge_body is None:
+                    self.stream_response(response, traffic, delivery)
+                else:
+                    self.wfile.write(challenge_body)
             self.close_connection = True
         except (OSError, ValueError, LifecycleError, apple.AppleError, wire.WireError, http.client.HTTPException):
             self.close_connection = True
@@ -802,6 +812,7 @@ ANDROID_UPDATE_FAILURES = frozenset({
     'update-expired', 'update-trust-invalid', 'update-signer', 'update-scope',
     'update-authority-conflict', 'update-authority-rollback', 'update-authority-missing',
     'update-journal-clock', 'update-journal', 'update-lock-unsupported', 'update-unknown',
+    'update-challenge', 'update-key-unavailable', 'update-binding',
 })
 
 
