@@ -111,9 +111,11 @@ expires in five years. Public certificate renewal is independent.
 
 ### Existing HAProxy
 
-Your existing frontend continues to terminate public TLS. Ensure its
-certificate covers the chosen host. Keep your listeners, renewal script
-and HTTP redirects in place. The installer leaves HAProxy untouched.
+If your frontend routes TLS by SNI in TCP mode, use the
+[TCP router example](#existing-tcp-sni-router) below. For an HTTP frontend
+that terminates TLS, ensure its certificate covers the chosen host.
+Keep your listeners, renewal script and HTTP redirects in place. The
+installer leaves HAProxy untouched.
 
 1. Have the proxy administrator copy `tls/ca.crt` to
    `/etc/haproxy/shorebird-test-ca.crt` where HAProxy can read it.
@@ -127,6 +129,47 @@ and HTTP redirects in place. The installer leaves HAProxy untouched.
    service manager after validation succeeds. See the
    [HAProxy configuration manual](https://docs.haproxy.org/3.2/configuration.html)
    for backend TLS and host matching.
+
+#### Existing TCP SNI router
+
+Copy the private CA's public certificate as in step 1 above. Keep the
+router's existing `tcp-request inspect-delay` and
+`tcp-request content accept if { req.ssl_hello_type 1 }`. Insert this
+route in the TCP frontend before any wildcard or catch-all route.
+
+```haproxy
+    acl updates_https dst_port 443
+    acl updates_sni req.ssl_sni -i updates.example.org
+    use_backend updates_tcp if updates_https updates_sni
+```
+
+Choose an unused loopback port (here `29445`) distinct from the Go server
+port. Add these sections under neutral defaults so the TCP hop inherits
+no `proto h1`. Use the existing wildcard PEM path and leave certificate
+renewal unchanged. The paired PROXY protocol settings preserve the client IP.
+
+```haproxy
+backend updates_tcp
+    mode tcp
+    server local_tls 127.0.0.1:29445 send-proxy
+
+frontend updates_tls
+    mode http
+    bind 127.0.0.1:29445 accept-proxy ssl crt /path/to/wildcard.pem
+    http-request set-log-level silent
+    acl updates_host req.fhdr(host) -i updates.example.org updates.example.org:443
+    http-request deny unless updates_host
+    default_backend shorebird_test
+```
+
+Append the generated `backend shorebird_test` unchanged, including its
+access filters and TLS verification. Back up the active configuration.
+Validate the complete candidate with `haproxy -c -f /path/to/candidate.cfg`
+before installing it and gracefully reloading HAProxy. From outside the
+host, run `curl -v https://updates.example.org/health`. Check for HTTP 200,
+successful certificate verification and the expected wildcard certificate
+and expiry. Repeat after renewal to confirm the listener serves the new
+certificate.
 
 ### Standalone Caddy
 
