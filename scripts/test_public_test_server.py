@@ -235,6 +235,71 @@ class PublicTestServer(unittest.TestCase):
         self.assertEqual(list(self.state.iterdir()), [old])
         self.assertEqual(old.read_text(), 'JWT_SECRET=legacy-fixture')
 
+    def test_postgres_socket_inputs(self):
+        env = self.wizard_env()
+        missing = self.wizard(env, 'manual', 'http', '', '3')
+        self.assertNotEqual(missing.returncode, 0)
+        self.assertIn('Install psql', missing.stdout)
+        (self.home / 'tools/psql').symlink_to(shutil.which('false'))
+        directory = str(self.root)
+        for answers, message in (
+            (('docker', 'http', '', '3'), 'Choose a number from 1 through 2'),
+            (('manual', 'http', '', '3', 'relative'), 'Use an existing absolute socket directory'),
+            (('manual', 'http', '', '3', directory, '65536'), 'Use a PostgreSQL port'),
+            (('manual', 'http', '', '3', directory, '5432'), 'No PostgreSQL socket'),
+        ):
+            with self.subTest(answers=answers):
+                result = self.wizard(env, *answers)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(message, result.stdout)
+                self.assertNotIn('Storage directory', result.stdout)
+                self.assertFalse(self.state.exists())
+
+    def test_postgres_socket_preflight(self):
+        env = self.wizard_env()
+        directory = self.root / 'pg socket'
+        directory.mkdir()
+        sock = socket.socket(socket.AF_UNIX)
+        self.addCleanup(sock.close)
+        sock.bind(str(directory / '.s.PGSQL.15432'))
+        prefix = ('manual', 'http', '', 'socket', str(directory), '15432')
+        psql = self.home / 'tools/psql'
+        psql.write_text("""#!/usr/bin/env bash
+set -eu
+[[ -z ${PGPASSWORD+x} && -z ${PGHOSTADDR+x} && -z ${PGSERVICE+x} ]]
+[[ $PGPASSFILE == /dev/null && $PGCONNECT_TIMEOUT == 5 ]]
+[[ $1 == -X && $2 == -w && $3 == -h && $4 == */'pg socket' ]]
+[[ $5 == -p && $6 == 15432 && $7 == -U && $8 == app_owner && $9 == -d ]]
+[[ $* == *'ON_ERROR_STOP=1'* && $* == *rolsuper* ]]
+case ${10} in
+    denied) echo f ;;
+    offline) echo 'private diagnostic' >&2; exit 2 ;;
+    app_db) echo t ;;
+    *) exit 1 ;;
+esac
+""")
+        psql.chmod(0o755)
+        env.update(PGPASSWORD='private password', PGHOSTADDR='192.0.2.1', PGSERVICE='unrelated')
+        for answers, message in (
+            (('app@host',), 'Use a PostgreSQL role'),
+            (('app_owner', 'db?host=other'), 'Use a PostgreSQL database'),
+            (('app_owner', 'denied'), 'PostgreSQL socket check failed'),
+            (('app_owner', 'offline'), 'PostgreSQL socket check failed'),
+        ):
+            with self.subTest(answers=answers):
+                result = self.wizard(env, *prefix, *answers)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(message, result.stdout)
+                self.assertNotIn('private diagnostic', result.stdout)
+                self.assertNotIn('Storage directory', result.stdout)
+                self.assertFalse(self.state.exists())
+        result = self.wizard(env, *prefix, 'app_owner', 'app_db', 'files', '', '', 'n')
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertIn('Database socket, storage data/files', result.stdout)
+        self.assertNotIn('PostgreSQL URL', result.stdout)
+        self.assertNotIn('private password', result.stdout)
+        self.assertFalse(self.state.exists())
+
     def test_corrupt_payload_fails_before_install(self):
         env = self.wizard_env()
         header, encoded = self.output.read_text().split(MARKER)

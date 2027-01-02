@@ -95,6 +95,58 @@ valid_storage() {
     [[ $storage =~ ^[a-zA-Z0-9_-][a-zA-Z0-9_.-]{0,119}$ && $storage != shorebird.db* ]]
 }
 
+postgres_name() {
+    while :; do
+        ask "PostgreSQL $1 [$2]" "$2"
+        [[ $answer =~ ^[a-zA-Z_][a-zA-Z0-9_-]{0,62}$ ]] && return
+        retry_input "Use a PostgreSQL $1 of up to 63 letters, digits, underscores or hyphens, starting with a letter or underscore."
+    done
+}
+
+configure_socket() {
+    local dir pg_port role db result encoded
+    need psql env id
+    while :; do
+        ask 'PostgreSQL socket directory [/var/run/postgresql]' /var/run/postgresql
+        dir=$answer
+        # Both libpq and pgx split a comma-separated host list after URL decoding.
+        if [[ $dir != /* || ! -d $dir || $dir == *[[:cntrl:],]* ]]; then
+            retry_input 'Use an existing absolute socket directory without commas or control characters.'
+            continue
+        fi
+        while :; do
+            ask 'PostgreSQL port [5432]' 5432
+            pg_port=$answer
+            [[ $pg_port =~ ^[1-9][0-9]{0,4}$ && $pg_port -le 65535 ]] && break
+            retry_input 'Use a PostgreSQL port from 1 through 65535.'
+        done
+        [[ -S $dir/.s.PGSQL.$pg_port ]] && break
+        retry_input 'No PostgreSQL socket at that directory and port. Check the server settings.'
+    done
+    postgres_name role "$(id -un)"
+    role=$answer
+    postgres_name database shorebird_test
+    db=$answer
+    # Check the session's write policy and ownership without running trial DDL.
+    result=$(env -i PATH="$PATH" PGPASSFILE=/dev/null PGCONNECT_TIMEOUT=5 \
+        psql -X -w -h "$dir" -p "$pg_port" -U "$role" -d "$db" -Atq -v ON_ERROR_STOP=1 -c "
+        SELECT inet_server_addr() IS NULL AND current_user = session_user
+           AND NOT (rolsuper OR rolcreatedb OR rolcreaterole OR rolreplication OR rolbypassrls)
+           AND current_setting('transaction_read_only') = 'off'
+           AND has_schema_privilege(n.oid, 'USAGE')
+           AND has_schema_privilege(n.oid, 'CREATE')
+           AND NOT EXISTS (
+               SELECT FROM pg_catalog.pg_class c
+               WHERE c.relnamespace = n.oid AND c.relkind IN ('r', 'p', 'S')
+                 AND NOT pg_has_role(c.relowner, 'USAGE'))
+        FROM pg_catalog.pg_roles r, pg_catalog.pg_namespace n
+        WHERE r.rolname = current_user AND n.nspname = current_schema()" 2>/dev/null) || result=
+    [[ $result == t ]] ||
+        fail 'PostgreSQL socket check failed. Check passwordless access, role privileges and schema ownership for migrations.'
+    encoded=$(printf '%s' "$dir" | jq -sRr @uri)
+    db_url="postgres://$role@localhost:$pg_port/$db?host=$encoded&sslmode=disable"
+}
+
 configure() {
     printf 'Shorebird %s (%s) for Linux %s\n' "$SB_VERSION" "$SB_REVISION" "$arch"
     choice 'Runtime [1 systemd user service, 2 manual background, 3 Docker]' systemd manual docker
@@ -117,9 +169,15 @@ configure() {
         valid_address && break
         retry_input 'Use https:// and a lowercase DNS name. Omit :443, the backend port, paths, credentials and queries.'
     done
-    choice 'Database [1 SQLite, 2 existing PostgreSQL]' sqlite postgres
+    if [[ $runtime == docker ]]; then
+        choice 'Database [1 SQLite, 2 existing PostgreSQL]' sqlite postgres
+    else
+        choice 'Database [1 SQLite, 2 existing PostgreSQL, 3 PostgreSQL Unix socket]' sqlite postgres socket
+    fi
     database=$answer
-    if [[ $database == postgres ]]; then
+    if [[ $database == socket ]]; then
+        configure_socket
+    elif [[ $database == postgres ]]; then
         while :; do
             printf 'PostgreSQL URL (hidden, percent-encode reserved characters) ' >&2
             IFS= read -rs db_url || fail 'Missing PostgreSQL URL.'
@@ -273,6 +331,11 @@ EOF
 
 write_settings() {
     local dest=$1 password jwt signing bind=127.0.0.1 home=$state
+    local socket=false
+    if [[ $database == socket ]]; then
+        socket=true
+        database=postgres
+    fi
     project=shorebird-test-$(openssl rand -hex 10)
     password=$(openssl rand -hex 32)
     jwt=$(openssl rand -hex 48)
@@ -305,6 +368,9 @@ EOF
             printf 'DB_PATH=%s/data/shorebird.db\n' "$home"
         else
             printf 'DATABASE_URL=%s\n' "$db_url"
+            if [[ $socket == true ]]; then
+                printf 'PGPASSFILE=/dev/null\nPGPASSWORD=\n'
+            fi
         fi
         printf 'STORAGE_DRIVER=local\nSTORAGE_LOCAL_DIR=%s/data/%s\n' "$home" "$storage"
         printf 'DEFAULT_ADMIN_EMAIL=%s\nDEFAULT_ADMIN_PASSWORD=%s\n' "$email" "$password"

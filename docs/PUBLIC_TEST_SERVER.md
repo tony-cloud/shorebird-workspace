@@ -59,11 +59,12 @@ interactive terminal the wizard prompts again if an answer is invalid.
    For HTTPS, enter the public origin. HTTP uses `http://127.0.0.1:18081`
    with your chosen port. HTTP has no proxy access filters, protocol 3 or
    GitHub Actions OIDC. Use it only on a machine with trusted local users.
-3. Choose `sqlite` for a local file or `postgres` to use an existing database.
-   Enter the PostgreSQL connection URL at the hidden prompt, percent-encoding
-   reserved characters in the credentials. Give the service permission to
-   run migrations. In Docker, use a database address
-   reachable from inside the container.
+3. Choose `sqlite` for a local file, `postgres` for an existing PostgreSQL URL
+   or [`socket` for local PostgreSQL](#local-postgresql-over-a-unix-socket)
+   on a native install. For `postgres`, enter the URL at the hidden prompt,
+   percent-encoding reserved characters in the credentials. Give the service
+   permission to run migrations. Docker needs a network address reachable
+   from inside the container.
 4. Choose a single folder name under `data/` (default `storage`, no spaces
    or slashes) and the first administrator's email. Native installs also
    ask whether to install stable server updates automatically. If enabled,
@@ -74,6 +75,21 @@ The default state directory is `~/.local/share/shorebird-test/`. If you use
 `--state-dir`, use the same absolute path without symlinks on every run.
 For a separate installation, choose a new directory and a free port.
 Paths below are relative to the state directory.
+
+### Local PostgreSQL over a Unix socket
+
+For `systemd` or `manual`, install `psql` and ask the database administrator
+to prepare a dedicated login role and an empty database it owns. Use local
+peer authentication for the Linux service account. For example, run the
+wizard as `shorebird` with the matching PostgreSQL role `shorebird`. The role
+needs `USAGE` and `CREATE` on its current schema and ownership of any existing
+application tables and sequences. Leave superuser, database creation, role
+creation, replication and row security bypass disabled.
+
+Choose `3` (`socket`). The defaults are `/var/run/postgresql`, port `5432`,
+your Linux username and database `shorebird_test`. The wizard checks the
+connection and permissions with a read-only query. It ignores passwords
+and `.pgpass`. The server runs migrations after you confirm installation.
 
 ### Docker requirements
 

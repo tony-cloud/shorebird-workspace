@@ -11,6 +11,7 @@ import http.client
 import json
 import os
 from pathlib import Path
+import pwd
 import secrets
 import shlex
 import signal
@@ -41,10 +42,10 @@ def require(condition, message):
         raise Failure(message)
 
 
-def run(label, *args, timeout=30, answers=None, reject=False, cwd=None):
+def run(label, *args, timeout=30, answers=None, reject=False, cwd=None, env=None):
     # A terminal transcript can contain bootstrap credentials, DSNs and local tokens.
     with subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                          stderr=subprocess.DEVNULL, start_new_session=True, cwd=cwd) as process:
+                          stderr=subprocess.DEVNULL, start_new_session=True, cwd=cwd, env=env) as process:
         try:
             output, _ = process.communicate(answers, timeout=timeout)
         except BaseException as error:
@@ -194,15 +195,18 @@ def cleanup(installer, state, runtime):
 
 
 @contextmanager
-def deployment(installer, state, runtime="manual", ingress="haproxy", db_url=None):
-    database = "postgres" if db_url else "sqlite"
+def deployment(installer, state, runtime="manual", ingress="haproxy", db_url=None, *, db_socket=None):
+    database = "postgres" if db_url or db_socket else "sqlite"
     print(f"Installing {runtime}, {database}, {ingress}", flush=True)
     answers = ["" if runtime == "systemd" else runtime, "" if ingress == "haproxy" else ingress, ""]
     if runtime == "docker":
         answers.insert(2, "0")  # The terminal must prompt again before accepting the default port.
     if ingress != "http":
         answers += [ORIGIN]
-    answers += ["postgres", db_url] if db_url else [""]
+    if db_socket:
+        answers += ["3", *db_socket]
+    else:
+        answers += ["postgres", db_url] if db_url else [""]
     answers += ["", ""]  # Default storage directory and administrator address.
     if runtime != "docker":
         answers += [""]  # No automatic update checks.
@@ -249,17 +253,30 @@ def deployment(installer, state, runtime="manual", ingress="haproxy", db_url=Non
 @contextmanager
 def postgres(work):
     bindir = Path(run("Locate PostgreSQL", "pg_config", "--bindir"))
+    role = pwd.getpwuid(os.getuid()).pw_name
+    bootstrap = "smoke_admin" if role == "smoke" else "smoke"
     password = secrets.token_hex(24)
     pwfile = work / "pg-password"
     pwfile.write_text(password + "\n")
     data = work / "db"
-    run("Initialize PostgreSQL", bindir / "initdb", "-D", data, "-U", "smoke",
-        "--auth=scram-sha-256", "--pwfile", pwfile)
+    run("Initialize PostgreSQL", bindir / "initdb", "-D", data, "-U", bootstrap,
+        "--auth-host=scram-sha-256", "--auth-local=peer", "--pwfile", pwfile)
     ctl = (bindir / "pg_ctl", "-D", data, "-w")
     run("Start PostgreSQL", *ctl, "-l", work / "postgres.log", "-o",
         f"-h {LOOPBACK} -p 15432 -k {shlex.quote(str(work))}", "start", timeout=65)
     try:
-        yield f"postgres://smoke:{password}@{LOOPBACK}:15432/postgres?sslmode=disable"
+        # Keep the bootstrap password out of psql's arguments and the wizard environment.
+        pwfile.write_text(f"{LOOPBACK}:15432:postgres:{bootstrap}:{password}\n")
+
+        def admin(sql):
+            return run("Prepare or inspect socket database", bindir / "psql", "-X", "-w", "-Atq",
+                       "-h", LOOPBACK, "-p", "15432", "-U", bootstrap, "-d", "postgres",
+                       "-v", "ON_ERROR_STOP=1", "-v", f"owner={role}", answers=sql.encode(),
+                       env=dict(os.environ, PGPASSFILE=str(pwfile)))
+
+        admin('CREATE ROLE :"owner" LOGIN CREATEDB;\nCREATE DATABASE socket_test OWNER :"owner";\n')
+        yield (f"postgres://{bootstrap}:{password}@{LOOPBACK}:15432/postgres?sslmode=disable",
+               (work, "15432", role, "socket_test"), admin)
     finally:
         run("Stop PostgreSQL", *ctl, "-m", "fast", "stop", timeout=65)
 
@@ -458,15 +475,34 @@ def main():
         if not systemd:
             print("No systemd user manager. Using manual mode for PostgreSQL", flush=True)
         state = work / "postgres"
-        with postgres(work) as url, deployment(installer, state, "systemd" if systemd else "manual",
-                                              "caddy", url) as endpoint:
-            validate_caddy(state)
-            _, token, _ = change_password(endpoint, state)
-            status = endpoint.json("GET", UPDATER, token=token)
-            require(key_ids and status["mode"] == "active" and not status.get("development_trust")
-                    and sorted(status["trusted_key_ids"]) == key_ids and not status["auto_update"]
-                    and status["current_version"] == (state / "bin/VERSION").read_text().strip(),
-                    "PostgreSQL installation does not use the expected production updater and pins")
+        with postgres(work) as (url, db_socket, admin):
+            with deployment(installer, state, "systemd" if systemd else "manual", "caddy", url) as endpoint:
+                validate_caddy(state)
+                _, token, _ = change_password(endpoint, state)
+                status = endpoint.json("GET", UPDATER, token=token)
+                require(key_ids and status["mode"] == "active" and not status.get("development_trust")
+                        and sorted(status["trusted_key_ids"]) == key_ids and not status["auto_update"]
+                        and status["current_version"] == (state / "bin/VERSION").read_text().strip(),
+                        "PostgreSQL installation does not use the expected production updater and pins")
+            state = work / "postgres-socket"
+            refusal = wizard(installer, state, "manual", "http", "", "3", *db_socket, reject=True)
+            require("PostgreSQL socket check failed" in refusal and not state.exists(),
+                    "Expected the installer to reject a role with CREATEDB before installation")
+            admin('ALTER ROLE :"owner" NOCREATEDB;')
+            with deployment(installer, state, ingress="http", db_socket=db_socket) as endpoint:
+                settings = (state / "server.env").read_text().splitlines()
+                require("PGPASSFILE=/dev/null" in settings and "PGPASSWORD=" in settings,
+                        "Socket deployment did not disable password fallback")
+                credentials, _, _ = change_password(endpoint, state)
+                wizard(installer, state, "stop")
+                wizard(installer, state, "start")
+                endpoint.ready("postgres")
+                login(endpoint, credentials)
+                require(admin("""SELECT EXISTS (
+                    SELECT FROM pg_stat_activity WHERE datname = 'socket_test'
+                    AND usename = :'owner' AND client_port = -1 AND backend_type = 'client backend'
+                );""") == "t", "Expected an application connection over the PostgreSQL Unix socket")
+                print("Verified PostgreSQL peer authentication and restart as the database owner", flush=True)
         state = work / "docker"
         with deployment(installer, state, "docker", "http") as endpoint:
             project = json.loads((state / "deployment.json").read_bytes())["project"]
