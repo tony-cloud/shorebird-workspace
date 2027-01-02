@@ -4,6 +4,7 @@
 import base64
 import hashlib
 import io
+import json
 import os
 from pathlib import Path
 import shutil
@@ -156,6 +157,186 @@ write_settings "$state"
             self.assertFalse(key.encode() in result.stdout + result.stderr)
             digest = hashlib.sha256(config.read_bytes()).hexdigest()
             self.assertIn(f'{digest}  server.env', (state / 'identities.sha256').read_text().splitlines())
+
+    def email_wizard(self, *answers, **options):
+        """Use real setup files, with no service manager, network or Linux host required."""
+        if subprocess.call(['bash', '-c', '(( BASH_VERSINFO[0] >= 4 ))']):
+            self.skipTest('email prompts require Bash 4+')
+        functions = self.output.read_text().split('\nmain "$@"\n')[0]
+        script = functions + """
+state=$PWD
+arch=amd64
+if [[ $MODE == fresh ]]; then configure; exit; fi
+if [[ $MODE == setup ]]; then
+    mkdir bin web
+    printf 'fixture' > bin/shorebird-server
+    chmod 700 bin/shorebird-server
+    printf 'dashboard' > web/index.html
+    runtime=$RUNTIME ingress=http database=sqlite port=18081 storage=storage
+    base_url=http://127.0.0.1:18081 email=first@example.org automatic=false
+    write_settings "$state"
+    exit
+fi
+uname() { if [[ $1 == -s ]]; then echo Linux; else echo x86_64; fi; }
+flock() { :; }
+runtime_requirements() { :; }
+running() { [[ $MODE != stopped ]]; }
+probe_backend() { :; }
+backend_request() { [[ $1 == /auth/public-settings && $2 == --fail ]]; printf '%s' "$CAPABILITY"; }
+verified_updater() { printf '%s' "$UPDATER"; }
+mv() {
+    if [[ $MODE == interrupt && $3 == */.admin-email.????????/identities.sha256 ]]; then
+        return 1
+    fi
+    if [[ $MODE == retry && $3 == */.admin-email.pending/identities.sha256 ]]; then
+        return 1
+    fi
+    command mv "$@"
+}
+main --state-dir "$state"
+"""
+        env = dict(self.env, MODE='change', RUNTIME='manual', DEFAULT_ADMIN_EMAIL='',
+                   CAPABILITY='{"bootstrap_empty_only":true}', UPDATER='{}')
+        env.update(options)
+        return subprocess.run(['bash', '-c', script, str(self.output)], cwd=self.state, env=env,
+                              input='\n'.join(answers) + '\n', text=True, timeout=10,
+                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+
+    def test_fresh_default_email_suggestion_override_and_refusal(self):
+        self.state = self.root
+        prefix = ('manual', 'http', '', '', '')
+        for suggestion, answer, expected in (
+                ('', '', 'admin@localhost.test'),
+                ('owner@example.org', '', 'owner@example.org'),
+                ('owner@example.org', 'other+test@example.org', 'other+test@example.org')):
+            result = self.email_wizard(*prefix, answer, '', 'n', MODE='fresh', DEFAULT_ADMIN_EMAIL=suggestion)
+            self.assertEqual(result.returncode, 0, result.stdout)
+            self.assertIn(f'press Enter for {suggestion or "admin@localhost.test"}', result.stdout)
+            self.assertIn(f'Default administrator (empty database only) {expected}', result.stdout)
+            self.assertIn('Cancelled.', result.stdout)
+        for invalid in ('a..b@example.org', 'a@-bad.org', 'no-domain', 'a@example.org\nSECRET=bad'):
+            result = self.email_wizard(*prefix, MODE='fresh', DEFAULT_ADMIN_EMAIL=invalid)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn('Correct or unset DEFAULT_ADMIN_EMAIL', result.stdout)
+            self.assertNotIn(invalid, result.stdout)
+        result = self.email_wizard(*prefix, 'bad address', MODE='fresh')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('valid administrator email', result.stdout)
+        self.assertFalse((self.state / 'server.env').exists())
+
+    def test_change_default_email(self):
+        if os.geteuid() == 0 or not all(shutil.which(t) for t in ('jq', 'openssl', 'sha256sum')) or \
+                subprocess.call(['stat', '--version'], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL):
+            self.skipTest('requires an unprivileged user, jq, OpenSSL and GNU coreutils')
+        files = ('server.env', 'deployment.json', 'identities.sha256', 'bootstrap.json')
+
+        def snapshot():
+            return {name: (self.state / name).read_bytes() for name in files}
+
+        new = 'next+admin@example.org'
+        for runtime in ('manual', 'docker'):
+            self.state = self.root / f'change-{runtime}'
+            self.state.mkdir(mode=0o700)
+            setup = self.email_wizard(MODE='setup', RUNTIME=runtime)
+            self.assertEqual(setup.returncode, 0, setup.stdout)
+            original = snapshot()
+            secret = json.loads(original['bootstrap.json'])['password']
+            for answers, options, code, hint in (
+                    (('',), {}, 0, 'unchanged'),
+                    (('bad',), {}, 1, 'valid administrator email'),
+                    ((new, 'n'), {}, 0, 'Cancelled.'),
+                    ((new, 'y'), {'MODE': 'stopped'}, 1, 'Start this deployment'),
+                    ((new, 'y'), {'CAPABILITY': '{}'}, 1, 'Upgrade the server'),
+                    ((new, 'y'), {'CAPABILITY': '{"bootstrap_empty_only":"true"}'}, 1, 'Upgrade the server'),
+                    ((new, 'y'), {'MODE': 'interrupt'}, 1, 'Restored the previous default email')):
+                result = self.email_wizard('5', *answers, **options)
+                self.assertEqual(result.returncode, code, result.stdout)
+                self.assertIn(hint, result.stdout)
+                self.assertNotIn(secret, result.stdout)
+                self.assertTrue(snapshot() == original)
+            if runtime == 'manual':
+                result = self.email_wizard('5', new, 'y', UPDATER='{"journal_state":"trial"}')
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn('trial', result.stdout)
+                self.assertTrue(snapshot() == original)
+            for name, data in (
+                    ('server.env', original['server.env'] + b'EXTRA=unexpected\n'),
+                    ('deployment.json', original['deployment.json'].replace(b'first@', b'wrong@')),
+                    ('identities.sha256', original['identities.sha256'].splitlines(keepends=True)[1])):
+                (self.state / name).write_bytes(data)
+                damaged = snapshot()
+                result = self.email_wizard('5', new, 'y')
+                self.assertNotEqual(result.returncode, 0)
+                self.assertTrue(snapshot() == damaged)
+                (self.state / name).write_bytes(original[name])
+            result = self.email_wizard('5', new, 'y', DEFAULT_ADMIN_EMAIL='unrelated@example.org')
+            self.assertEqual(result.returncode, 0, result.stdout)
+            self.assertIn('http://127.0.0.1:18081/account', result.stdout)
+            self.assertIn(f'from first@example.org to {new}', result.stdout)
+            self.assertIn('recreate the container' if runtime == 'docker' else 'service restart', result.stdout)
+            self.assertNotIn(secret, result.stdout)
+            expected = original.copy()
+            for name in ('server.env', 'deployment.json'):
+                expected[name] = expected[name].replace(b'first@example.org', new.encode())
+            digest = hashlib.sha256(expected['server.env']).hexdigest().encode()
+            expected['identities.sha256'] = digest + original['identities.sha256'][64:]
+            self.assertTrue(snapshot() == expected)
+            self.assertFalse(list(self.state.glob('.admin-email.*')))
+            for name in files:
+                self.assertEqual((self.state / name).stat().st_mode & 0o777, 0o600)
+            self.check_email_rollback(original, expected, snapshot)
+
+    def check_email_rollback(self, original, updated, snapshot):
+        pending = self.state / '.admin-email.pending'
+        names = ('server.env', 'identities.sha256', 'deployment.json')
+
+        def prepare():
+            pending.mkdir(mode=0o700)
+            for name in names:
+                (self.state / name).write_bytes(updated[name])
+                (pending / name).write_bytes(original[name])
+                (pending / name).chmod(0o600)
+
+        def backups():
+            return {p.name: p.read_bytes() for p in pending.iterdir()}
+
+        for name, damage in (
+                ('server.env', b'DEFAULT_ADMIN_EMAIL=first@example.org\n'),
+                ('identities.sha256', original['identities.sha256'].splitlines(keepends=True)[0]),
+                ('deployment.json', original['deployment.json'].replace(b'first@', b'wrong@')),
+                ('server.env', None), ('identities.sha256', None), ('deployment.json', None),
+                ('bootstrap.json', b'{}')):
+            with self.subTest(rollback=name, missing=damage is None):
+                prepare()
+                path = (self.state if name == 'bootstrap.json' else pending) / name
+                if damage is None:
+                    path.unlink()
+                else:
+                    path.write_bytes(damage)
+                live, saved = snapshot(), backups()
+                result = self.email_wizard('5', '')
+                self.assertNotEqual(result.returncode, 0, result.stdout)
+                self.assertNotIn('Action [', result.stdout)
+                self.assertTrue(snapshot() == live and backups() == saved)
+                shutil.rmtree(pending)
+                (self.state / 'bootstrap.json').write_bytes(original['bootstrap.json'])
+
+        # A kill between renames bypasses EXIT. Recovery itself can also stop
+        # between moves, leaving the remaining verified files for the next run.
+        for restored in range(4):
+            prepare()
+            for name in names[:restored]:
+                (pending / name).replace(self.state / name)
+            if restored == 0:
+                failed = self.email_wizard('5', '', MODE='retry')
+                self.assertNotEqual(failed.returncode, 0, failed.stdout)
+                self.assertEqual(set(backups()), set(names[1:]))
+                self.assertTrue(snapshot()['server.env'] == original['server.env'])
+            result = self.email_wizard('5', '')
+            self.assertEqual(result.returncode, 0, result.stdout)
+            self.assertIn('Restored the previous default email', result.stdout)
+            self.assertTrue(snapshot() == original)
+            self.assertFalse(pending.exists())
 
     def test_syntax_reproducibility_and_no_overwrite(self):
         for script in (SCRIPTS / BUILDER, SCRIPTS / WIZARD, self.output):

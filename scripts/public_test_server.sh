@@ -95,6 +95,20 @@ valid_storage() {
     [[ $storage =~ ^[a-zA-Z0-9_-][a-zA-Z0-9_.-]{0,119}$ && $storage != shorebird.db* ]]
 }
 
+valid_email() {
+    local address=$1 part=${1%@*} atom='[a-zA-Z0-9_+-]+'
+    local label='[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?'
+    [[ ${#address} -le 254 && ${#part} -le 64 && $address =~ ^$atom(\.$atom)*@$label(\.$label)+$ ]]
+}
+
+ask_default_email() {
+    while :; do
+        ask "Default administrator email for an empty database (type an address or press Enter for $1)" "$1"
+        valid_email "$answer" && return
+        retry_input 'Enter a valid administrator email, for example admin@example.org.'
+    done
+}
+
 postgres_name() {
     while :; do
         ask "PostgreSQL $1 [$2]" "$2"
@@ -196,12 +210,10 @@ configure() {
     done
     local default_email=admin@$host
     if [[ $ingress == http ]]; then default_email=admin@localhost.test; fi
-    while :; do
-        ask "Admin email [$default_email]" "$default_email"
-        email=$answer
-        [[ $email =~ ^[a-zA-Z0-9_.+-]+@[a-zA-Z0-9-]+(\.[a-zA-Z0-9-]+)+$ ]] && break
-        retry_input 'Enter an email address for the initial administrator.'
-    done
+    default_email=${DEFAULT_ADMIN_EMAIL:-$default_email}
+    valid_email "$default_email" || fail 'Correct or unset DEFAULT_ADMIN_EMAIL and try again.'
+    ask_default_email "$default_email"
+    email=$answer
     automatic=false
     local updates='external Docker image replacement'
     if [[ $runtime != docker ]]; then
@@ -210,7 +222,7 @@ configure() {
         updates='manual signed ZIP uploads'
         if [[ $automatic == true ]]; then updates='daily stable releases and signed ZIP uploads'; fi
     fi
-    printf '\nInstall in %s\nRuntime %s, %s, loopback port %s\nDashboard %s/dashboard\nAPI %s/api/v1\nDatabase %s, storage data/%s\nAdministrator %s\nUpdates via %s\n' \
+    printf '\nInstall in %s\nRuntime %s, %s, loopback port %s\nDashboard %s/dashboard\nAPI %s/api/v1\nDatabase %s, storage data/%s\nDefault administrator (empty database only) %s\nUpdates via %s\n' \
         "$state" "$runtime" "$ingress" "$port" "$base_url" "$base_url" "$database" "$storage" "$email" "$updates"
     echo 'Credentials will be saved privately. The server applies database migrations on startup.'
     if [[ $ingress == http ]]; then
@@ -678,6 +690,115 @@ probe_backend() {
     backend_request /api/v1/schemas/selection-v3.json --fail | jq -e 'type == "object"' >/dev/null || return 1
 }
 
+verify_email_snapshot() {
+    local address=$1 env_path=$2 manifest=$3 metadata=$4 name
+    local -a unchanged=(bootstrap.json)
+    if [[ $ingress != http ]]; then
+        private_dir "$state/tls"
+        unchanged+=(tls/ca.crt tls/roots.pem tls/server.crt tls/server.key)
+    fi
+    for name in "$env_path" "${unchanged[@]}"; do private_file "$state/$name"; done
+    private_file "$manifest"
+    private_file "$metadata"
+    # Compare every expected entry, including files outside the rollback directory.
+    (cd "$state" && sha256sum "$env_path" "${unchanged[@]}") |
+        sed '1s|  .*|  server.env|' | cmp -s - "$manifest" ||
+        fail 'The identity manifest is incomplete or does not match the saved files. Restore the matching state.'
+    if ! valid_email "$address" ||
+       [[ $(sed -n '/^DEFAULT_ADMIN_EMAIL=/p' "$state/$env_path") != "DEFAULT_ADMIN_EMAIL=$address" ]] ||
+       ! jq -se --arg old "$address" 'length == 1 and .[0].email == $old' "$metadata" >/dev/null; then
+        fail 'The saved default email does not match server.env. Restore the matching deployment files.'
+    fi
+}
+
+verify_default_email() {
+    check_files
+    verify_email_snapshot "$1" server.env "$state/identities.sha256" "$state/deployment.json"
+}
+
+# A signal or a failed rename can leave a mixture of old and new files. Keep
+# the originals until the final checksum passes, and resume rollback on rerun.
+recover_default_email() (
+    local pending=$state/.admin-email.pending name old
+    local env_path=server.env manifest=$state/identities.sha256 metadata=$state/deployment.json
+    if [[ ! -e $pending && ! -L $pending ]]; then return; fi
+    private_dir "$pending"
+    shopt -s dotglob nullglob
+    local -a files=("$pending"/*)
+    # Only a prefix of the ordered renames below may have completed.
+    (( ${#files[@]} <= 3 )) || fail 'Unexpected files in the pending email change.'
+    if (( ${#files[@]} >= 1 )); then metadata=$pending/deployment.json; fi
+    if (( ${#files[@]} >= 2 )); then manifest=$pending/identities.sha256; fi
+    if (( ${#files[@]} == 3 )); then env_path=.admin-email.pending/server.env; fi
+    private_file "$metadata"
+    jq -es 'length == 2 and (.[0] | del(.email)) == (.[1] | del(.email))' \
+        "$metadata" "$state/deployment.json" >/dev/null ||
+        fail 'The pending email change belongs to another deployment. Restore the matching state.'
+    old=$(jq -er '.email | select(type == "string")' "$metadata") ||
+        fail 'Missing email in the pending deployment metadata.'
+    verify_email_snapshot "$old" "$env_path" "$manifest" "$metadata"
+    for name in server.env identities.sha256 deployment.json; do
+        if [[ -e $pending/$name ]]; then mv -fT -- "$pending/$name" "$state/$name"; fi
+    done
+    rmdir -- "$pending"
+    echo 'Restored the previous default email after an interrupted change.'
+)
+
+save_default_email() (
+    local stage pending=$state/.admin-email.pending digest name
+    stage=$(mktemp -d "$state/.admin-email.XXXXXXXX")
+    trap 'recover_default_email; rm -rf -- "$stage"' EXIT
+    trap 'exit 1' HUP INT TERM
+    mkdir "$stage/old"
+    cp -- "$state"/{server.env,deployment.json,identities.sha256} "$stage/old/"
+    sed "s/^DEFAULT_ADMIN_EMAIL=.*/DEFAULT_ADMIN_EMAIL=$2/" "$stage/old/server.env" > "$stage/server.env"
+    jq --arg email "$2" '.email = $email' "$stage/old/deployment.json" > "$stage/deployment.json"
+    digest=$(sha256sum < "$stage/server.env")
+    sed "s/^[0-9a-f]\{64\}  server\.env$/${digest%% *}  server.env/" \
+        "$stage/old/identities.sha256" > "$stage/identities.sha256"
+    verify_default_email "$1"
+    for name in server.env deployment.json identities.sha256; do
+        cmp -s "$stage/old/$name" "$state/$name" || fail 'Deployment settings changed. Rerun the wizard.'
+    done
+    mv -T -- "$stage/old" "$pending"
+    for name in deployment.json server.env identities.sha256; do
+        mv -fT -- "$stage/$name" "$state/$name"
+    done
+    verify_default_email "$2"
+    mv -T -- "$pending" "$stage/old"
+)
+
+change_default_email() {
+    local old next
+    need sed mktemp cp
+    echo 'This default is used only when the database has no users. Existing accounts and passwords stay unchanged.'
+    printf 'To change your sign-in email, open %s/account and choose Change email. Sign in with any enrolled second factor, then verify your password and the code sent to the new address.\n' "$base_url"
+    old=$(jq -er '.email | select(type == "string")' "$state/deployment.json") ||
+        fail 'Missing default administrator email in deployment.json.'
+    valid_email "$old" || fail 'Invalid saved default administrator email.'
+    verify_default_email "$old"
+    ask_default_email "$old"
+    next=$answer
+    if [[ $next == "$old" ]]; then echo 'Default administrator email unchanged.'; return; fi
+    if [[ $runtime == docker ]]; then
+        echo 'Docker keeps its existing environment until you recreate the container. This wizard will leave it running.'
+    else
+        echo 'The running service keeps its existing environment until the next full service restart.'
+    fi
+    confirm "Change the default administrator email from $old to $next"
+    if ! running || ! probe_backend; then
+        fail 'Start this deployment and check its health before changing the default email.'
+    fi
+    backend_request /auth/public-settings --fail | jq -se 'length == 1 and .[0].bootstrap_empty_only == true' >/dev/null ||
+        fail 'Upgrade the server first. It must create an administrator only when the database has no users.'
+    if [[ $runtime != docker ]]; then
+        verified_updater | jq -e '.journal_state != "trial"' >/dev/null ||
+            fail 'Check the native updater and wait for any update trial to finish before changing the default email.'
+    fi
+    save_default_email "$old" "$next"
+    echo 'Saved the default administrator email. Initial credentials in bootstrap.json are unchanged.'
+}
+
 wait_ready() {
     local deadline=$((SECONDS + $1)) started=${2:-false} status hint
     while :; do
@@ -777,7 +898,7 @@ start_server() {
     if [[ $runtime == systemd ]]; then
         echo "User service $unit is enabled. Check user lingering for startup before login."
     fi
-    echo "Initial credentials for a new database are in $state/bootstrap.json. Change the password at first login."
+    echo "The original installation credentials are in $state/bootstrap.json. Change the password at first login."
 }
 
 lock_state() {
@@ -797,7 +918,7 @@ main() {
     case ${1:-} in
         --help|-h)
             echo 'Usage: bash deploy-shorebird-test.sh [--state-dir /absolute/path]'
-            echo 'Run as a non-root Linux user. Rerun for status, start, stop or a signed ZIP update.'
+            echo 'Run as a non-root Linux user. Rerun for status, start, stop, a signed ZIP update or a default administrator email change.'
             return ;;
         --state-dir) [[ $# == 2 ]] || fail 'Specify one absolute state directory.'; state=$2 ;;
         '') [[ $# == 0 ]] || fail 'See --help.' ;;
@@ -823,8 +944,9 @@ main() {
         locked=true
         if has_state; then
             load_settings
+            recover_default_email
             printf 'Existing %s deployment in %s\n' "$runtime" "$state"
-            choice 'Action [1 status, 2 start, 3 stop, 4 update]' status start stop update
+            choice 'Action [1 status, 2 start, 3 stop, 4 update, 5 change default administrator email]' status start stop update email
             action=$answer
         fi
     fi
@@ -861,6 +983,7 @@ main() {
         install|start) start_server ;;
         stop) stop_server ;;
         update) install_update ;;
+        email) change_default_email ;;
     esac
 }
 

@@ -195,7 +195,8 @@ def cleanup(installer, state, runtime):
 
 
 @contextmanager
-def deployment(installer, state, runtime="manual", ingress="haproxy", db_url=None, *, db_socket=None):
+def deployment(installer, state, runtime="manual", ingress="haproxy", db_url=None, *, db_socket=None,
+               admin_email=""):
     database = "postgres" if db_url or db_socket else "sqlite"
     print(f"Installing {runtime}, {database}, {ingress}", flush=True)
     answers = ["" if runtime == "systemd" else runtime, "" if ingress == "haproxy" else ingress, ""]
@@ -207,7 +208,7 @@ def deployment(installer, state, runtime="manual", ingress="haproxy", db_url=Non
         answers += ["3", *db_socket]
     else:
         answers += ["postgres", db_url] if db_url else [""]
-    answers += ["", ""]  # Default storage directory and administrator address.
+    answers += ["", admin_email]
     if runtime != "docker":
         answers += [""]  # No automatic update checks.
     answers += ["y"]
@@ -224,6 +225,9 @@ def deployment(installer, state, runtime="manual", ingress="haproxy", db_url=Non
         settings = (state / "server.env").read_text().splitlines()
         selection = [line for line in settings if line.startswith(setting)]
         env = dict(line.split("=", 1) for line in settings)
+        if admin_email:
+            require(config["email"] == env["DEFAULT_ADMIN_EMAIL"] == admin_email,
+                    "Installer ignored the custom administrator email")
         smtp = env["SMTP_MASTER_KEY"]
         raw = base64.b64decode(smtp, validate=True)
         require(len(raw) == 32 and raw != base64.b64decode(env["PATCH_SIGNING_MASTER_KEY"], validate=True)
@@ -362,6 +366,28 @@ def change_password(endpoint, state):
     return credentials, token, user
 
 
+def change_default_email(installer, state):
+    names = ("bootstrap.json", "server.env", "deployment.json", "identities.sha256")
+    before = {name: (state / name).read_bytes() for name in names}
+    old = json.loads(before["deployment.json"])["email"]
+    new = "future-admin@example.test"
+    wizard(installer, state, "5", new, "n")
+    require(all((state / name).read_bytes() == before[name] for name in names),
+            "Cancelling a default email change modified deployment state")
+    output = wizard(installer, state, "5", "invalid", new, "y")
+    require("Enter a valid administrator email" in output and "/account" in output and
+            json.loads(before["bootstrap.json"])["password"] not in output,
+            "Unexpected default email validation, guidance or credential exposure")
+    expected = before.copy()
+    for name in ("server.env", "deployment.json"):
+        expected[name] = before[name].replace(old.encode(), new.encode())
+    digest = hashlib.sha256(expected["server.env"]).hexdigest().encode()
+    expected["identities.sha256"] = digest + before["identities.sha256"][64:]
+    require(all((state / name).read_bytes() == expected[name] and
+                (state / name).stat().st_mode & 0o777 == 0o600 for name in names),
+            "Default email change did not preserve credentials, checksums or permissions")
+
+
 def grant(url, operation):
     parsed = urlsplit(url)
     require(parsed.scheme == "https" and parsed.netloc == HOST and not parsed.fragment
@@ -401,7 +427,7 @@ def upload_release(public, token):
 
 def exercise(installer, initial, updated, key_id, archive, tampered):
     state = installer.parent / "native"
-    with deployment(installer, state), haproxy(state) as public:
+    with deployment(installer, state, admin_email="first-admin@example.test"), haproxy(state) as public:
         public.ready()
         public.request("GET", "/health", host="wrong.example.test", expected=503)
         html = public.request("GET", "/dashboard")
@@ -416,6 +442,8 @@ def exercise(installer, initial, updated, key_id, archive, tampered):
                 "Unexpected Protocol 3 audience or trust")
         credentials, token, user = change_password(public, state)
         require(user["jwt_issuer"] == ORIGIN + "/auth", "Unexpected issuer")
+        require(public.request("GET", "/account") == html, "Account page is unavailable")
+        change_default_email(installer, state)
         download = upload_release(public, token)
         print("Verified TLS, dashboard, API, public denials, Protocol 3 refusal and storage grants", flush=True)
         files = ("bootstrap.json", "server.env", "selection-v3.json", "tls/ca.crt", "tls/server.key")
@@ -431,6 +459,10 @@ def exercise(installer, initial, updated, key_id, archive, tampered):
                     "Installation replaced credentials, selection or TLS state")
             require(public.json("GET", "/api/v1/users/me", token=token)["id"] == user["id"],
                     "Admin session was lost")
+            users = public.json("GET", "/api/v1/admin/users", token=token)["users"]
+            require(len(users) == 1 and users[0]["id"] == user["id"] and users[0]["is_admin"]
+                    and users[0]["email"] == credentials["email"],
+                    "Default email change created or renamed an administrator")
             require(public.request("GET", download) == PAYLOAD, "Stored artifact or signed grant was lost")
             return status
 
@@ -465,7 +497,8 @@ def exercise(installer, initial, updated, key_id, archive, tampered):
         wizard(installer, state, "start")
         verify(updated)
         login(public, credentials)
-        print("Verified signed update, truncated configuration refusal, restart and persistence", flush=True)
+        print("Verified signed update, truncated configuration refusal and one unchanged admin after restart",
+              flush=True)
 
 
 def main():
@@ -530,6 +563,11 @@ def main():
             _, token, _ = change_password(endpoint, state)
             require(endpoint.json("GET", UPDATER, token=token)["mode"] == "managed_externally",
                     "Docker updater must report external management")
+            inspect = ("docker", "inspect", "--format", "{{.Id}} {{.State.StartedAt}}", project)
+            original = run("Identify running container", *inspect)
+            change_default_email(installer, state)
+            require(run("Check running container", *inspect) == original,
+                    "Default email change restarted or replaced the container")
         print("Verified production pins, PostgreSQL, Caddy validation and nonroot HTTP-only Docker", flush=True)
         exercise(*fixture(work))
 

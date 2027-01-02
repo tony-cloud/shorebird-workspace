@@ -66,9 +66,14 @@ interactive terminal the wizard prompts again if an answer is invalid.
    permission to run migrations. Docker needs a network address reachable
    from inside the container.
 4. Choose a single folder name under `data/` (default `storage`, no spaces
-   or slashes) and the first administrator's email. Native installs also
-   ask whether to install stable server updates automatically. If enabled,
-   the server checks on startup and daily. The default is off.
+   or slashes). Type the email you want for the first administrator or
+   press Enter to accept the suggestion. It defaults to `admin@` plus your
+   public hostname, or `admin@localhost.test` for local HTTP. To suggest
+   another address, run `DEFAULT_ADMIN_EMAIL=owner@example.org bash deploy-shorebird-test.sh`.
+   You can still type a different address. The wizard rejects an invalid
+   suggestion. Native installs also ask whether to install stable server
+   updates automatically. If enabled, the server checks on startup and daily.
+   The default is off.
 5. Review the settings and answer `y` to proceed. The default is to cancel.
 
 The default state directory is `~/.local/share/shorebird-test/`. If you use
@@ -198,10 +203,23 @@ origin from a client and expect HTTP 200 with `"status":"ok"`. For public
 HTTPS, check the certificate and DNS from outside the host.
 
 Open `/dashboard` at the same origin. For a new database, read the initial
-email and password privately from `bootstrap.json`. Sign in, complete the
-required password change and sign back in. Keep the file in place. It
-records only the initial password. Changing the bootstrap file cannot
-reset an existing administrator's password.
+email and password privately from `bootstrap.json`. Sign in, enter the new
+password twice and choose **Update password**. Keep the file
+in place as a record of the initial credentials. Bootstrap runs only when
+the users table is empty. Changing the file cannot reset a password and
+restarting after an email change does not recreate the original account.
+
+Older binaries may create an administrator if they cannot find the saved
+default address. After a successful update trial, the built-in updater
+blocks rollback to binaries with that older bootstrap policy.
+Before a manual downgrade, use
+[option 5](#change-the-default-administrator-email) on the current server
+to match the default to an existing administrator's sign-in address. If
+you change the default, **stop and start the entire native service before
+downgrading**. Restarting only the server child keeps the supervisor's old
+environment. For Docker, recreate the container with the updated
+`server.env` before downgrading. Otherwise an older binary could create
+an extra administrator with the original password.
 
 ### Configure accounts and email
 
@@ -224,13 +242,26 @@ A binary-only update does not install the new dashboard files.
 1. In **Settings**, open **Outgoing email (SMTP)**. Use STARTTLS on port 587
    or implicit TLS on port 465. Save, send a test email and confirm receipt.
 2. In **Account**, open **Two-step verification**. Add a passkey or enable
-   email codes for your administrator account. Save the recovery codes and
+   email codes for your administrator account. Enter your current password
+   and tick the box to confirm enrollment for the displayed address.
+   Approve the device prompt or enter the emailed code. Save the recovery codes and
    test a new sign-in before closing your current session. Choose HTTPS
    for passkeys. The wizard’s HTTP origin uses the IP address `127.0.0.1`,
    which the server excludes from passkey enrollment.
 3. In **Users**, choose **Invite user**. The recipient has 24 hours to set
    a password using the emailed link. For a pending verification, choose
    **Resend verification**.
+
+To change your sign-in address, sign in with any enrolled second factor.
+Open `/account` and choose **Sign-in details** > **Change email**.
+Enter the new address and current password, then choose
+**Send code**. Working SMTP is required. Enter the code from the new mailbox
+and choose **Verify and change email**. Your numeric user ID and active sessions
+stay the same. Restart pending two-step sign-ins or enrollments.
+
+In **Users**, choose **Grant server admin** for a verified account or
+**Revoke server admin** to remove access. Check the address and user ID
+before confirming. At least one verified server administrator must remain.
 
 If delivery is blocked, a global administrator can confirm the user's
 identity and address through another trusted channel. For a new user,
@@ -286,6 +317,33 @@ Include `server.env`, keys, update state, SQLite and stored files. Back up
 an external PostgreSQL database separately at the same point in time.
 Keep proxy configuration and public certificate state with your usual proxy
 backups. Restore matching data and keys together before restarting.
+
+### Change the default administrator email
+
+For an existing user's sign-in address, use **Change email** at
+[`/account`](#configure-accounts-and-email). The installer only sets the
+default for a database with no users. Changing it leaves every account,
+password and session intact.
+
+1. Leave the server running. Rerun `bash deploy-shorebird-test.sh` with
+   the same state directory. Choose **5 change default administrator email**.
+2. Type the new default or press Enter to keep the saved address. Review
+   both addresses and answer `y` to save. The default is to cancel.
+3. The wizard verifies the saved identities and checks that the running
+   server reports `bootstrap_empty_only: true` at `GET /auth/public-settings`.
+   If the server lacks this protection, upgrade first. On native installs,
+   wait for any signed update trial to finish.
+
+The wizard saves `DEFAULT_ADMIN_EMAIL` in `server.env`, updates the email
+in `deployment.json` and replaces only the `server.env` checksum in
+`identities.sha256`. It preserves the original `bootstrap.json` for your
+records. If the change is interrupted, rerun the wizard to restore the
+previous settings before restarting.
+
+The current process keeps its environment. A native service reads the new
+default after a full stop and start. Docker reads it only when you recreate
+the container with the updated `server.env`. Restarting the same container
+keeps its old environment. Option 5 leaves the service and container running.
 
 ### Change a protected environment setting
 
