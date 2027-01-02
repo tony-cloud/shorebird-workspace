@@ -219,9 +219,22 @@ and choose `start`. Confirm the dashboard shows the expected data.
 
 ## Test protocol 3 separately
 
-Protocol 3 requires TLS at the Go server. Use an HTTPS setup for this test.
-An empty app list in `selection-v3.json` selects no apps. Configure signing
-and enroll the release before testing a device update. The
-[P4 live driver](HARDENING_P4_IMPLEMENTATION.md#commands-and-live-exit-conditions)
-runs on loopback only. Verify patch installation on a device separately
-from the server health check.
+Protocol 3 requires TLS at the Go server. Use the public HTTPS origin for
+devices. The generated private CA is only for the proxy's connection to
+the backend. Prefer a native install for this test. The Docker image has
+no access to host signers, so you must provide and configure a signer
+inside the container.
+
+1. The wizard starts with no authorized apps. Add the app's trust root,
+   release signer and delivery settings to `selection-v3.json`, keep it at
+   mode `0600` and restart the server.
+2. Create a protocol 3 release, upload its artifacts, submit the signed
+   update authority for admission and activate the platform with all its
+   architectures.
+3. Install the release on the device, authorize its installation key and
+   complete the enrollment challenge. Verify patch installation separately
+   from the server health check.
+
+See the [protocol 3 configuration and enrollment guide](https://github.com/tony-cloud/shorebird-server/blob/e0c89a04aa1770c963d11cc1f4502ef5153842fc/docs/SELECTION_V3.md).
+The [P4 live driver](HARDENING_P4_IMPLEMENTATION.md#commands-and-live-exit-conditions)
+runs on loopback only.
