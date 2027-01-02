@@ -167,8 +167,10 @@ Generated build output under that app is ignored by this meta-repository.
 
 ## Documents
 
-- [Deploy a public test server](docs/PUBLIC_TEST_SERVER.md) on a spare Linux
-  host with HTTPS and manage it through an SSH tunnel.
+- [Deploy a Linux test server](docs/PUBLIC_TEST_SERVER.md) with
+  `bash deploy-shorebird-test.sh`. The wizard runs the server natively or
+  in Docker and generates a route for an existing HAProxy or standalone Caddy.
+  You can also keep it on loopback for local HTTP tests.
 - `docs/CI.md` describes the GitHub Actions jobs for source checks, CLI/server
   artifacts, manual custom SDK/engine builds, and opt-in runtime smokes.
 - `docs/REPOSITORIES.md` records the remote URL inventory and cleanup policy.

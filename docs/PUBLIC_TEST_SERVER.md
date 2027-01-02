@@ -1,111 +1,227 @@
-# Deploy a public test server
+# Deploy a Linux test server
 
-The default deployment runs behind HAProxy on the same Linux host. HAProxy
-keeps its public listeners and your certificate script keeps managing TLS.
-Use `--mode standalone` only if you want Caddy to handle public HTTPS.
+Copy [the verified installer](#get-the-installer) to an x86-64 or ARM64 Linux
+host. Use a non-root account with Bash 4+, GNU coreutils, GNU tar, gzip,
+OpenSSL 1.1.1+, the system CA certificates, `cmp`, `curl`, `flock`, `jq` and
+`sed`. From the directory containing the file, run this command to install
+or manage it.
 
-- Replace `user@host` with your SSH login and `updates.example.org` with a
-  lowercase test hostname without a scheme, port or path. Point its A record and
-  any AAAA record at the server.
-- Use a non-root account with access to the local Docker socket
-  (`/var/run/docker.sock`). Install Python 3.9+, OpenSSL 1.1.1+,
-  [Docker Engine 28+](https://docs.docker.com/engine/network/port-publishing/)
-  and the Docker Compose plugin (v2 or later). The server needs outbound
-  access to pull images and download Go modules.
-
-## Build once and deploy
-
-From a clean workspace on CL6 with the `shorebird-server` submodule initialized,
-build the installer into a new file. It bundles the server commit pinned by the
-workspace's `HEAD` and excludes local server edits.
-
-```sh
-python3 scripts/build_public_test_server.py --output deploy-shorebird-test.py
+```bash
+bash deploy-shorebird-test.sh
 ```
 
-Run one of the following deployments from the same directory. Keep the installer
-for later use.
+The wizard asks for your settings. You can use your existing HAProxy and
+public certificate renewal process. The Go server serves the dashboard
+(`/dashboard`) and API (`/api/v1`) on one loopback port. Docker is optional.
 
-### Existing HAProxy (default)
+## Get the installer
 
-```sh
-ssh user@host 'python3 - updates.example.org' < deploy-shorebird-test.py
+If someone built the installer for you, confirm its SHA-256 with the builder
+over a trusted channel **before running it**. Run `sha256sum deploy-shorebird-test.sh`
+on Linux and compare the result. Only the script is needed to install.
+A checksum from the same untrusted download cannot authenticate the script.
+
+To build it yourself on macOS or Linux, use a trusted workspace checkout
+with the `shorebird-server` submodule initialized. You need Git, Bash, tar,
+gzip, base64, sha256sum or shasum, Go 1.26.10 and access to the required Go
+modules. Run this command at the workspace root. Both output names must be
+unused.
+
+```bash
+bash scripts/build_public_test_server.sh --output deploy-shorebird-test.sh
 ```
 
-In `--mode haproxy`, the installer checks the HTTP backend at
-`127.0.0.1:18081` with the public Host header. To use another loopback port,
-add `--backend-port 18082` before the hostname. The installer leaves ports
-80 and 443, HAProxy configuration and certificate renewal alone. The internal
-connection to the Go server still uses TLS because protocol 3 requires it.
+The builder writes the script and `deploy-shorebird-test.sh.sha256`. It uses
+the local Bash wizard and packages both Linux binaries and dashboard files
+from the server commit recorded in the workspace's `HEAD`. Local edits to
+the server submodule are excluded. This initial source build is unsigned.
+The production public keys compiled into it verify subsequent server updates.
+If you need a signed release from the first install, use the
+[server release installer](RELEASE_KEYS.md#server-releases).
 
-1. Ensure the existing certificate covers your test hostname. Keep the
-   HTTP-to-HTTPS redirect and renewal rules in place.
-2. On the server, open `~/.local/share/shorebird-test/haproxy.cfg`. Copy the
-   `acl` and `http-request set-log-level silent` rules into your TLS-terminating
-   HTTP frontend before any `use_backend` rules. This keeps signed URLs out of
-   HAProxy request logs. Place the generated `use_backend` before any catch-all
-   route. Add `backend shorebird_test` and its contents as a separate top-level
-   section. Keep the dashboard on port 18080 out of the public route.
-3. Validate the full configuration with your usual HAProxy command, such as
-   `haproxy -c -f /etc/haproxy/haproxy.cfg`. Reload through your existing
-   service manager only after validation passes.
+## Choose the settings
+
+For public HTTPS, point the DNS name at the proxy host. Have your full
+origin ready, for example `https://updates.example.org`. Use lowercase DNS
+and omit `:443`, paths and trailing slashes. If you use a custom public port,
+include it in the URL and choose a different port for the backend.
+Enter a menu number or press Enter for the displayed default. In an
+interactive terminal the wizard prompts again if an answer is invalid.
+
+1. Choose how to run the server. `systemd` uses a user service and needs a
+   working user manager. Ask the host administrator to enable lingering if
+   the service must run before login and after logout. `manual` starts a
+   background process that you manage yourself. It has no automatic start
+   at boot. For `docker`, see [Docker requirements](#docker-requirements).
+2. Select `haproxy` for an existing proxy, `caddy` for standalone HTTPS, or
+   `http` for local testing. Pick a free loopback port from 1024 through
+   65535 (default `18081`).
+   For HTTPS, enter the public origin. HTTP uses `http://127.0.0.1:18081`
+   with your chosen port. HTTP has no proxy access filters, protocol 3 or
+   GitHub Actions OIDC. Use it only on a machine with trusted local users.
+3. Choose `sqlite` for a local file or `postgres` to use an existing database.
+   Enter the PostgreSQL connection URL at the hidden prompt, percent-encoding
+   reserved characters in the credentials. Give the service permission to
+   run migrations. In Docker, use a database address
+   reachable from inside the container.
+4. Choose a single folder name under `data/` (default `storage`, no spaces
+   or slashes) and the first administrator's email. Native installs also
+   ask whether to install stable server updates automatically. If enabled,
+   the server checks on startup and daily. The default is off.
+5. Review the settings and answer `y` to proceed. The default is to cancel.
+
+The default state directory is `~/.local/share/shorebird-test/`. If you use
+`--state-dir`, use the same absolute path without symlinks on every run.
+For a separate installation, choose a new directory and a free port.
+Paths below are relative to the state directory.
+
+### Docker requirements
+
+Use a local Docker Engine 28 or newer. Earlier releases could expose
+[ports published to loopback](https://docs.docker.com/engine/network/port-publishing/)
+to other machines on the local network. The non-root account needs access
+to `/var/run/docker.sock`. The [Docker group grants root-level privileges](https://docs.docker.com/engine/install/linux-postinstall/).
+Choose native mode if that access is inappropriate for the service account.
+
+## Connect the proxy
+
+For either HTTPS option, run the proxy on the server host. The wizard
+generates a private CA and a certificate for the loopback TLS connection.
+Give the proxy only the public CA certificate, `tls/ca.crt`. Keep the server
+key and the rest of the state directory private. The wizard deletes
+the CA signing key after issuing the backend certificate. Plan to replace
+the backend certificate and proxy trust together before the certificate
+expires in five years. Public certificate renewal is independent.
+
+### Existing HAProxy
+
+Your existing frontend continues to terminate public TLS. Ensure its
+certificate covers the chosen host. Keep your listeners, renewal script
+and HTTP redirects in place. The installer leaves HAProxy untouched.
+
+1. Have the proxy administrator copy `tls/ca.crt` to
+   `/etc/haproxy/shorebird-test-ca.crt` where HAProxy can read it.
+2. Open the generated `haproxy.cfg`. Merge the frontend rules into the
+   existing HTTPS frontend in HTTP mode. Put the ACL and log rule before
+   any `use_backend` rules, then the generated route before any catch-all.
+   Add the backend as a separate top-level section. Route the entire host
+   so the dashboard, authentication, uploads and API use the same origin.
+3. Validate the complete configuration, for example with
+   `haproxy -c -f /etc/haproxy/haproxy.cfg`. Reload through your usual
+   service manager after validation succeeds. See the
+   [HAProxy configuration manual](https://docs.haproxy.org/3.2/configuration.html)
+   for backend TLS and host matching.
 
 ### Standalone Caddy
 
-Leave TCP 80 and 443 free and reachable for
-[Caddy HTTPS](https://caddyserver.com/docs/automatic-https). Caddy requests
-the public certificate and the installer checks HTTPS locally.
+Choose this on a host with ports 80 and 443 available to Caddy. Point DNS
+at the host and allow inbound connections for
+[automatic HTTPS](https://caddyserver.com/docs/automatic-https). Install
+Caddy separately. Have its administrator copy `tls/ca.crt` to
+`/etc/caddy/shorebird-test-ca.crt` and install the generated `Caddyfile`.
+Validate the configuration before starting or reloading Caddy. Its
+[reverse proxy](https://caddyserver.com/docs/caddyfile/directives/reverse_proxy)
+uses the private CA to verify the backend. This standalone configuration
+discards the default Caddy log to keep signed URLs private. Avoid merging
+its global logging block into a shared Caddy service.
 
-```sh
-ssh user@host 'python3 - --mode standalone updates.example.org' < deploy-shorebird-test.py
+## Sign in and verify access
+
+The generated proxy rules block registration, email verification, SSO,
+password resets, maintenance and the local update endpoint. Signed-in
+users can still change their passwords. Anyone who can reach the proxy
+can reach dashboard sign-in and the public API. Restrict access to your test
+audience while setting up the account. Keep signed URLs, credentials and
+tokens out of access logs.
+
+The wizard checks only the loopback backend. Open `/health` at the configured
+origin from a client and expect HTTP 200 with `"status":"ok"`. For public
+HTTPS, check the certificate and DNS from outside the host.
+
+Open `/dashboard` at the same origin. For a new database, read the initial
+email and password privately from `bootstrap.json`. Sign in, complete the
+required password change and sign back in. Keep the file in place. It
+records only the initial password.
+
+## Manage the installation
+
+Rerun `bash deploy-shorebird-test.sh` as the same account and choose
+`status`, `stop` or `start`. The wizard reuses the installed files and data.
+For systemd, `stop` leaves the unit enabled for the next user session.
+Use `systemctl --user status` with the generated unit name and
+`journalctl --user -u` with that name to inspect its logs. In manual mode
+check `server.log`.
+
+Back up the database before updating. Automatic rollback restores only the
+executable. For a native update, start the server, rerun the wizard and
+choose `update`. Enter the path to a newer signed server update ZIP for the
+host architecture and confirm. The server checks the signature against its
+pinned keys. A local upload can install a signed prerelease even on the
+stable channel.
+The wizard waits for restart and a five-minute health trial. A global
+administrator can inspect settings and trial status at
+`GET /api/v1/admin/server/update`. See
+[server self-update](../shorebird-server/docs/SELF_UPDATE.md) for scheduling,
+rollback and the signed ZIP format.
+
+Keep the update journal in `bin/`. If a signed update rotates the trusted
+keys, the wizard checks the running version and executable hash against the
+journal before reporting the server ready.
+
+Docker disables self-update. The wizard builds a local image from the bundled
+files. To replace it, stop the deployment and back it up first. Identify the
+container by the `project` value in `deployment.json`. Remove only that stopped
+container and its corresponding `:local` image. Replace `bin/shorebird-server`
+and `web/` with verified matching files, then choose `start` to rebuild.
+
+Stopping preserves the data. For a consistent backup, stop the server and
+save the entire state directory privately, preserving ownership and permissions.
+Include `server.env`, keys, update state, SQLite and stored files. Back up
+an external PostgreSQL database separately at the same point in time.
+Keep proxy configuration and public certificate state with your usual proxy
+backups. Restore matching data and keys together before restarting.
+
+### Correct a PostgreSQL connection URL
+
+The wizard checks `server.env`, `bootstrap.json` and, for HTTPS, the TLS
+files against `identities.sha256` before starting the server. The systemd
+unit also checks them at startup. If a checksum changes unexpectedly,
+restore the matching files from a trusted backup. Only update a checksum
+for a change you made and verified.
+
+1. Choose `stop`, confirm the server is stopped and back up the state.
+   For Docker, remove only this deployment's stopped container so the
+   replacement reads the corrected environment.
+2. In the state directory, run `sha256sum --check --strict identities.sha256`.
+   All entries must pass before you edit anything. Confirm the intended
+   database and its backup because startup runs migrations.
+3. Use a private editor to correct only `DATABASE_URL` in `server.env`.
+   Percent-encode reserved characters in the credentials and keep the file
+   at mode `0600`. Compare privately with the backup to verify the change.
+4. From that same directory, run this Bash block. It updates only the hash
+   for `server.env` and verifies every entry before replacing the manifest.
+
+```bash
+(
+  set -eu
+  umask 077
+  next=$(mktemp .identities.XXXXXXXX)
+  trap 'rm -f "$next"' EXIT
+  sha256sum server.env > "$next"
+  sed '/  server\.env$/d' identities.sha256 >> "$next"
+  sha256sum --check --strict "$next"
+  mv "$next" identities.sha256
+)
 ```
 
-## Verify the public origin
+After every check passes, rerun the installer from its original directory
+and choose `start`. Confirm the dashboard shows the expected data.
 
-For `status` and `stop`, repeat any `--mode standalone` or `--backend-port`
-option before the hostname. Check the containers and test DNS and TLS from
-outside the server's network.
+## Test protocol 3 separately
 
-```sh
-ssh user@host 'python3 - updates.example.org status' < deploy-shorebird-test.py
-curl -fsSi https://updates.example.org/health
-```
-
-Expect HTTP 200 with `"status":"ok"`. Public DNS and standalone ACME issuance
-have not been tested here.
-
-## Change the initial password
-
-Open the tunnel from your workstation and keep the SSH session open.
-
-```sh
-ssh -o ExitOnForwardFailure=yes -L 127.0.0.1:18080:127.0.0.1:18080 user@host
-```
-
-On the server, read the email and initial password privately from
-`~/.local/share/shorebird-test/bootstrap.json`. Open
-<http://127.0.0.1:18080/> on your workstation, sign in and complete the
-mandatory password change. Sign out and sign back in with the new password.
-Keep the bootstrap file in place. It records only the initial credentials.
-Exit SSH when finished.
-
-## Stop, back up and restart
-
-```sh
-ssh user@host 'python3 - updates.example.org stop' < deploy-shorebird-test.py
-```
-
-With the services stopped, back up the entire remote
-`~/.local/share/shorebird-test/` directory privately. Preserve ownership and
-permissions for the database, stored files, keys, credentials and Caddy state.
-Repeat the original deployment command to reuse the data and keys. The state
-directory is tied to its path, server source, hostname, mode and port. If
-state is missing or inconsistent, restore the complete backup before retrying.
-
-## Before testing updates
-
-The installer starts with an empty app list in `selection-v3.json`. Each
-release still needs signing configuration and enrollment before a client can
-receive a patch. The [P4 live driver](HARDENING_P4_IMPLEMENTATION.md#commands-and-live-exit-conditions)
-currently runs on loopback only. A healthy public endpoint does not establish
-that a device can install an update.
+Protocol 3 requires TLS at the Go server. Use an HTTPS setup for this test.
+An empty app list in `selection-v3.json` selects no apps. Configure signing
+and enroll the release before testing a device update. The
+[P4 live driver](HARDENING_P4_IMPLEMENTATION.md#commands-and-live-exit-conditions)
+runs on loopback only. Verify patch installation on a device separately
+from the server health check.

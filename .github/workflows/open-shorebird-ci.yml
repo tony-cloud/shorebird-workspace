@@ -238,10 +238,15 @@ jobs:
           submodules: recursive
           fetch-depth: 0
 
-      - name: Test the public test server on loopback with Docker Compose
+      - name: Test the Bash server installer and signed update on loopback
         if: ${{ github.event_name == 'workflow_dispatch' && steps.targets.outputs.run_server_smoke == 'true' }}
-        timeout-minutes: 20
-        run: python3 scripts/smoke_public_test_server.py
+        timeout-minutes: 40
+        env:
+          GOTOOLCHAIN: go${{ env.GO_VERSION }}
+        run: |
+          set -euo pipefail
+          python3 -m unittest discover -s scripts -p test_public_test_server.py -v
+          python3 scripts/smoke_public_test_server.py
 
       - name: Verify public AOT tools mirrors
         run: |

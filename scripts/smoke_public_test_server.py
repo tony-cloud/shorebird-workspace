@@ -1,29 +1,35 @@
 #!/usr/bin/env python3
-"""Exercise the bundled installer on a disposable Linux Docker host, using loopback only."""
+"""Run the Bash installer and its production updater on a disposable Linux runner."""
 
 from __future__ import annotations
 
-from contextlib import contextmanager, nullcontext
+import base64
+from contextlib import contextmanager
 from dataclasses import dataclass
 import hashlib
 import http.client
-import ipaddress
 import json
 import os
 from pathlib import Path
 import secrets
+import shlex
 import signal
+import socket
 import ssl
 import subprocess
 import sys
 import tempfile
 import time
 from urllib.parse import urlsplit
+import zipfile
 
+ROOT = Path(__file__).resolve().parents[1]
 HOST = "updates.example.test"
 LOOPBACK = "127.0.0.1"
-ROOT_CA = "caddy-data/caddy/pki/authorities/local/root.crt"
+ORIGIN = f"https://{HOST}"
 PAYLOAD = b"Disposable test release artifact"
+UPDATER = "/api/v1/admin/server/update"
+PINS = "signing/server-update.trusted-keys"
 
 
 class Failure(Exception):
@@ -35,36 +41,87 @@ def require(condition, message):
         raise Failure(message)
 
 
-def run(label, *args, timeout=30):
-    # Subprocess output may contain bootstrap credentials or environment variables.
-    env = None
-    if args[0] == "docker":
-        args = ("docker", "--host", "unix:///var/run/docker.sock", *args[1:])
-        env = {k: v for k, v in os.environ.items() if not k.startswith(("COMPOSE_", "DOCKER_", "BUILDX_"))}
-    with subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                          start_new_session=True, env=env) as process:
+def run(label, *args, timeout=30, answers=None, reject=False, cwd=None):
+    # A terminal transcript can contain bootstrap credentials, DSNs and local tokens.
+    with subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                          stderr=subprocess.DEVNULL, start_new_session=True, cwd=cwd) as process:
         try:
-            output, _ = process.communicate(timeout=timeout)
-        except BaseException:
+            output, _ = process.communicate(answers, timeout=timeout)
+        except BaseException as error:
             if process.poll() is None:
                 os.killpg(process.pid, signal.SIGKILL)
+            if isinstance(error, subprocess.TimeoutExpired):
+                raise Failure(f"{label} timed out after {timeout} seconds") from None
             raise
-        if process.returncode:
-            for stage in (b"Checking local Docker", b"Validating Caddy", b"Building Shorebird server",
-                          b"Starting services"):
-                if stage in output:
-                    label = stage.decode()
-            raise Failure(f"{label} failed (exit {process.returncode})")
-        return output.decode().strip()
+        if answers is not None and process.returncode and not reject:
+            for hint in ("Backend or updater readiness failed", "Update rejected", "Upload interrupted",
+                         "Update failed or was rolled back", "Update did not reach healthy status",
+                         "Docker Engine 28 or newer is required", "Another wizard is managing this installation",
+                         "No systemd user manager", "Input ended before the wizard finished"):
+                if hint.encode() in output:
+                    raise Failure(f"{label} failed. {hint}")
+        require(process.returncode == (1 if reject else 0),
+                f"{label} returned unexpected exit {process.returncode}")
+        return output.decode(errors="replace").strip()
+
+
+def bundle(checkout, installer):
+    run("Bundle Bash installer", "bash", "scripts/build_public_test_server.sh", "--output",
+        installer, cwd=checkout, timeout=900)
+    run("Verify installer checksum", "sha256sum", "-c", installer.name + ".sha256", cwd=installer.parent)
+
+
+def fixture(work):
+    print("Building a disposable installer and signed update", flush=True)
+    checkout = work / "workspace"
+    server = checkout / "shorebird-server"
+    for source, target in ((ROOT, checkout), (ROOT / "shorebird-server", server)):
+        run("Clone fixture", "git", "clone", "--shared", "--no-recurse-submodules", source, target,
+            timeout=120)
+    require(run("Read server revision", "git", "rev-parse", "HEAD", cwd=server) ==
+            run("Read workspace gitlink", "git", "rev-parse", "HEAD:shorebird-server", cwd=checkout),
+            "The fixture must start from the workspace server gitlink")
+
+    # Both release paths use their normal committed-input checks. The private
+    # key stays outside either checkout and is discarded before installation.
+    key = work / "update.pem"
+    public = work / "public.der"
+    run("Generate disposable signer", "openssl", "genpkey", "-algorithm", "ED25519", "-out", key)
+    run("Export public key", "openssl", "pkey", "-in", key, "-pubout", "-outform", "DER", "-out", public)
+    raw = public.read_bytes()[-32:]
+    pin = base64.b64encode(raw).decode()
+    (server / PINS).write_text(pin + "\n")
+    for repo, path in ((server, PINS), (checkout, "shorebird-server")):
+        run("Stage disposable pin", "git", "add", "--", path, cwd=repo)
+        run("Record disposable pin", "git", "-c", "user.name=Smoke",
+            "-c", "user.email=smoke@example.test", "commit", "-m", "Pin disposable signer", cwd=repo)
+
+    installer = work / "install.sh"
+    bundle(checkout, installer)
+    builder = server / "scripts/build_update_zip.py"
+    initial = run("Read initial version", sys.executable, builder, "--print-version")
+    updated = initial.split("-", 1)[0]  # Stable successor to the bundled prerelease.
+    run("Sign new version", sys.executable, builder, "--production", "--key", key,
+        "--trusted-keys", pin, "--target", "linux-amd64", "--version", updated,
+        "--out", work / "updates", timeout=300)
+    key.unlink()
+    archive, = (work / "updates" / updated).glob("*.zip")
+    tampered = work / "tampered.zip"
+    with zipfile.ZipFile(archive) as src, zipfile.ZipFile(tampered, "w") as dst:
+        for entry in src.infolist():
+            data = src.read(entry)
+            if entry.filename.endswith(".manifest.json"):
+                data += b" "
+            dst.writestr(entry, data)
+    return installer, initial, updated, "sha256:" + hashlib.sha256(raw).hexdigest(), archive, tampered
 
 
 @dataclass
 class Endpoint:
-    address: str
     port: int
     ca: Path | None = None
 
-    def request(self, method, path, body=None, *, expected=200, token=None, content_type=None):
+    def request(self, method, path, body=None, *, expected=200, token=None, content_type=None, host=HOST):
         headers = {}
         if token:
             headers["Authorization"] = "Bearer " + token
@@ -73,17 +130,16 @@ class Endpoint:
             content_type = "application/json"
         if content_type:
             headers["Content-Type"] = content_type
-        connection = http.client.HTTPConnection(self.address, self.port, timeout=5)
+        connection = http.client.HTTPConnection(LOOPBACK, self.port, timeout=5)
         try:
             if self.ca:
-                # Connect to a numeric address but check SNI, certificate and Host as in production.
+                # Never resolve the public name. Still verify SNI, certificate and Host.
                 context = ssl.create_default_context(cafile=self.ca)
                 connection.connect()
                 connection.sock = context.wrap_socket(connection.sock, server_hostname=HOST)
-                headers["Host"] = HOST
+                headers["Host"] = host
             connection.request(method, path, body, headers)
             response = connection.getresponse()
-            # Keep query strings, response bodies and headers out of failure messages.
             require(response.status == expected,
                     f"{method} {path.split('?')[0]} expected HTTP {expected}, got {response.status}")
             return response.read()
@@ -93,115 +149,185 @@ class Endpoint:
     def json(self, *args, **kwargs):
         return json.loads(self.request(*args, **kwargs))
 
-
-ADMIN = Endpoint(LOOPBACK, 18080)
-
-
-def ready(endpoint):
-    deadline = time.monotonic() + 60
-    while True:
-        try:
-            health = endpoint.json("GET", "/health")
-            require(health["status"] == "ok" and health["backend"] == {
-                "storage": "Local filesystem", "database": "sqlite",
-            }, "Unexpected health status or backend")
-            return
-        except (OSError, http.client.HTTPException, Failure):
-            if time.monotonic() >= deadline:
-                raise
-            time.sleep(1)
+    def ready(self, database="sqlite"):
+        deadline = time.monotonic() + 60
+        while True:
+            try:
+                health = self.json("GET", "/health")
+                require(health["status"] == "ok" and health["backend"] == {
+                    "storage": "Local filesystem", "database": database,
+                }, "Unexpected health status or backend")
+                return
+            except (OSError, http.client.HTTPException, Failure):
+                if time.monotonic() >= deadline:
+                    raise
+                time.sleep(1)
 
 
-def compose(state, *args):
+def wizard(installer, state, *answers, reject=False, timeout=90):
+    # util-linux script provides /dev/tty, including for the hidden database URL.
+    command = shlex.join(["bash", str(installer), "--state-dir", str(state)])
+    return run(f"{state.name} wizard {answers[0] or 'default'}", "script", "--echo=never", "-qec",
+               command, "/dev/null", answers=("\n".join(map(str, answers)) + "\n").encode(),
+               reject=reject, timeout=timeout)
+
+
+def cleanup(installer, state, runtime):
     project = json.loads((state / "deployment.json").read_bytes())["project"]
-    return run("Compose " + args[0], "docker", "compose", "--env-file", "/dev/null", "--project-name", project,
-               "--file", state / "compose.json", *args, timeout=60)
+    try:
+        wizard(installer, state, "stop")
+    finally:
+        if runtime == "docker":
+            label = f"label=io.shorebird.test.state={state}"
+            if run("Find smoke container", "docker", "ps", "-aq", "--filter", label):
+                run("Remove smoke container", "docker", "rm", "-f", project)
+            if run("Find smoke image", "docker", "image", "ls", "-q", "--filter", label, project + ":local"):
+                run("Remove smoke image", "docker", "image", "rm", project + ":local")
+        elif runtime == "systemd":
+            unit = project + ".service"
+            config_dir = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config"))
+            unit_path = config_dir / "systemd/user" / unit
+            if unit_path.is_file():
+                run("Disable user service", "systemctl", "--user", "disable", "--now", unit)
+                unit_path.unlink()
+                run("Reload user services", "systemctl", "--user", "daemon-reload")
+
+
+@contextmanager
+def deployment(installer, state, runtime="manual", ingress="haproxy", db_url=None):
+    database = "postgres" if db_url else "sqlite"
+    print(f"Installing {runtime}, {database}, {ingress}", flush=True)
+    answers = ["" if runtime == "systemd" else runtime, "" if ingress == "haproxy" else ingress, ""]
+    if runtime == "docker":
+        answers.insert(2, "0")  # The terminal must prompt again before accepting the default port.
+    if ingress != "http":
+        answers += [ORIGIN]
+    answers += ["postgres", db_url] if db_url else [""]
+    answers += ["", ""]  # Default storage directory and administrator address.
+    if runtime != "docker":
+        answers += [""]  # No automatic update checks.
+    answers += ["y"]
+    meta = state / "deployment.json"
+    try:
+        transcript = wizard(installer, state, *answers, timeout=240)
+        if runtime == "docker":
+            require(transcript.count("Backend port on 127.0.0.1") == 2, "Expected one backend port retry")
+        config = json.loads(meta.read_bytes())
+        require(config["runtime"] == runtime and config["ingress"] == ingress and
+                config["database"] == database and int(config["port"]) == 18081,
+                "Installer did not preserve the selected runtime, ingress or database")
+        setting = "SHOREBIRD_SELECTION_V3_CONFIG="
+        selection = [line for line in (state / "server.env").read_text().splitlines() if line.startswith(setting)]
+        home = Path("/app") if runtime == "docker" else state
+        expected = [] if ingress == "http" else [f"{setting}{home}/selection-v3.json"]
+        require(selection == expected, "Unexpected Protocol 3 config path in server.env")
+        endpoint = Endpoint(18081, None if ingress == "http" else state / "tls/ca.crt")
+        endpoint.ready(database)
+        if runtime != "docker":
+            listeners = set()
+            for table in (Path("/proc/net/tcp"), Path("/proc/net/tcp6")):
+                if table.exists():
+                    for row in table.read_text().splitlines()[1:]:
+                        fields = row.split()
+                        address, port = fields[1].split(":")
+                        if fields[3] == "0A" and int(port, 16) == endpoint.port:
+                            listeners.add(address)
+            require(listeners == {"0100007F"}, "Native server must listen only on IPv4 loopback")
+        wizard(installer, state, "status")
+        yield endpoint
+    finally:
+        if meta.is_file():
+            failed = sys.exc_info()[0] is not None
+            try:
+                cleanup(installer, state, runtime)
+            except Exception:
+                if not failed:
+                    raise
+                print(f"Cleanup also failed for {state.name}", file=sys.stderr)
+
+
+@contextmanager
+def postgres(work):
+    bindir = Path(run("Locate PostgreSQL", "pg_config", "--bindir"))
+    password = secrets.token_hex(24)
+    pwfile = work / "pg-password"
+    pwfile.write_text(password + "\n")
+    data = work / "db"
+    run("Initialize PostgreSQL", bindir / "initdb", "-D", data, "-U", "smoke",
+        "--auth=scram-sha-256", "--pwfile", pwfile)
+    ctl = (bindir / "pg_ctl", "-D", data, "-w")
+    run("Start PostgreSQL", *ctl, "-l", work / "postgres.log", "-o",
+        f"-h {LOOPBACK} -p 15432 -k {shlex.quote(str(work))}", "start", timeout=65)
+    try:
+        yield f"postgres://smoke:{password}@{LOOPBACK}:15432/postgres?sslmode=disable"
+    finally:
+        run("Stop PostgreSQL", *ctl, "-m", "fast", "stop", timeout=65)
+
+
+def proxy_options(state, service):
+    return ["--cap-drop=ALL", "--security-opt=no-new-privileges", "--user", f"{os.getuid()}:{os.getgid()}",
+            "-v", f"{state}/tls/ca.crt:/etc/{service}/shorebird-test-ca.crt:ro"]
 
 
 @contextmanager
 def haproxy(state):
-    fixture = state.parent / "frontend"
-    fixture.mkdir(mode=0o700)
-    cert = fixture / "frontend.crt"
-    key = fixture / "frontend.key"
+    frontend = state.parent / "frontend"
+    frontend.mkdir()
+    cert = frontend / "frontend.crt"
+    key = frontend / "frontend.key"
     run("Create test certificate", "openssl", "req", "-x509", "-newkey", "rsa:2048",
         "-nodes", "-keyout", key, "-out", cert, "-days", "1", "-subj", f"/CN={HOST}",
         "-addext", f"subjectAltName=DNS:{HOST}")
-    (fixture / "frontend.pem").write_bytes(cert.read_bytes() + key.read_bytes())
-    (fixture / "haproxy.cfg").write_text("""defaults
+    (frontend / "frontend.pem").write_bytes(cert.read_bytes() + key.read_bytes())
+    snippet = (state / "haproxy.cfg").read_text()
+    require(f"http-request set-header Host {HOST}" in snippet and "verify required" in snippet
+            and f"verifyhost {HOST}" in snippet, "HAProxy must preserve Host and verify backend TLS")
+    (frontend / "haproxy.cfg").write_text("""defaults
     mode http
     timeout connect 5s
     timeout client 10s
     timeout server 10s
 frontend smoke
     bind 127.0.0.1:18443 ssl crt /fixture/frontend.pem
-""" + (state / "haproxy.cfg").read_text())
-    # Share the Linux runner's loopback so the generated 127.0.0.1 backend is used verbatim.
-    options = ["--read-only", "--cap-drop=ALL", "--security-opt=no-new-privileges",
-               "--user", f"{os.getuid()}:{os.getgid()}", "-v", f"{fixture}:/fixture:ro",
+""" + snippet)
+    # Use the generated loopback backend verbatim, without a public listener.
+    options = [*proxy_options(state, "haproxy"), "--read-only", "-v", f"{frontend}:/fixture:ro",
                "haproxy:3.2-alpine", "haproxy", "-f", "/fixture/haproxy.cfg"]
     run("Validate HAProxy configuration", "docker", "run", "--rm", "--network=none",
         *options, "-c", timeout=120)
     container = run("Create HAProxy", "docker", "create", "--network=host", *options, "-db")
     try:
         run("Start HAProxy", "docker", "start", container)
-        yield cert
+        yield Endpoint(18443, cert)
     finally:
         run("Remove HAProxy", "docker", "rm", "--force", container)
 
 
-def check_upstream_headers(container):
-    # The Go API returns its configured base URL even if a proxy sends the wrong Host.
-    config = run("Adapt mounted Caddy configuration", "docker", "exec", container, "caddy",
-                 "adapt", "--config", "/etc/caddy/Caddyfile", "--adapter", "caddyfile")
-
-    def proxies(node):
-        if isinstance(node, dict):
-            if node.get("handler") == "reverse_proxy":
-                yield node
-            for value in node.values():
-                yield from proxies(value)
-        elif isinstance(node, list):
-            for value in node:
-                yield from proxies(value)
-
-    handlers = list(proxies(json.loads(config)))
-    require(handlers, "No Caddy upstream handlers found")
-    for handler in handlers:
-        tls = handler["transport"]["tls"]
-        require(handler["headers"]["request"]["set"]["Host"] == [HOST]
-                and tls["server_name"] == HOST and not tls.get("insecure_skip_verify"),
-                "Caddy must preserve the public Host and verify the upstream certificate")
+def validate_caddy(state):
+    run("Validate isolated Caddy configuration", "docker", "run", "--rm", "--network=none",
+        *proxy_options(state, "caddy"), "-v", f"{state}/Caddyfile:/etc/caddy/Caddyfile:ro",
+        "-e", "XDG_DATA_HOME=/tmp/data", "-e", "XDG_CONFIG_HOME=/tmp/config", "caddy:2-alpine",
+        "caddy", "validate", "--config", "/etc/caddy/Caddyfile", "--adapter", "caddyfile", timeout=120)
 
 
-def check_services(state, mode):
-    for service in ("server", "caddy"):
-        container = compose(state, "ps", "--quiet", service)
-        require(len(container.splitlines()) == 1, f"Expected one running {service}")
-        processes = run("Inspect process UIDs", "docker", "top", container, "-eo", "pid,uid")
-        users = {int(row.split()[-1]) for row in processes.splitlines()[1:]}
-        require(users == {os.getuid()},
-                f"{service} must run as the unprivileged installer user")
-        network = json.loads(run("Inspect container network", "docker", "inspect",
-                                 "--format", "{{json .NetworkSettings}}", container))
-        bindings = [(entry["HostIp"], entry["HostPort"]) for items in (network["Ports"] or {}).values()
-                    for entry in items or []]
-        backend = "18081" if mode == "haproxy" else "18443"
-        expected = [(LOOPBACK, "18080"), (LOOPBACK, backend)] if service == "caddy" else []
-        require(sorted(bindings) == expected, f"Unexpected published ports for {service}")
-        if service == "server":
-            bridge, = network["Networks"].values()
-            address = ipaddress.IPv4Address(bridge["IPAddress"])
-            require(address.is_private, "Expected a private Docker bridge address")
-            ready(Endpoint(str(address), 8443, state / "tls/ca.crt"))
-        else:
-            check_upstream_headers(container)
-
-
-def login(credentials, *, bootstrap=False):
-    result = ADMIN.json("POST", "/auth/token", credentials)
+def login(endpoint, credentials, *, bootstrap=False):
+    result = endpoint.json("POST", "/auth/token", credentials)
     require(result.get("must_change_password", False) is bootstrap, "Unexpected password policy")
     return result["token"]
+
+
+def change_password(endpoint, state):
+    credentials = json.loads((state / "bootstrap.json").read_bytes())
+    token = login(endpoint, credentials, bootstrap=True)
+    password = "Aa1!" + secrets.token_urlsafe(24)
+    endpoint.request("PATCH", "/api/v1/users/me/password",
+                     {"current_password": credentials["password"], "new_password": password},
+                     token=token, expected=204)
+    credentials["password"] = password
+    token = login(endpoint, credentials)
+    user = endpoint.json("GET", "/api/v1/users/me", token=token)
+    require(user["is_admin"] and user["email"] == credentials["email"], "Unexpected admin identity")
+    return credentials, token, user
 
 
 def grant(url, operation):
@@ -213,108 +339,148 @@ def grant(url, operation):
 
 
 def upload_release(public, token):
-    app = ADMIN.json("POST", "/api/v1/apps", {"display_name": "Smoke"}, token=token, expected=201)
+    app = public.json("POST", "/api/v1/apps", {"display_name": "Smoke"}, token=token, expected=201)
     check = public.json("POST", "/api/v1/patches/check", {
         "app_id": app["id"], "release_version": "1.0.0+1", "platform": "ios",
         "arch": "aarch64", "channel": "stable",
     })
     require(check["patch_available"] is False, "Unexpected device check result for empty app")
     releases = f"/api/v1/apps/{app['id']}/releases"
-    release = ADMIN.json("POST", releases, {"version": "1.0.0+1", "flutter_revision": "a" * 40},
-                         token=token, expected=201)["release"]
+    release = public.json("POST", releases, {"version": "1.0.0+1", "flutter_revision": "a" * 40},
+                          token=token, expected=201)["release"]
+    probe = json.loads((ROOT / "shorebird-server/testdata/selection-v3/requests/signed-free-base.json").read_bytes())
+    probe["request"].update(app_id=app["id"], release_version="1.0.0+1")
+    result = public.json("POST", "/api/v1/patches/check", probe, expected=409)
+    require(result["code"] == "trust_unverified", "Unprovisioned Protocol 3 request did not fail closed")
     path = f"{releases}/{release['id']}/artifacts"
     fields = {"arch": "xcarchive", "platform": "ios", "filename": "baseline.zip",
               "hash": hashlib.sha256(PAYLOAD).hexdigest(), "size": len(PAYLOAD)}
     body = "".join(f'--smoke\r\nContent-Disposition: form-data; name="{k}"\r\n\r\n{v}\r\n'
                    for k, v in fields.items()) + "--smoke--\r\n"
-    artifact = ADMIN.json("POST", path, body.encode(), token=token, expected=201,
-                          content_type="multipart/form-data; boundary=smoke")
-    public.request("PUT", grant(artifact["url"], "upload"), PAYLOAD,
-                   content_type="application/octet-stream")
-    stored, = ADMIN.json("GET", path, token=token)["artifacts"]
+    artifact = public.json("POST", path, body.encode(), token=token, expected=201,
+                           content_type="multipart/form-data; boundary=smoke")
+    public.request("PUT", grant(artifact["url"], "upload"), PAYLOAD, content_type="application/octet-stream")
+    stored, = public.json("GET", path, token=token)["artifacts"]
     download = grant(stored["url"], "dl")
     public.request("GET", download.split("?")[0], expected=403)
     require(public.request("GET", download) == PAYLOAD, "Signed download differed from upload")
     return download
 
 
-def exercise(installer, state, mode):
-    # Leave the default mode implicit to catch accidental changes to port ownership.
-    options = [] if mode == "haproxy" else ["--mode", "standalone"]
+def exercise(installer, initial, updated, key_id, archive, tampered):
+    state = installer.parent / "native"
+    with deployment(installer, state), haproxy(state) as public:
+        public.ready()
+        public.request("GET", "/health", host="wrong.example.test", expected=503)
+        html = public.request("GET", "/dashboard")
+        for asset in ("/web/css/style.css", "/web/js/app.js"):
+            require(asset.encode() in html and public.request("GET", asset) == (state / asset[1:]).read_bytes(),
+                    "Dashboard asset missing or incorrect")
+        public.request("GET", "/auth/login?continue=%2Fdashboard")
+        public.request("POST", "/auth/register", {}, expected=403)
+        for method in ("GET", "POST"):
+            public.request(method, "/api/v1/server/update/local", expected=403)
+        require(json.loads((state / "selection-v3.json").read_bytes()) == {"audience": ORIGIN, "apps": {}},
+                "Unexpected Protocol 3 audience or trust")
+        credentials, token, user = change_password(public, state)
+        require(user["jwt_issuer"] == ORIGIN + "/auth", "Unexpected issuer")
+        download = upload_release(public, token)
+        print("Verified TLS, dashboard, API, public denials, Protocol 3 refusal and storage grants", flush=True)
+        files = ("bootstrap.json", "server.env", "selection-v3.json", "tls/ca.crt", "tls/server.key")
+        persisted = {name: (state / name).read_bytes() for name in files}
 
-    def deploy(action):
-        print(f"{mode} installer {action}", flush=True)
-        run(action, sys.executable, installer, "--state-dir", state, "--local-test", *options, HOST, action,
-            timeout=600 if action == "deploy" else 60)
+        def verify(version):
+            public.ready()
+            status = public.json("GET", UPDATER, token=token)
+            require(status["mode"] == "active" and status["current_version"] == version
+                    and status["trusted_key_ids"] == [key_id] and not status.get("development_trust")
+                    and not status["auto_update"], "Expected the active production updater with the fixture pin")
+            require(all((state / name).read_bytes() == value for name, value in persisted.items()),
+                    "Installation replaced credentials, selection or TLS state")
+            require(public.json("GET", "/api/v1/users/me", token=token)["id"] == user["id"],
+                    "Admin session was lost")
+            require(public.request("GET", download) == PAYLOAD, "Stored artifact or signed grant was lost")
+            return status
 
-    deploy("deploy")
-    deploy("status")
-    check_services(state, mode)
-    if mode == "haproxy":
-        # The bare loopback Host must not match the backend's public hostname.
-        Endpoint(LOOPBACK, 18081).request("GET", "/health", expected=404)
-    with (haproxy(state) if mode == "haproxy" else nullcontext(state / ROOT_CA)) as ca:
-        check_routes(Endpoint(LOOPBACK, 18443, ca), state, mode, deploy)
-
-
-def check_routes(public, state, mode, deploy):
-    ready(public)
-    for path in ("/", "/dashboard", "/auth/login", "/api/v1/users/me"):
-        public.request("GET", path, expected=404)
-    for path in ("/auth/register", "/auth/token"):
-        public.request("POST", path, {}, expected=404)
-    ADMIN.request("GET", "/dashboard")
-    ADMIN.request("POST", "/auth/register", {}, expected=404)
-    print("Verified both TLS endpoints, process UIDs, loopback bindings and public denials", flush=True)
-
-    credentials = json.loads((state / "bootstrap.json").read_bytes())
-    token = login(credentials, bootstrap=True)
-    password = "Aa1!" + secrets.token_urlsafe(24)
-    ADMIN.request("PATCH", "/api/v1/users/me/password",
-                  {"current_password": credentials["password"], "new_password": password},
-                  token=token, expected=204)
-    credentials["password"] = password
-    token = login(credentials)
-    user = ADMIN.json("GET", "/api/v1/users/me", token=token)
-    require(user["is_admin"] and user["email"] == credentials["email"]
-            and user["jwt_issuer"] == f"https://{HOST}/auth", "Unexpected private admin identity")
-    download = upload_release(public, token)
-    print("Verified private login, device check and signed release upload/download", flush=True)
-
-    files = ("bootstrap.json", "server.env", "selection-v3.json", "tls/ca.crt", "tls/server.key",
-             "haproxy.cfg" if mode == "haproxy" else ROOT_CA)
-    persisted = {name: (state / name).read_bytes() for name in files}
-    for restart in (False, True):
-        if restart:
-            deploy("stop")
-            require(not compose(state, "ps", "--quiet", "--status", "running"),
-                    "Services still running after stop")
-        deploy("deploy")
-        ready(public)
-        require(all((state / name).read_bytes() == content for name, content in persisted.items()),
-                "Deployment replaced bootstrap, selection or TLS state")
-        require(ADMIN.json("GET", "/api/v1/users/me", token=token)["id"] == user["id"],
-                "Original admin session did not survive redeployment")
-        require(public.request("GET", download) == PAYLOAD, "Stored artifact or signed grant was lost")
-    login(credentials)
-    print("Verified repeat deployment and stop/restart with persisted credentials and data", flush=True)
+        verify(initial)
+        wizard(installer, state, "update", tampered, "y", reject=True)
+        require(not verify(initial).get("journal_state"), "Invalid update created a journal")
+        events = public.json("GET", UPDATER + "/audit", token=token)["events"]
+        require(any(e["action"] == "server.update.local_upload" and e["result"] == "signature_invalid"
+                    for e in events), "No updater audit evidence for invalid ZIP rejection")
+        print("Rejected an altered signature. Installing the signed ZIP and waiting for its trial", flush=True)
+        wizard(installer, state, "update", archive, "y", timeout=600)
+        status = verify(updated)
+        require(status["journal_state"] == "healthy" and status["rollback_version"] == initial,
+                "Update did not finish its trial with rollback available")
+        wizard(installer, state, "stop")
+        with socket.socket() as sock:
+            require(sock.connect_ex((LOOPBACK, 18081)) != 0, "Server still listening after stop")
+        # Remove only the last setting, keeping the loopback binding intact even
+        # if the installer were to start a server with this incomplete file.
+        env = state / "server.env"
+        truncated = b"".join(persisted["server.env"].splitlines(keepends=True)[:-1])
+        try:
+            env.write_bytes(truncated)
+            refusal = wizard(installer, state, "start", reject=True)
+            require("identity checksum" in refusal and env.read_bytes() == truncated
+                    and not (state / "server.pid").exists(),
+                    "Startup did not preserve and reject the truncated server.env")
+            with socket.socket() as sock:
+                require(sock.connect_ex((LOOPBACK, 18081)) != 0, "Server started with truncated server.env")
+        finally:
+            env.write_bytes(persisted["server.env"])
+        wizard(installer, state, "start")
+        verify(updated)
+        login(public, credentials)
+        print("Verified signed update, truncated configuration refusal, restart and persistence", flush=True)
 
 
 def main():
     require(sys.platform == "linux" and os.geteuid() != 0, "Use an unprivileged Linux runner")
     os.umask(0o077)
     signal.signal(signal.SIGTERM, signal.default_int_handler)
+    for name in list(os.environ):
+        if name.startswith(("DOCKER_", "COMPOSE_", "BUILDX_")):
+            del os.environ[name]
+    os.environ["DOCKER_HOST"] = "unix:///var/run/docker.sock"
     with tempfile.TemporaryDirectory(prefix="shorebird-smoke-") as directory:
-        installer = Path(directory) / "deploy-shorebird-test.py"
-        run("Bundle installer", sys.executable, Path(__file__).with_name("build_public_test_server.py"),
-            "--output", installer)
-        for mode in ("haproxy", "standalone"):
-            state = Path(directory) / mode
-            try:
-                exercise(installer, state, mode)
-            finally:
-                if (state / "deployment.json").is_file() and (state / "compose.json").is_file():
-                    compose(state, "down", "--volumes", "--rmi", "local", "--timeout", "10")
+        work = Path(directory)
+        print("Building the installer from the workspace's pinned server revision", flush=True)
+        installer = work / "production.sh"
+        bundle(ROOT, installer)
+        revision = run("Read workspace gitlink", "git", "rev-parse", "HEAD:shorebird-server", cwd=ROOT)
+        pins = run("Read committed public keys", "git", "show", f"{revision}:{PINS}", cwd=ROOT / "shorebird-server")
+        key_ids = sorted("sha256:" + hashlib.sha256(base64.b64decode(line.strip(), validate=True)).hexdigest()
+                         for line in pins.splitlines() if line.strip() and not line.lstrip().startswith("#"))
+        systemd = subprocess.run(["systemctl", "--user", "show-environment"],
+                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0
+        if not systemd:
+            print("No systemd user manager. Using manual mode for PostgreSQL", flush=True)
+        state = work / "postgres"
+        with postgres(work) as url, deployment(installer, state, "systemd" if systemd else "manual",
+                                              "caddy", url) as endpoint:
+            validate_caddy(state)
+            _, token, _ = change_password(endpoint, state)
+            status = endpoint.json("GET", UPDATER, token=token)
+            require(key_ids and status["mode"] == "active" and not status.get("development_trust")
+                    and sorted(status["trusted_key_ids"]) == key_ids and not status["auto_update"]
+                    and status["current_version"] == (state / "bin/VERSION").read_text().strip(),
+                    "PostgreSQL installation does not use the expected production updater and pins")
+        state = work / "docker"
+        with deployment(installer, state, "docker", "http") as endpoint:
+            project = json.loads((state / "deployment.json").read_bytes())["project"]
+            processes = run("Inspect Docker user", "docker", "top", project, "-eo", "pid,uid")
+            require({int(row.split()[-1]) for row in processes.splitlines()[1:]} == {os.getuid()},
+                    "Container must run as the unprivileged installer user")
+            mapping = run("Inspect Docker ports", "docker", "port", project)
+            require(len(mapping.splitlines()) == 1 and mapping.endswith(" -> 127.0.0.1:18081"),
+                    "Docker must publish only the loopback backend")
+            _, token, _ = change_password(endpoint, state)
+            require(endpoint.json("GET", UPDATER, token=token)["mode"] == "managed_externally",
+                    "Docker updater must report external management")
+        print("Verified production pins, PostgreSQL, Caddy validation and nonroot HTTP-only Docker", flush=True)
+        exercise(*fixture(work))
 
 
 if __name__ == "__main__":
