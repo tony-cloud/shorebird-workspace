@@ -1587,9 +1587,24 @@ are unchanged: every P6 path runs only for `hardened` and
 | Engine unit tests, hardened build | the engine compiled with `shorebird_security_profile = "hardened"` and a release-root pin runs its integrity and profile controls | `shorebird_unittests` of a hardened `macos_release_arm64` (local) and the CI leg in §12.6 |
 | Windows host (ARM64 VM) | the Authenticode adapter on a real `WinVerifyTrust` | `windows_adapter_verifies_authenticode_on_the_open_file` and the integrity suite on the Parallels "CWindows 11" VM |
 | Real install, desktop | the gate on a built, installed app: tamper, replace, reinstall, startup cost | `scripts/hardened_lifecycle.py desktop` on macOS arm64 (§12.7) |
+| Linux x64 and ARM64 VMs | protected installation, offline fallback to base on tampering and recovery of Pro with data intact | [Both architectures at `24bfb5e`](validation/flutter-3.50.4-linux-20270102.md) (§12.7, disposable keys) |
 | Windows x64 and ARM64 VMs | offline Pro patch and data survival after signed engine repair | [Both architectures at `9dba83f`](validation/flutter-3.50.4-paid-gates-20270101.md) and [earlier separate revisions](validation/flutter-3.50.4-windows-20270101.md) (§12.7, disposable keys) |
 | Android ARM64 emulators | rollback, rollforward, explicit regrant and offline paid recovery with private data intact | [January 1 transitions](validation/flutter-3.50.4-android-transitions-20270101.md) and [initial repair](validation/flutter-3.50.4-android-paid-20270101.md) (§12.7, API 34, SQLite and PostgreSQL) |
 | Physical device (Android, iOS) | the same on devices | operator action (§12.9); the runbook is `scripts/hardened_lifecycle.py android` / `ios` |
+
+The [January 2 paid gates](validation/flutter-3.50.4-paid-gates-20270102.md)
+passed lifecycle, data preservation and export checks for Android ARM64,
+Windows x64 and ARM64, and Linux x64 and ARM64. The
+[SQLite](validation/paid-gate-3504-20270102/sqlite.json) and
+[PostgreSQL](validation/paid-gate-3504-20270102/postgres.json) reports
+select separate Android receipts and reuse the same four desktop runs.
+Android at `bf9a06a`, Windows at `9dba83f` and Linux at `24bfb5e` shared
+all six submodule pins. All five P5 inputs passed. The gates used the
+[fresh profile B p96 measurement](validation/flutter-3.50.4-profile-b-p96-20270102.md).
+The December 30 extraction receipt covers only a format check with a
+different profile and records no source revisions. All five targets qualified only
+for `emulator-or-vm-dev-keys`. The full P4 matrix remains missing and no
+target qualified for production.
 
 The January 1 [SQLite](validation/paid-gate-3504-20270101/sqlite.json) and
 [PostgreSQL](validation/paid-gate-3504-20270101/postgres.json) gates passed
@@ -1817,6 +1832,21 @@ used the same toolchain ID for Windows x64 and ARM64 at `9dba83f`. Each
 architecture passed 16 P4 stages and recorded ten successful standard-user
 P6 launches and two expected refusals before Dart started.
 
+[Run 53205362068](https://github.com/tony-cloud/shorebird-workspace/actions/runs/53205362068)
+at `24bfb5e` passed 16 P4 stages per GitHub-hosted Linux VM. The
+[x64 app](validation/linux-paired-3504-20270102/x64/p6-lifecycle.json)
+ran on `ubuntu-latest` and the
+[ARM64 app](validation/linux-paired-3504-20270102/arm64/p6-lifecycle.json)
+on `ubuntu-24.04-arm`. A separate installer changed the protected files.
+All 12 offline P6 launches per VM ran as UID 1001 with no capabilities
+and `no_new_privs` set. Each app ran Pro five times before repair.
+The altered configuration and replacement engine each forced the bundled
+base. After in-place reinstallation, five more launches ran Pro with the
+same data sentinel. The [x64](validation/linux-paired-3504-20270102/x64/package.json)
+and [ARM64](validation/linux-paired-3504-20270102/arm64/package.json)
+packaged GTK engines each matched their installed and repaired SHA-256
+digests. Both had 337 exports and no debug info.
+
 By default the mobile runners uninstall before the baseline and each
 variant change. Supply `--in-place-repair` before `android` or `ios` to
 skip all uninstalls, including the first. Android uses `adb install -r`.
@@ -1924,9 +1954,9 @@ These actions require operator keys, production inputs or physical devices.
 - [ ] **Windows and Linux admission.** Run
       `scripts/hardened_lifecycle.py --output windows.json desktop --platform windows --app build\windows\arm64\runner\Release`
       on a physical Windows host with an Authenticode-signed `flutter_windows.dll`,
-      and the `linux` equivalent on a Linux bundle. Physical Windows repair
-      and production signing remain unverified. The VM results in §12.1
-      qualify only for `emulator-or-vm-dev-keys`.
+      and the `linux` equivalent on a physical Linux host. Both platforms
+      still need physical repair and production signing checks. The VM
+      results in §12.1 qualify only for `emulator-or-vm-dev-keys`.
 - [ ] **Startup cost on devices.** These are the `startup_cost` samples in
       the Android and iOS evidence. Compare them with the macOS figures in
       §12.7.

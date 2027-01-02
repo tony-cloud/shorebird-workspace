@@ -22,6 +22,34 @@ IOS-5 is physical iOS ARM64 runtime evidence at exactly these component pins. MA
 remains macOS ARM64 evidence for its recorded UNICODE-CI component pins, and IOS-4
 remains evidence for its older component pins.
 
+## Flutter 3.50.4 Linux and combined paid repair gates on 2027-01-02
+
+[Run 53205362068](https://github.com/tony-cloud/shorebird-workspace/actions/runs/53205362068)
+at `24bfb5e` passed 16 P4 stages and 12 offline P6 launches on each
+[GitHub-hosted Linux VM](validation/flutter-3.50.4-linux-20270102.md).
+The [x64 app](validation/linux-paired-3504-20270102/x64/p6-lifecycle.json)
+ran on `ubuntu-latest` and the
+[ARM64 app](validation/linux-paired-3504-20270102/arm64/p6-lifecycle.json)
+on `ubuntu-24.04-arm`. A separate installer managed the protected files.
+Both apps ran as UID 1001 without capabilities and with `no_new_privs` set.
+Each app ran Pro five times before repair and five times after in-place
+reinstallation with the same data. Altering the configuration or replacing
+the engine made the app run the bundled base in each of the other two launches.
+The packaged GTK engine on each architecture matched the installed and
+repaired engine by SHA-256. Both engines had 337 exports and no debug info.
+
+The [combined gates](validation/flutter-3.50.4-paid-gates-20270102.md)
+passed lifecycle, data preservation and export checks for five targets.
+The [SQLite](validation/paid-gate-3504-20270102/sqlite.json) and
+[PostgreSQL](validation/paid-gate-3504-20270102/postgres.json) reports
+use different Android ARM64 receipts and share the same Windows and Linux
+x64 and ARM64 runs. Android at `bf9a06a`, Windows at `9dba83f` and Linux at
+`24bfb5e` shared all six submodule pins. All five P5 checks passed, including
+the fresh profile B p96 benchmark below. The December 30 extraction
+receipt covers only a format check with a different profile and records
+no source revisions. All five targets earned only `emulator-or-vm-dev-keys`.
+The full P4 matrix is missing. No target qualified for production.
+
 ## Flutter 3.50.4 P5 profile B host performance on 2027-01-02
 
 Profile B [passed the strict idle check](validation/hardening-p5-profile-b-3504-20270102/strict.json)
@@ -320,8 +348,8 @@ All targets below require the full lifecycle and variant sequence above.
 | macOS x64, same hardened policy | NATIVE-X64 source integrates full interpreter profile; fresh native Intel proof pending | Unproven | Unproven | NATIVE-X64 implements signed-host x64 FFI; native execution pending | Prepared app consumer implemented and reviewed; actual native lifecycle unproven | Incomplete |
 | Windows x64 | CI-1 built the engine but failed during app preparation. [Hosted VM CI](validation/flutter-3.50.4-paid-gates-20270101.md) passed hardened P4 and P6 at `9dba83f` after the [earlier pass at `cb6c312`](validation/flutter-3.50.4-windows-20270101.md) | Hosted P4 cold-started Pro offline. P6 refused the altered configuration and engine, then recovered Pro offline with the same grant and data after in-place repair. Earlier native cache unit controls passed. | Hosted P4 rolled Pro back to base, then restored Pro after rollforward and explicit reassignment. | Hosted VM checks passed for DPAPI and the engine Authenticode signer. Earlier engine suites passed 87+4+4 tests. | Hosted P4 switched from Pro to Enterprise and back to the lower Pro patch. P6 preserved the data sentinel through repair. | VM only. The full replacement lifecycle, physical hardware and final-revision CI remain open. |
 | Windows ARM64, native execution | ARM64-PRODUCERS pipeline added. WIN-ARM64-VM-1: the real CLI/server release→publish→download→activate path passed on a Parallels VM (Windows 11 ARM64 guest on Apple silicon; a VM, not physical hardware), executing native aarch64 PE binaries, repeatedly across root revisions. [Hosted VM CI](validation/flutter-3.50.4-paid-gates-20270101.md) passed hardened P4 and P6 at `9dba83f` after the [earlier pass at `d5c3dbe`](validation/flutter-3.50.4-windows-20270101.md) | Hosted P4 cold-started Pro offline. P6 refused the altered configuration and engine, then recovered Pro offline with the same grant and data after in-place repair. WIN-ARM64-VM-1 encrypted lifecycle: offline cold start of the activated patch, missing-key and wrong-key fallback to the base with recovery to the patch, and a signed rollback received online then an offline cold start on the base; V2 variant lifecycle: a real ciphertext flip and a cached-signature flip, platform-clock lease expiry, a server-returned older response and a combined corrupt/stale response rejected. The tamper cases are in the variant lifecycle only | Hosted P4 rolled Pro back to base, then restored Pro after rollforward and explicit reassignment. WIN-ARM64-VM-1 signed rollback to base (encrypted) and enterprise rollback to signed free, rollforward alone staying free, explicit enterprise reauthorization and final offline free (variant) | ARM64-PRODUCERS routes the native Runner/engine/DPAPI lifecycle. WIN-ARM64-VM-1 executed it on the VM: aarch64 PE `flutter_windows.dll`, `gen_snapshot`, `patch.exe` and dart; `.dpapi` key files in the audited cache and owned provider keys removed at cleanup; released bundle unchanged. That earlier VM run did not establish app Authenticode signing or hardened-profile acceptance. Hosted P6 verified the engine signer | Hosted P4 switched from Pro to Enterprise and back to the lower Pro patch. WIN-ARM64-VM-1 free/pro/enterprise loops over 102 stages and 45 launches of one installation, with the schema-3 sentinel and pro/enterprise fields preserved | VM only. The full replacement lifecycle, physical hardware and final-revision CI remain open. |
-| Linux x64 | CI-9 engine and initial encrypted native activation passed | CI-9 V1 offline, missing/wrong-key fallback and recovery passed before final cache-audit failure | App lifecycle unproven | CI-9 engine 142+5 tests passed; native keyring used by partial V1 run | V2 fixture implemented; gated by failed V1 cache audit | Incomplete; authentication-file audit fix needs CI rerun |
-| Linux ARM64, native execution | ARM64-PRODUCERS pipeline added; no runtime acceptance | Unproven | Unproven | ARM64-PRODUCERS routes native Runner/engine/keyring lifecycle and preserves architecture receipts; execution pending | V2 fixture implemented; runtime unproven | Incomplete |
+| Linux x64 | [Hosted P4](validation/flutter-3.50.4-linux-20270102.md) passed 16 stages at `24bfb5e` | P6 ran Pro offline and fell back to base on both mutations. CI-9 previously failed the V1 cache audit after key recovery. | P4 rolled back to base and restored Pro after rollforward and reassignment. | Protected install and [GTK engine checks](validation/linux-paired-3504-20270102/x64/package.json) passed. CI-9 used the native keyring. | P4 switched Pro to Enterprise and back to the lower Pro patch. P6 preserved data through repair. | Hosted VM only. Full replacement, physical hardware and final CI remain open. |
+| Linux ARM64, native execution | [Hosted P4](validation/flutter-3.50.4-linux-20270102.md) passed 16 stages at `24bfb5e` | P6 ran Pro offline and fell back to base on both mutations. | P4 rolled back to base and restored Pro after rollforward and reassignment. | Protected install and [GTK engine checks](validation/linux-paired-3504-20270102/arm64/package.json) passed. | P4 switched Pro to Enterprise and back to the lower Pro patch. P6 preserved data through repair. | Hosted VM only. Full replacement, physical hardware and final CI remain open. |
 
 macOS universal packaging requires both constituent native runtime results; an
 ARM64-only run does not establish x64 support. iOS simulator results do not
@@ -341,7 +369,7 @@ establish ARM64 Flutter app or host-tool support.
 | Reproducible artifacts | Pinned manifests/checksum tooling and CI artifacts exist; CI-1 mirror aggregate failed with lifecycle jobs | Clean-source build manifest, exact component pins and package hashes; repeat-build equivalence under documented signing/timestamp normalization |
 | Self-hosted server and CLI lifecycle | Real Go server/CLI used in IOS-1 and MAC-1 | Current pinned server/CLI prove every matrix flow without hosted proprietary services |
 | Recovery and rollback | MAC-2 proves restored-key recovery; V2-COMPONENTS adds concurrency commitment and lease/transport-refresh recovery controls | Review and test typed key-failure deferral, non-destructive I/O handling, concurrent engine startup, then fresh signed app proof |
-| CI and packaging | CI-9 has a Linux lifecycle fixture failure; other jobs are still running. Corrected Linux audit and later fixture changes await a new run | Every required job on the final integration revision passes, including ARM64 app runtime gates |
+| CI and packaging | CI-9 failed the Linux V1 fixture. The separate [Linux P4 and P6 jobs](validation/flutter-3.50.4-linux-20270102.md) passed on both architectures at `24bfb5e` | Every required job on the final integration revision passes, including ARM64 app runtime gates |
 
 ## Host tools and services — separate evidence
 

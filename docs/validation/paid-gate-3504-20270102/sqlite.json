@@ -1,0 +1,162 @@
+{
+  "acceptance": {
+    "errors": [],
+    "p4_matrix_status": "missing",
+    "p5_benchmark_status": "passed_idle",
+    "p5_extraction_status": "passed",
+    "p5_gate_status": "passed_host_and_unit_gate",
+    "p5_multiseed_status": "passed_compiler",
+    "p5_transport_status": "passed_native_and_dart",
+    "production_ready_targets": [],
+    "schema": "open-shorebird.p6-acceptance-report",
+    "targets": {
+      "android-arm64:hardened": {
+        "export_surface_passed": true,
+        "export_surface_status": "passed",
+        "in_place_repair_data_preserved": true,
+        "lifecycle_passed": true,
+        "notes": [],
+        "tier": "emulator-or-vm-dev-keys",
+        "toolchain_id": "sha256:da4d461f47ff98008bac31f2352f7d671a04abf06013edfcc39ce04f375fafc3"
+      },
+      "android-arm:hardened": {
+        "export_surface_passed": false,
+        "export_surface_status": "missing",
+        "in_place_repair_data_preserved": null,
+        "lifecycle_passed": false,
+        "notes": [],
+        "tier": "unadvertised",
+        "toolchain_id": null
+      },
+      "android-x64:hardened": {
+        "export_surface_passed": false,
+        "export_surface_status": "missing",
+        "in_place_repair_data_preserved": null,
+        "lifecycle_passed": false,
+        "notes": [],
+        "tier": "unadvertised",
+        "toolchain_id": null
+      },
+      "ios-arm64:hardened": {
+        "export_surface_passed": false,
+        "export_surface_status": "missing",
+        "in_place_repair_data_preserved": null,
+        "lifecycle_passed": false,
+        "notes": [],
+        "tier": "unadvertised",
+        "toolchain_id": null
+      },
+      "linux-arm64:hardened": {
+        "export_surface_passed": true,
+        "export_surface_status": "passed",
+        "in_place_repair_data_preserved": true,
+        "lifecycle_passed": true,
+        "notes": [],
+        "tier": "emulator-or-vm-dev-keys",
+        "toolchain_id": "sha256:270ad97142060ccf506339113680d508880d148687757c7ccc9ac8f1d6b4be6a"
+      },
+      "linux-x64:hardened": {
+        "export_surface_passed": true,
+        "export_surface_status": "passed",
+        "in_place_repair_data_preserved": true,
+        "lifecycle_passed": true,
+        "notes": [],
+        "tier": "emulator-or-vm-dev-keys",
+        "toolchain_id": "sha256:270ad97142060ccf506339113680d508880d148687757c7ccc9ac8f1d6b4be6a"
+      },
+      "macos-arm64:hardened": {
+        "export_surface_passed": false,
+        "export_surface_status": "missing",
+        "in_place_repair_data_preserved": null,
+        "lifecycle_passed": false,
+        "notes": [],
+        "tier": "unadvertised",
+        "toolchain_id": null
+      },
+      "macos-arm64:hardened-diversified": {
+        "export_surface_passed": false,
+        "export_surface_status": "missing",
+        "in_place_repair_data_preserved": null,
+        "lifecycle_passed": false,
+        "notes": [
+          "Development profiles, host-only tests. No production key custody verified."
+        ],
+        "tier": "host-or-unit-only",
+        "toolchain_id": null
+      },
+      "macos-x64:hardened": {
+        "export_surface_passed": false,
+        "export_surface_status": "missing",
+        "in_place_repair_data_preserved": null,
+        "lifecycle_passed": false,
+        "notes": [],
+        "tier": "unadvertised",
+        "toolchain_id": null
+      },
+      "windows-arm64:hardened": {
+        "export_surface_passed": true,
+        "export_surface_status": "passed",
+        "in_place_repair_data_preserved": true,
+        "lifecycle_passed": true,
+        "notes": [],
+        "tier": "emulator-or-vm-dev-keys",
+        "toolchain_id": "sha256:b551ebba2c95583b4f77baed2ed7e121b8a6458eb6a96f41e2a9065e14bc7638"
+      },
+      "windows-x64:hardened": {
+        "export_surface_passed": true,
+        "export_surface_status": "passed",
+        "in_place_repair_data_preserved": true,
+        "lifecycle_passed": true,
+        "notes": [],
+        "tier": "emulator-or-vm-dev-keys",
+        "toolchain_id": "sha256:b551ebba2c95583b4f77baed2ed7e121b8a6458eb6a96f41e2a9065e14bc7638"
+      }
+    },
+    "unadvertised_targets": [
+      "android-arm:hardened",
+      "android-x64:hardened",
+      "ios-arm64:hardened",
+      "macos-arm64:hardened",
+      "macos-x64:hardened"
+    ],
+    "valid": true,
+    "version": 1
+  },
+  "android": {
+    "driver": "sqlite",
+    "pair_version": 2
+  },
+  "benchmark": {
+    "budget_policy": "flutter-3.50.4-profile-b",
+    "identity": {
+      "dart_sdk_revision": "e5239acff8f2e3ec3cc2cc90aa072ae44cff5b32",
+      "engine_revision": "abce8153932c84e0322803c3dfd16611150945b2",
+      "flutter_revision": "d3e05edbf6a60122a6d1aa57bd1f34e498c91419",
+      "flutter_version": "3.50.4",
+      "profile_id": "sha256:adfec2fc7603a8bf27e158ca19ca6c90b7ad4e4e9ab3f3d3cbc5aec90e8bd676"
+    },
+    "provenance": {
+      "kind": "measurement"
+    },
+    "version": 4
+  },
+  "extraction": {
+    "export_surface_passed": null,
+    "profile_id": "sha256:68194d3b1e98570400b963f5b5c956d9d43061d662db540d0dba222dbcd384c1"
+  },
+  "inputs_sha256": {
+    "android-arm64:hardened": "9f25c65c92c604ab8408d602a225aeeb8cc91790a86a0301a2d3c2f1526fbf90",
+    "android_pair": "a7c8f3e952523772647e7987a07e79d7b106a6f90db531456a15ca489c4aed93",
+    "linux-arm64:hardened": "1769cd5e59dce821f223fd0a2f282ee24ac131aee0b022fad73709f067f31d7a",
+    "linux-x64:hardened": "123f714cbbf012cbe188f743ad9f154333275eaf2247e6ded970fef030077452",
+    "p5_benchmark": "41d5c699200c468c3b6bf5750613256e7e9fd0fe6bac5ac7367c64218d8cd1ad",
+    "p5_extraction": "1109630646bbe5bc3ed25819ca9b4d522d515561f467b782e7d68605b6730f3d",
+    "p5_multiseed": "a16f872e93c6a09c1df0fc6a2d52971059c68c84c25dd4e1616d7ff945a97882",
+    "p5_receipt": "0bc02606783724b914bb6d0f71226c3905a73c870c73da91f718f1afff461d62",
+    "p5_transport": "3b80566a3e8b84c331ee5a1b141ba74566d303f21484846a0447b5aeb8bde1ee",
+    "windows-arm64:hardened": "727bbf5637d287320366e500b40c274a6306bb29605da82d1e3daf270fba191d",
+    "windows-x64:hardened": "466984038c527de077e9d72b1e793adb05c8cddef5d86cc4f3792a61e30c9212"
+  },
+  "schema": "open-shorebird.p6-paid-gate",
+  "version": 1
+}

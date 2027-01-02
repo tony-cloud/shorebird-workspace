@@ -1,0 +1,36 @@
+{
+  "artifact": {
+    "digest": "sha256:d4866be3af402b957be6990f8453caaad953cc182285bf1437775f0d9dfa49ce",
+    "expired": false,
+    "id": 18433336210,
+    "name": "linux-engine-arm64",
+    "size_in_bytes": 30777253,
+    "workflow_run": {
+      "head_branch": "tonycloud/native-variant-lifecycles-20261102",
+      "head_repository_id": 1280110099,
+      "head_sha": "24bfb5e188607c6e6e1249354ed5754adcdb61e8",
+      "id": 53205362068,
+      "repository_id": 1280110099
+    }
+  },
+  "hosted_digest_verified": true,
+  "tarball_sha256": "af8497af3cf33c0bb7d9c091defe6ed041de08c885d479a5ab5d57e61fd77e64",
+  "sidecar_verified": true,
+  "engine_revision": "abce8153932c84e0322803c3dfd16611150945b2",
+  "gtk_sha256": "9eaa4d0667ce41c15ec1e24070b04e5b5a0eeb7dc5c64b685e6d3701a92d4586",
+  "mirror_identical": true,
+  "gn_sha256": "9eec16c4fcf16aa3ced6873e11b7ce8e796d8b94adc18549663515a5390b4460",
+  "security_profile": "hardened",
+  "security_development_exceptions": false,
+  "release_arch": "arm64",
+  "runtime_mode": "release",
+  "engine_sha256": "66fda002fa350fcf1ab392f31a626236af75ebdad4f4b318c83f46c1939d9fec",
+  "lifecycle_sha256": "1769cd5e59dce821f223fd0a2f282ee24ac131aee0b022fad73709f067f31d7a",
+  "lifecycle_engine_sha256": "66fda002fa350fcf1ab392f31a626236af75ebdad4f4b318c83f46c1939d9fec",
+  "lifecycle_match": true,
+  "lifecycle_surface_match": true,
+  "reinstall_surface_match": true,
+  "verifier_exit": 0,
+  "require_v3_provider_exports": true,
+  "verdict_sha256": "bf2161ffa5126ebaed8db8e70221967c57383f20ae2dce6f177fc5ce63114cbe"
+}

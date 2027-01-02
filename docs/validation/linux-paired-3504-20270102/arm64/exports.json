@@ -1,0 +1,72 @@
+{
+  "accepted": true,
+  "binaries": [
+    {
+      "arch": "arm64",
+      "basename": "libflutter_linux_gtk.so",
+      "debug_info": false,
+      "export_count": 337,
+      "export_counts": {
+        "boringssl": 0,
+        "cxx_mangled": 12,
+        "dart_api": 0,
+        "flutter_embedder": 240,
+        "jni": 0,
+        "objc": 0,
+        "other": 5,
+        "rust_internal": 3,
+        "shorebird": 36,
+        "unwind": 41
+      },
+      "exports_by_category": {
+        "shorebird": [
+          "shorebird_abort_boot_source",
+          "shorebird_acquire_boot_source_memory",
+          "shorebird_begin_boot_source",
+          "shorebird_begin_installation_enrollment_v3",
+          "shorebird_boot_selection_context_json",
+          "shorebird_check_for_downloadable_update",
+          "shorebird_compiled_security_profile",
+          "shorebird_complete_installation_enrollment_v3",
+          "shorebird_current_boot_patch_number",
+          "shorebird_free_status_string",
+          "shorebird_free_string",
+          "shorebird_free_update_result",
+          "shorebird_init",
+          "shorebird_init_selection_v2",
+          "shorebird_init_selection_v3",
+          "shorebird_init_with_options",
+          "shorebird_installation_id",
+          "shorebird_integrity_status",
+          "shorebird_next_boot_patch_number",
+          "shorebird_next_boot_patch_path",
+          "shorebird_prepare_boot_source",
+          "shorebird_release_boot_source",
+          "shorebird_release_boot_source_memory",
+          "shorebird_report_launch_deferred",
+          "shorebird_report_launch_failure",
+          "shorebird_report_launch_start",
+          "shorebird_report_launch_success",
+          "shorebird_selection_status_json",
+          "shorebird_set_device_id_override",
+          "shorebird_set_installation_key_provider_v3",
+          "shorebird_set_patch_decryption_key_provider",
+          "shorebird_set_patch_decryption_key_provider_v2",
+          "shorebird_should_auto_update",
+          "shorebird_start_update_thread",
+          "shorebird_update_with_result",
+          "shorebird_validate_next_boot_patch"
+        ]
+      },
+      "failures": [],
+      "os": "linux",
+      "passed": true,
+      "sha256": "66fda002fa350fcf1ab392f31a626236af75ebdad4f4b318c83f46c1939d9fec",
+      "size": 20117384
+    }
+  ],
+  "failures": [],
+  "runtime_binary_count": 1,
+  "schema": "open-shorebird.export-surface-verdict",
+  "version": 1
+}
