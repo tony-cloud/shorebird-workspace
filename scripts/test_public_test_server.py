@@ -4,6 +4,7 @@
 import base64
 import hashlib
 import io
+from itertools import product
 import json
 import os
 from pathlib import Path
@@ -126,7 +127,7 @@ class PublicTestServer(unittest.TestCase):
             })
 
     @unittest.skipUnless(shutil.which('jq') and shutil.which('openssl'), 'requires jq and OpenSSL')
-    def test_new_install_smtp_key(self):
+    def test_new_install_settings_and_manifest(self):
         # Exercise settings generation without starting a Linux service.
         functions, marker, _ = self.output.read_text().partition('\nmain "$@"\n')
         self.assertTrue(marker)
@@ -134,20 +135,32 @@ class PublicTestServer(unittest.TestCase):
 if ! command -v sha256sum >/dev/null; then
     sha256sum() { shasum -a 256 "$@"; }
 fi
-state=$PWD runtime=$1 ingress=http database=sqlite port=18081 storage=storage
+generate_tls() {
+    mkdir "$1/tls"
+    touch "$1/tls/"{ca.crt,roots.pem,server.crt,server.key}
+}
+state=$PWD runtime=$1 ingress=$2 database=sqlite port=18081 storage=storage
 base_url=http://127.0.0.1:18081 email=admin@example.org automatic=false
+host=updates.example.org authority=updates.example.org public_port=443
+if [[ $ingress != http ]]; then base_url=https://$host; fi
 write_settings "$state"
 """
         keys = set()
-        for runtime in ('manual', 'docker'):
-            state = self.root / runtime
+        for runtime, ingress in product(('manual', 'systemd', 'docker'), ('haproxy', 'caddy', 'http')):
+            state = self.root / f'{runtime}-{ingress}'
             (state / 'bin').mkdir(parents=True)
-            result = subprocess.run(['bash', '-c', script, 'installer', runtime],
+            result = subprocess.run(['bash', '-c', script, 'installer', runtime, ingress],
                                     cwd=state, env=self.env, capture_output=True, timeout=10)
-            self.assertEqual(result.returncode, 0)
+            self.assertEqual(result.returncode, 0, state.name)
             config = state / 'server.env'
             self.assertEqual(config.stat().st_mode & 0o777, 0o600)
             settings = dict(line.split('=', 1) for line in config.read_text().splitlines())
+            trusted = ingress == 'haproxy' and runtime != 'docker'
+            self.assertEqual(settings.get('SERVER_TRUSTED_PROXY_IP'), '127.0.0.1' if trusted else None,
+                             state.name)
+            if ingress == 'haproxy':
+                snippet = (state / 'haproxy.cfg').read_text()
+                self.assertIn('http-request set-header X-Forwarded-For %[src]', snippet)
             key = settings['SMTP_MASTER_KEY']
             raw = base64.b64decode(key, validate=True)
             self.assertEqual(len(raw), 32)

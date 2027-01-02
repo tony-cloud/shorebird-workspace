@@ -298,6 +298,7 @@ backend shorebird_test
     http-request set-header Host $authority
     http-request set-header X-Forwarded-Host $authority
     http-request set-header X-Forwarded-Proto https
+    # Keep one client address. Disable option forwardfor on this route.
     http-request set-header X-Forwarded-For %[src]
     http-request del-header Forwarded
     http-request del-header X-Real-IP
@@ -376,6 +377,9 @@ EOF
     fi
     {
         printf 'SERVER_HOST=%s\nSERVER_PORT=%s\nSERVER_BASE_URL=%s\n' "$bind" "$port" "$base_url"
+        if [[ $ingress == haproxy && ( $runtime == manual || $runtime == systemd ) ]]; then
+            echo 'SERVER_TRUSTED_PROXY_IP=127.0.0.1'
+        fi
         printf 'DB_DRIVER=%s\nDB_AUTO_MIGRATE=true\n' "$database"
         if [[ $database == sqlite ]]; then
             printf 'DB_PATH=%s/data/shorebird.db\n' "$home"

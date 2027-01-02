@@ -135,6 +135,26 @@ installer leaves HAProxy untouched.
    [HAProxy configuration manual](https://docs.haproxy.org/3.2/configuration.html)
    for backend TLS and host matching.
 
+#### Record the client IP
+
+New manual and systemd installations with HAProxy set
+`SERVER_TRUSTED_PROXY_IP=127.0.0.1`. Docker, Caddy and direct HTTP
+installations leave it unset. The server accepts one `X-Forwarded-For`
+address only from that exact TCP peer. It records the peer address if
+the header is missing, invalid or contains multiple addresses.
+
+Keep `http-request set-header X-Forwarded-For %[src]` in the HAProxy
+backend so it replaces any client-supplied value. Check the frontend,
+backend and inherited defaults for `option forwardfor`. Disable it on
+this route to avoid appending a second address. Only enable trust when
+all processes that can connect from the configured IP are trusted.
+
+For an existing native installation, verify the proxy rules first, then
+follow [Change a protected environment setting](#change-a-protected-environment-setting)
+to add `SERVER_TRUSTED_PROXY_IP=127.0.0.1` to `server.env` and update
+its checksum. Existing sessions keep their original IP. Sign out and
+sign in through the public URL to check the new session in **Account**.
+
 #### Existing TCP SNI router
 
 Copy the private CA's public certificate as in step 1 above. Keep the
@@ -266,9 +286,23 @@ before confirming. At least one verified server administrator must remain.
 If delivery is blocked, a global administrator can confirm the user's
 identity and address through another trusted channel. For a new user,
 choose **Invite user** > **Create private link** and give the link directly
-to the recipient. It appears once and expires in an hour. For an existing
-account, choose **Mark verified**. The server logs both actions. The user
-still needs any enrolled second factor.
+to the recipient. It appears once and expires in an hour. If a pending
+account's address is correct, choose **Mark verified**.
+
+If the user needs a different address and cannot receive a code, a verified
+global administrator can use **Users** > **Change email** without SMTP.
+This works for pending and verified accounts, including your own. Check the
+user ID and current address. Independently confirm the user's identity and
+control of the new address. Enter the new address and your own administrator
+password, tick the confirmation box and choose **Change and verify email**.
+The server logs each recovery action.
+
+This change revokes the user's managed sessions and refresh tokens. Changing
+your own address signs you out. Legacy access tokens without a server-side
+session remain valid until expiry. The user keeps their ID, password, roles,
+memberships, API keys, passkeys and recovery codes. Email codes go to the new
+address. Before proceeding, check that mail delivery works there or that the
+user has another way to complete two-step verification.
 
 If a user loses every second factor and all recovery codes, a global
 administrator can choose **Users** > **Reset 2FA** after confirming the
@@ -320,8 +354,8 @@ backups. Restore matching data and keys together before restarting.
 
 ### Change the default administrator email
 
-For an existing user's sign-in address, use **Change email** at
-[`/account`](#configure-accounts-and-email). The installer only sets the
+For an existing user's sign-in address, use [**Change email** in **Account**
+or **Users**](#configure-accounts-and-email). The installer only sets the
 default for a database with no users. Changing it leaves every account,
 password and session intact.
 

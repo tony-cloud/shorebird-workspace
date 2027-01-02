@@ -121,6 +121,7 @@ def fixture(work):
 class Endpoint:
     port: int
     ca: Path | None = None
+    source_ip: str | None = None
 
     def request(self, method, path, body=None, *, expected=200, token=None, content_type=None, host=HOST):
         headers = {}
@@ -131,7 +132,8 @@ class Endpoint:
             content_type = "application/json"
         if content_type:
             headers["Content-Type"] = content_type
-        connection = http.client.HTTPConnection(LOOPBACK, self.port, timeout=5)
+        source = (self.source_ip, 0) if self.source_ip else None
+        connection = http.client.HTTPConnection(LOOPBACK, self.port, timeout=5, source_address=source)
         try:
             if self.ca:
                 # Never resolve the public name. Still verify SNI, certificate and Host.
@@ -328,7 +330,8 @@ frontend smoke
     container = run("Create HAProxy", "docker", "create", "--network=host", *options, "-db")
     try:
         run("Start HAProxy", "docker", "start", container)
-        yield Endpoint(18443, cert)
+        # Linux routes 127/8 locally. Distinguish the client from the proxy's backend connection.
+        yield Endpoint(18443, cert, source_ip="127.0.0.2")
     finally:
         run("Remove HAProxy", "docker", "rm", "--force", container)
 
@@ -425,6 +428,53 @@ def upload_release(public, token):
     return download
 
 
+def correct_user_email(installer, state, public, admin_token, admin_password, admin_id):
+    old = "invited@example.test"
+    new = "corrected@example.test"
+    password = "Aa1!" + secrets.token_urlsafe(24)
+    invitation = public.json("POST", "/api/v1/admin/invitations", {
+        "email": old, "delivery": "manual", "confirm_verified": True,
+    }, token=admin_token, expected=201)
+    link = urlsplit(invitation["invite_url"])
+    require(link.scheme == "https" and link.netloc == HOST and link.path == "/dashboard"
+            and not link.query and link.fragment.startswith("invite="), "Unexpected private invitation link")
+    public.request("POST", "/auth/invitations/accept", {
+        "token": link.fragment.removeprefix("invite="), "name": "Invited user", "password": password,
+    }, expected=201)
+    credentials = {"email": old, "password": password}
+    session = login(public, credentials)
+    me = "/api/v1/users/me"
+    user = public.json("GET", me, token=session)
+    require(user["email"] == old and not user["is_admin"], "Expected an ordinary invited user")
+    public.request("POST", me + "/email/begin", {"email": new, "current_password": password},
+                   token=session, expected=503)
+    path = f"/api/v1/admin/users/{user['id']}/email"
+    change = {"email": old, "new_email": new.upper(), "confirm_verified": True}
+    public.request("POST", path, dict(change, current_password=password), token=session, expected=403)
+    result = public.json("POST", path, dict(change, current_password=admin_password), token=admin_token)
+    require(result["email"] == new and result["email_verified"] is True,
+            "Administrator did not verify the corrected address")
+    public.request("GET", me, token=session, expected=401)
+    public.request("POST", "/auth/token", credentials, expected=401)
+
+    def verify_identity():
+        token = login(public, {"email": new, "password": password})
+        current = public.json("GET", me, token=token)
+        require(current["id"] == user["id"] and current["email"] == new
+                and current["email_verified"] is True and not current["is_admin"],
+                "Corrected login did not preserve the verified user identity")
+        users = public.json("GET", "/api/v1/admin/users", token=admin_token)["users"]
+        require(len(users) == 2 and {u["id"] for u in users} == {admin_id, user["id"]},
+                "Correcting the address changed the set of users")
+
+    verify_identity()
+    wizard(installer, state, "stop")
+    wizard(installer, state, "start")
+    public.ready()
+    verify_identity()
+    print("Verified administrator email correction without SMTP and login after restart", flush=True)
+
+
 def exercise(installer, initial, updated, key_id, archive, tampered):
     state = installer.parent / "native"
     with deployment(installer, state, admin_email="first-admin@example.test"), haproxy(state) as public:
@@ -441,6 +491,10 @@ def exercise(installer, initial, updated, key_id, archive, tampered):
         require(json.loads((state / "selection-v3.json").read_bytes()) == {"audience": ORIGIN, "apps": {}},
                 "Unexpected Protocol 3 audience or trust")
         credentials, token, user = change_password(public, state)
+        sessions = public.json("GET", "/auth/api/sessions", token=token)["sessions"]
+        require([s.get("ip_address") for s in sessions if s["is_current"]] == [public.source_ip],
+                "Expected the public login session to record the HAProxy client's source address")
+        print("Verified HAProxy client address on the current session and local updater denial", flush=True)
         require(user["jwt_issuer"] == ORIGIN + "/auth", "Unexpected issuer")
         require(public.request("GET", "/account") == html, "Account page is unavailable")
         change_default_email(installer, state)
@@ -499,6 +553,7 @@ def exercise(installer, initial, updated, key_id, archive, tampered):
         login(public, credentials)
         print("Verified signed update, truncated configuration refusal and one unchanged admin after restart",
               flush=True)
+        correct_user_email(installer, state, public, token, credentials["password"], user["id"])
 
 
 def main():
