@@ -4,7 +4,7 @@ set +vx
 set -euo pipefail
 umask 077
 export LC_ALL=C
-unset CDPATH TAR_OPTIONS GZIP db_url password jwt signing secret
+unset CDPATH TAR_OPTIONS GZIP db_url password jwt signing smtp_master_key secret
 
 #@PAYLOAD_METADATA@
 
@@ -330,7 +330,7 @@ EOF
 }
 
 write_settings() {
-    local dest=$1 password jwt signing bind=127.0.0.1 home=$state
+    local dest=$1 password jwt signing smtp_master_key bind=127.0.0.1 home=$state
     local socket=false
     if [[ $database == socket ]]; then
         socket=true
@@ -340,6 +340,7 @@ write_settings() {
     password=$(openssl rand -hex 32)
     jwt=$(openssl rand -hex 48)
     signing=$(openssl rand -base64 32)
+    smtp_master_key=$(openssl rand -base64 32)
     mkdir "$dest/data" "$dest/data/$storage"
     printf '%s' "$password" | jq -Rs --arg email "$email" '{email:$email,password:.}' > "$dest/bootstrap.json"
     if [[ $runtime == docker ]]; then
@@ -375,6 +376,7 @@ EOF
         printf 'STORAGE_DRIVER=local\nSTORAGE_LOCAL_DIR=%s/data/%s\n' "$home" "$storage"
         printf 'DEFAULT_ADMIN_EMAIL=%s\nDEFAULT_ADMIN_PASSWORD=%s\n' "$email" "$password"
         printf 'JWT_SECRET=%s\nPATCH_SIGNING_MASTER_KEY=%s\n' "$jwt" "$signing"
+        printf 'SMTP_MASTER_KEY=%s\n' "$smtp_master_key"
         if [[ $runtime == docker ]]; then
             echo 'SHOREBIRD_SERVER_MANAGED_EXTERNALLY=docker'
         else

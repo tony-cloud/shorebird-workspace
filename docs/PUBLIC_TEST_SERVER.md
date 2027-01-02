@@ -186,12 +186,12 @@ its global logging block into a shared Caddy service.
 
 ## Sign in and verify access
 
-The generated proxy rules block registration, email verification, SSO,
-password resets, maintenance and the local update endpoint. Signed-in
-users can still change their passwords. Anyone who can reach the proxy
-can reach dashboard sign-in and the public API. Restrict access to your test
-audience while setting up the account. Keep signed URLs, credentials and
-tokens out of access logs.
+The generated proxy rules block public registration, legacy verification
+routes under `/auth/verify-email`, SSO, password resets, maintenance and
+the local update endpoint. Signed-in users can still change their passwords.
+Anyone who can reach the proxy can reach dashboard sign-in and the public
+API. Restrict access to your test audience while setting up the account.
+Keep signed URLs, credentials and tokens out of access logs.
 
 The wizard checks only the loopback backend. Open `/health` at the configured
 origin from a client and expect HTTP 200 with `"status":"ok"`. For public
@@ -200,7 +200,54 @@ HTTPS, check the certificate and DNS from outside the host.
 Open `/dashboard` at the same origin. For a new database, read the initial
 email and password privately from `bootstrap.json`. Sign in, complete the
 required password change and sign back in. Keep the file in place. It
-records only the initial password.
+records only the initial password. Changing the bootstrap file cannot
+reset an existing administrator's password.
+
+### Configure accounts and email
+
+Keep the HAProxy or Caddy registration block in place. Both public password
+registration and SSO registration default to off on fresh installs and on
+the first upgrade that applies the account security migration. Confirm both
+are off in **Settings**. The new dashboard accepts invitations and confirms
+mailboxes through `POST /auth/invitations/accept` and
+`POST /auth/email/confirm`. Neither requires opening `/auth/register`.
+
+New installations generate an independent `SMTP_MASTER_KEY` in `server.env`.
+Keep this file at mode `0600` and protect its backup. A database restore
+needs the matching key to read saved SMTP settings. If you have an older
+installation, rerunning the wizard preserves its environment. Schedule a
+separately authorized maintenance window. Back up the data, install the
+matching server and dashboard and provision any missing key. Follow the
+[environment change procedure](#change-a-protected-environment-setting).
+A binary-only update does not install the new dashboard files.
+
+1. In **Settings**, open **Outgoing email (SMTP)**. Use STARTTLS on port 587
+   or implicit TLS on port 465. Save, send a test email and confirm receipt.
+2. In **Account**, open **Two-step verification**. Add a passkey or enable
+   email codes for your administrator account. Save the recovery codes and
+   test a new sign-in before closing your current session. Choose HTTPS
+   for passkeys. The wizard’s HTTP origin uses the IP address `127.0.0.1`,
+   which the server excludes from passkey enrollment.
+3. In **Users**, choose **Invite user**. The recipient has 24 hours to set
+   a password using the emailed link. For a pending verification, choose
+   **Resend verification**.
+
+If delivery is blocked, a global administrator can confirm the user's
+identity and address through another trusted channel. For a new user,
+choose **Invite user** > **Create private link** and give the link directly
+to the recipient. It appears once and expires in an hour. For an existing
+account, choose **Mark verified**. The server logs both actions. The user
+still needs any enrolled second factor.
+
+If a user loses every second factor and all recovery codes, a global
+administrator can choose **Users** > **Reset 2FA** after confirming the
+user's identity and email address. Enter your own administrator password
+and confirm. The reset revokes the user’s server-managed sessions, including
+your current login if you reset your own account. Ask the user to sign in
+again, enroll a new factor and save the new recovery codes.
+
+See the [account security guide](../shorebird-server/docs/ACCOUNT_SECURITY.md)
+for SMTP environment settings, key storage, CLI sign-in and recovery.
 
 ## Manage the installation
 
@@ -240,7 +287,7 @@ an external PostgreSQL database separately at the same point in time.
 Keep proxy configuration and public certificate state with your usual proxy
 backups. Restore matching data and keys together before restarting.
 
-### Correct a PostgreSQL connection URL
+### Change a protected environment setting
 
 The wizard checks `server.env`, `bootstrap.json` and, for HTTPS, the TLS
 files against `identities.sha256` before starting the server. The systemd
@@ -250,13 +297,16 @@ for a change you made and verified.
 
 1. Choose `stop`, confirm the server is stopped and back up the state.
    For Docker, remove only this deployment's stopped container so the
-   replacement reads the corrected environment.
+   replacement reads the updated environment.
 2. In the state directory, run `sha256sum --check --strict identities.sha256`.
    All entries must pass before you edit anything. Confirm the intended
    database and its backup because startup runs migrations.
-3. Use a private editor to correct only `DATABASE_URL` in `server.env`.
-   Percent-encode reserved characters in the credentials and keep the file
-   at mode `0600`. Compare privately with the backup to verify the change.
+3. Use a private editor to make only the approved change to `server.env`.
+   For a PostgreSQL URL correction, percent-encode reserved characters in
+   the `DATABASE_URL` credentials. For an older installation missing `SMTP_MASTER_KEY`,
+   add it once using 32 independently generated random bytes encoded as
+   standard base64. Never replace an existing key during an upgrade. Keep
+   the file at mode `0600` and compare privately with the backup.
 4. From that same directory, run this Bash block. It updates only the hash
    for `server.env` and verifies every entry before replacing the manifest.
 

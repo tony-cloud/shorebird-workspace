@@ -221,7 +221,14 @@ def deployment(installer, state, runtime="manual", ingress="haproxy", db_url=Non
                 config["database"] == database and int(config["port"]) == 18081,
                 "Installer did not preserve the selected runtime, ingress or database")
         setting = "SHOREBIRD_SELECTION_V3_CONFIG="
-        selection = [line for line in (state / "server.env").read_text().splitlines() if line.startswith(setting)]
+        settings = (state / "server.env").read_text().splitlines()
+        selection = [line for line in settings if line.startswith(setting)]
+        env = dict(line.split("=", 1) for line in settings)
+        smtp = env["SMTP_MASTER_KEY"]
+        raw = base64.b64decode(smtp, validate=True)
+        require(len(raw) == 32 and raw != base64.b64decode(env["PATCH_SIGNING_MASTER_KEY"], validate=True)
+                and raw != bytes.fromhex(env["JWT_SECRET"])[:32], "Expected an independent SMTP master key")
+        require(smtp not in transcript, "Installer exposed SMTP master key")
         home = Path("/app") if runtime == "docker" else state
         expected = [] if ingress == "http" else [f"{setting}{home}/selection-v3.json"]
         require(selection == expected, "Unexpected Protocol 3 config path in server.env")
@@ -237,7 +244,9 @@ def deployment(installer, state, runtime="manual", ingress="haproxy", db_url=Non
                         if fields[3] == "0A" and int(port, 16) == endpoint.port:
                             listeners.add(address)
             require(listeners == {"0100007F"}, "Native server must listen only on IPv4 loopback")
-        wizard(installer, state, "status")
+        status = wizard(installer, state, "status")
+        require(smtp not in status and (state / "server.env").read_text().splitlines() == settings,
+                "Status exposed or replaced deployment credentials")
         yield endpoint
     finally:
         if meta.is_file():
@@ -344,6 +353,12 @@ def change_password(endpoint, state):
     token = login(endpoint, credentials)
     user = endpoint.json("GET", "/api/v1/users/me", token=token)
     require(user["is_admin"] and user["email"] == credentials["email"], "Unexpected admin identity")
+    settings = endpoint.json("GET", "/auth/public-settings")
+    require(settings["registration_enabled"] is False and settings["sso_registration_enabled"] is False,
+            "Registration must be disabled on a fresh installation")
+    smtp = endpoint.json("GET", "/api/v1/admin/smtp", token=token)
+    require(smtp["editable"] is True and smtp["configured"] is False,
+            "Expected editable, unconfigured SMTP settings")
     return credentials, token, user
 
 
@@ -390,10 +405,10 @@ def exercise(installer, initial, updated, key_id, archive, tampered):
         public.ready()
         public.request("GET", "/health", host="wrong.example.test", expected=503)
         html = public.request("GET", "/dashboard")
-        for asset in ("/web/css/style.css", "/web/js/app.js"):
+        for asset in ("/web/css/style.css", "/web/js/app.js", "/web/js/account.js", "/web/js/security.js"):
             require(asset.encode() in html and public.request("GET", asset) == (state / asset[1:]).read_bytes(),
                     "Dashboard asset missing or incorrect")
-        public.request("GET", "/auth/login?continue=%2Fdashboard")
+        public.request("GET", "/auth/login?continue=http%3A%2F%2Flocalhost%3A51111%2Fcallback")
         public.request("POST", "/auth/register", {}, expected=403)
         for method in ("GET", "POST"):
             public.request(method, "/api/v1/server/update/local", expected=403)

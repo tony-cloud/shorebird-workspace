@@ -44,6 +44,7 @@ def fixture(root, pins):
         'go.sum': '', 'LICENSE-MIT': 'MIT', 'LICENSE-APACHE': 'Apache', 'VERSION': 'v1.2.3',
         'cmd/server/main.go': 'recorded', 'internal/version.go': 'recorded',
         'web/index.html': 'dashboard', 'web/js/app.js': 'app', 'web/css/style.css': 'css',
+        'web/js/account.js': 'account', 'web/js/security.js': 'security',
         'signing/server-update.trusted-keys': pins,
         'signing/private.pem': 'must stay out', 'server.env': 'must stay out',
     }
@@ -120,7 +121,41 @@ class PublicTestServer(unittest.TestCase):
                 'bin/shorebird-server-linux-arm64': b'fixture arm64',
                 'LICENSE-MIT': b'MIT', 'LICENSE-APACHE': b'Apache',
                 'web/index.html': b'dashboard', 'web/js/app.js': b'app', 'web/css/style.css': b'css',
+                'web/js/account.js': b'account', 'web/js/security.js': b'security',
             })
+
+    @unittest.skipUnless(shutil.which('jq') and shutil.which('openssl'), 'requires jq and OpenSSL')
+    def test_new_install_smtp_key(self):
+        # Exercise settings generation without starting a Linux service.
+        functions, marker, _ = self.output.read_text().partition('\nmain "$@"\n')
+        self.assertTrue(marker)
+        script = functions + """
+if ! command -v sha256sum >/dev/null; then
+    sha256sum() { shasum -a 256 "$@"; }
+fi
+state=$PWD runtime=$1 ingress=http database=sqlite port=18081 storage=storage
+base_url=http://127.0.0.1:18081 email=admin@example.org automatic=false
+write_settings "$state"
+"""
+        keys = set()
+        for runtime in ('manual', 'docker'):
+            state = self.root / runtime
+            (state / 'bin').mkdir(parents=True)
+            result = subprocess.run(['bash', '-c', script, 'installer', runtime],
+                                    cwd=state, env=self.env, capture_output=True, timeout=10)
+            self.assertEqual(result.returncode, 0)
+            config = state / 'server.env'
+            self.assertEqual(config.stat().st_mode & 0o777, 0o600)
+            settings = dict(line.split('=', 1) for line in config.read_text().splitlines())
+            key = settings['SMTP_MASTER_KEY']
+            raw = base64.b64decode(key, validate=True)
+            self.assertEqual(len(raw), 32)
+            self.assertFalse(raw in keys or raw == base64.b64decode(settings['PATCH_SIGNING_MASTER_KEY'])
+                             or raw == bytes.fromhex(settings['JWT_SECRET'])[:32])
+            keys.add(raw)
+            self.assertFalse(key.encode() in result.stdout + result.stderr)
+            digest = hashlib.sha256(config.read_bytes()).hexdigest()
+            self.assertIn(f'{digest}  server.env', (state / 'identities.sha256').read_text().splitlines())
 
     def test_syntax_reproducibility_and_no_overwrite(self):
         for script in (SCRIPTS / BUILDER, SCRIPTS / WIZARD, self.output):
