@@ -16,7 +16,7 @@ on:
         default: true
         type: boolean
       target_filter:
-        description: "Comma-separated manual dispatch targets or 'all' (tokens: all, desktop, linux, linux-x64, linux-arm64, windows, windows-x64, windows-arm64, android, android-host-tools, ios, macos, macos-engine, macos-tests, cli, server, sdk, sdk-linux, sdk-linux-arm64, sdk-windows, sdk-windows-arm64, sdk-macos, mirror). Use p6-android-arm64 alone for the test fixture."
+        description: "Comma-separated manual dispatch targets or 'all' (tokens: all, desktop, linux, linux-x64, linux-arm64, windows, windows-x64, windows-arm64, android, android-host-tools, ios, macos, macos-engine, macos-tests, cli, server, sdk, sdk-linux, sdk-linux-arm64, sdk-windows, sdk-windows-arm64, sdk-macos, mirror). Use p6-android-arm64 alone for the test fixture. For server-smoke alone, disable full_sdk_build and run_gclient_sync."
         required: false
         default: all
         type: string
@@ -186,6 +186,7 @@ jobs:
               'macos-tests': ('run_macos_tests',),
               'cli': ('run_cli',),
               'server': ('run_server',),
+              'server-smoke': ('run_server_smoke',),
               'sdk': (
                   'run_vm_offsets', 'run_sdk_linux', 'run_sdk_linux_arm64',
                   'run_sdk_windows', 'run_sdk_windows_arm64', 'run_sdk_macos',
@@ -201,6 +202,11 @@ jobs:
           event = os.environ.get('EVENT_NAME', '')
           raw = os.environ.get('TARGET_FILTER', 'all').strip().lower()
           tokens = [t for t in re.split(r'[,\s]+', raw) if t] or ['all']
+          if event == 'workflow_dispatch' and 'server-smoke' in tokens:
+              if raw != 'server-smoke' or os.environ['EXTRA_JOBS'] != 'false':
+                  raise SystemExit('Use server-smoke alone without publishing, runtime smokes or web builds.')
+              if os.environ['FULL_SDK_BUILD'] != 'false' or os.environ['RUN_SYNC'] != 'false':
+                  raise SystemExit('Disable full_sdk_build and run_gclient_sync for server-smoke.')
           if event == 'workflow_dispatch' and 'p6-android-arm64' in tokens:
               if raw != 'p6-android-arm64' or not os.environ.get('P6_PUBLIC_ROOT'):
                   raise SystemExit('Use p6-android-arm64 alone with a disposable public root.')
@@ -223,7 +229,7 @@ jobs:
 
           print('Selected CI targets:', ', '.join(sorted(selected)) or '(source-checks only)')
           with open(os.environ['GITHUB_OUTPUT'], 'a', encoding='utf-8') as out:
-              for flag in (*ALL_FLAGS, 'run_p6_android_arm64'):
+              for flag in (*ALL_FLAGS, 'run_p6_android_arm64', 'run_server_smoke'):
                   out.write(f'{flag}={"true" if flag in selected else "false"}\n')
           PY
       - name: Checkout workspace
@@ -231,6 +237,11 @@ jobs:
         with:
           submodules: recursive
           fetch-depth: 0
+
+      - name: Test the public test server on loopback with Docker Compose
+        if: ${{ github.event_name == 'workflow_dispatch' && steps.targets.outputs.run_server_smoke == 'true' }}
+        timeout-minutes: 20
+        run: python3 scripts/smoke_public_test_server.py
 
       - name: Verify public AOT tools mirrors
         run: |

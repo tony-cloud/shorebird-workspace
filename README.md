@@ -167,6 +167,8 @@ Generated build output under that app is ignored by this meta-repository.
 
 ## Documents
 
+- [Deploy a public test server](docs/PUBLIC_TEST_SERVER.md) on a spare Linux
+  host with HTTPS and manage it through an SSH tunnel.
 - `docs/CI.md` describes the GitHub Actions jobs for source checks, CLI/server
   artifacts, manual custom SDK/engine builds, and opt-in runtime smokes.
 - `docs/REPOSITORIES.md` records the remote URL inventory and cleanup policy.
